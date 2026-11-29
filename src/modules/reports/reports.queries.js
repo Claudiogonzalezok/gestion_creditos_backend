@@ -592,7 +592,8 @@ const getCashConversionsReport = async (dateFrom, dateTo) => {
 
 /**
  * Obtiene el reporte de movimientos de caja (cobros, enganches, gastos,
- * drops y conversiones) imputados a una caja operativa puntual.
+ * drops, conversiones, desembolsos de préstamos y devoluciones por cambio de
+ * plan) imputados a una caja operativa puntual.
  * @param {string} cashSessionId - ID de la caja operativa (cash_sessions.id).
  * @returns {Promise<object>} Resumen agregado y detalle de movimientos.
  */
@@ -723,6 +724,55 @@ const getCashMovementsReport = async (cashSessionId) => {
           FROM cash_conversions cv
           LEFT JOIN users u ON u.id = cv.created_by
          WHERE cv.cash_session_id IS NOT NULL
+
+       UNION ALL
+
+        -- Desembolso de préstamos (LOAN) desde la caja: egreso en efectivo (#127).
+        SELECT cr.id, 'PRESTAMO' AS type, cr.approved_at AS occurred_at,
+               cr.disbursement_cash_session_id AS cash_session_id,
+               cr.total_amount::float8 AS amount,
+               'CASH' AS payment_method,
+               'Desembolso préstamo · ' || c.full_name AS description,
+               u.full_name AS performed_by_name,
+               NULL::text AS transfer_reference,
+               c.id AS customer_id, c.full_name AS customer_name, c.dni AS customer_dni,
+               cr.id AS credit_id, cr.type::text AS credit_type, NULL::uuid AS installment_id,
+               NULL::int AS installment_number, NULL::uuid AS expense_category_id,
+               NULL::text AS expense_category_name, NULL::text AS expense_source,
+               NULL::text AS drop_destination, NULL::text AS drop_reason,
+               NULL::text AS drop_status, NULL::text AS receipt_reference,
+               NULL::text AS conversion_source_method, NULL::text AS conversion_target_method,
+               NULL::text AS conversion_criteria,
+               NULL::text AS product_summary
+          FROM credits cr
+          JOIN customers c ON c.id = cr.customer_id
+          LEFT JOIN users u ON u.id = cr.approved_by
+         WHERE cr.type = 'LOAN' AND cr.disbursement_cash_session_id IS NOT NULL
+
+       UNION ALL
+
+        -- Devolución en efectivo del sobrepago por cambio de plan (#127).
+        SELECT pc.id, 'REINTEGRO' AS type, pc.executed_at AS occurred_at,
+               pc.refund_cash_session_id AS cash_session_id,
+               pc.excess_amount::float8 AS amount,
+               'CASH' AS payment_method,
+               'Devolución por cambio de plan · ' || c.full_name AS description,
+               u.full_name AS performed_by_name,
+               NULL::text AS transfer_reference,
+               c.id AS customer_id, c.full_name AS customer_name, c.dni AS customer_dni,
+               cr.id AS credit_id, cr.type::text AS credit_type, NULL::uuid AS installment_id,
+               NULL::int AS installment_number, NULL::uuid AS expense_category_id,
+               NULL::text AS expense_category_name, NULL::text AS expense_source,
+               NULL::text AS drop_destination, NULL::text AS drop_reason,
+               NULL::text AS drop_status, NULL::text AS receipt_reference,
+               NULL::text AS conversion_source_method, NULL::text AS conversion_target_method,
+               NULL::text AS conversion_criteria,
+               NULL::text AS product_summary
+          FROM credit_plan_changes pc
+          JOIN credits cr ON cr.id = pc.credit_id
+          JOIN customers c ON c.id = cr.customer_id
+          LEFT JOIN users u ON u.id = pc.executed_by
+         WHERE pc.excess_disposition = 'REFUND' AND pc.refund_cash_session_id IS NOT NULL
      )
      SELECT m.id, m.type, m.occurred_at, m.cash_session_id,
             bd.business_date::text AS business_date, b.name AS branch_name,
@@ -754,6 +804,8 @@ const getCashMovementsReport = async (cashSessionId) => {
       total_down_payments: sumByType('ENGANCHE'),
       total_expenses: sumByType('GASTO'),
       total_drops: sumByType('DROP'),
+      total_loans: sumByType('PRESTAMO'),
+      total_refunds: sumByType('REINTEGRO'),
     },
     rows,
   };

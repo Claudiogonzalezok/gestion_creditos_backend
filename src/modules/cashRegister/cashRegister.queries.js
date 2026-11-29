@@ -20,8 +20,8 @@
 //   "Bloque D — IMP-1 + IMP-8") y reporte final tras este commit.
 // ═══════════════════════════════════════════════════════════════════════════
 
-const pool = require("../../config/db");
-const { movementConceptCase } = require("../../utils/movementConcept");
+const pool = require('../../config/db');
+const { movementConceptCase } = require('../../utils/movementConcept');
 
 // ── Dashboard del día — única query con CTEs ──────────────────
 /**
@@ -314,10 +314,9 @@ const findUnclosedJornadaDate = async (today) => {
 
 // ── Verifica si ya existe un cierre para la fecha ─────────────
 const findByDate = async (date) => {
-  const r = await pool.query(
-    `SELECT id FROM cash_registers WHERE register_date = $1::date`,
-    [date],
-  );
+  const r = await pool.query(`SELECT id FROM cash_registers WHERE register_date = $1::date`, [
+    date,
+  ]);
   return r.rows[0] || null;
 };
 
@@ -368,14 +367,10 @@ const findById = async (id) => {
   const register = registerResult.rows[0];
   if (!register) return null;
 
-  const [
-    paymentsResult,
-    downPaymentsResult,
-    liquidationsResult,
-    expensesResult,
-  ] = await Promise.all([
-    pool.query(
-      `SELECT p.id, p.amount_received::float8, p.payment_method,
+  const [paymentsResult, downPaymentsResult, liquidationsResult, expensesResult] =
+    await Promise.all([
+      pool.query(
+        `SELECT p.id, p.amount_received::float8, p.payment_method,
               p.transfer_reference, p.approved_at,
               cu.full_name          AS customer_name,
               u.full_name           AS collector_name,
@@ -388,10 +383,10 @@ const findById = async (id) => {
        WHERE p.status = 'APPROVED'
          AND p.approved_at::date = $1::date
        ORDER BY p.approved_at`,
-      [register.register_date],
-    ),
-    pool.query(
-      `SELECT cdp.id, cdp.amount::float8, cdp.payment_method,
+        [register.register_date],
+      ),
+      pool.query(
+        `SELECT cdp.id, cdp.amount::float8, cdp.payment_method,
               cdp.transfer_reference, cdp.payment_type, cdp.created_at,
               cu.full_name AS customer_name,
               u.full_name  AS approved_by_name
@@ -402,10 +397,10 @@ const findById = async (id) => {
         WHERE cdp.register_date = $1::date
           AND cdp.payment_type = 'DOWN_PAYMENT'
         ORDER BY cdp.created_at`,
-      [register.register_date],
-    ),
-    pool.query(
-      `SELECT cl.id, cl.total_paid::float8, cl.commissions_total::float8,
+        [register.register_date],
+      ),
+      pool.query(
+        `SELECT cl.id, cl.total_paid::float8, cl.commissions_total::float8,
               cl.salary_amount::float8, cl.payment_method,
               cl.transfer_reference, cl.paid_at,
               u.full_name AS employee_name
@@ -413,19 +408,19 @@ const findById = async (id) => {
        JOIN users u ON u.id = cl.user_id
        WHERE cl.cash_register_id = $1
        ORDER BY cl.paid_at`,
-      [id],
-    ),
-    pool.query(
-      `SELECT e.id, e.amount::float8, e.description, e.payment_method,
+        [id],
+      ),
+      pool.query(
+        `SELECT e.id, e.amount::float8, e.description, e.payment_method,
               e.transfer_reference, e.created_at,
               u.full_name AS created_by_name
        FROM expenses e
        JOIN users u ON u.id = e.created_by
        WHERE e.register_date = $1::date
        ORDER BY e.created_at`,
-      [register.register_date],
-    ),
-  ]);
+        [register.register_date],
+      ),
+    ]);
 
   return {
     ...register,
@@ -501,16 +496,7 @@ const linkLiquidations = async (/* client, cashRegisterId, date */) => {
  */
 const createConversion = async (
   client,
-  {
-    registerDate,
-    criteria,
-    sourceMethod,
-    targetMethod,
-    amount,
-    notes,
-    createdBy,
-    cashSessionId,
-  },
+  { registerDate, criteria, sourceMethod, targetMethod, amount, notes, createdBy, cashSessionId },
 ) => {
   const r = await client.query(
     `INSERT INTO cash_conversions
@@ -541,17 +527,19 @@ const createConversion = async (
 };
 
 /**
- * Lista los movimientos imputados a una caja operativa en una sola consulta.
+ * Lista los movimientos imputados a una caja operativa en una sola consulta,
+ * incluidos los egresos por desembolso de préstamos y devoluciones por cambio de plan.
+ * `credit_id` viene informado en cobros, anticipos y egresos de préstamo (null en el resto).
  * @param {string} cashSessionId - Caja operativa a consultar.
  * @returns {Promise<object[]>} Movimientos normalizados para la vista de jornada.
  */
 const findMovementsBySessionId = async (cashSessionId) => {
   const r = await pool.query(
-    `SELECT id, concepto, fecha_hora, responsable, tipo, monto, metodo_pago
+    `SELECT id, concepto, fecha_hora, responsable, tipo, monto, metodo_pago, credit_id
      FROM (
        SELECT
          p.id,
-         ${movementConceptCase("p", "cr")} AS concepto,
+         ${movementConceptCase('p', 'cr')} AS concepto,
          p.approved_at AS fecha_hora,
          COALESCE(approver.full_name, collector.full_name, 'Sistema') AS responsable,
          CASE WHEN COALESCE(p.is_reversal, FALSE) THEN 'EGRESO' ELSE 'INGRESO' END AS tipo,
@@ -560,7 +548,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
            WHEN 'CASH' THEN 'EFECTIVO'
            WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
            ELSE p.payment_method
-         END AS metodo_pago
+         END AS metodo_pago,
+         cr.id AS credit_id
        FROM payments p
        LEFT JOIN users approver ON approver.id = p.approved_by
        LEFT JOIN users collector ON collector.id = p.collector_id
@@ -582,7 +571,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
            WHEN 'CASH' THEN 'EFECTIVO'
            WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
            ELSE e.payment_method
-         END AS metodo_pago
+         END AS metodo_pago,
+         NULL::uuid AS credit_id
        FROM expenses e
        LEFT JOIN users u ON u.id = e.created_by
        WHERE e.cash_session_id = $1
@@ -600,7 +590,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
            WHEN 'CASH' THEN 'EFECTIVO'
            WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
            ELSE mi.payment_method
-         END AS metodo_pago
+         END AS metodo_pago,
+         NULL::uuid AS credit_id
        FROM cash_session_manual_incomes mi
        LEFT JOIN users u ON u.id = mi.created_by
        WHERE mi.cash_session_id = $1
@@ -621,7 +612,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
            WHEN 'CASH' THEN 'EFECTIVO'
            WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
            ELSE cdp.payment_method
-         END AS metodo_pago
+         END AS metodo_pago,
+         cdp.credit_id AS credit_id
        FROM credit_down_payments cdp
        LEFT JOIN users u ON u.id = cdp.approved_by
        WHERE cdp.cash_session_id = $1
@@ -643,10 +635,49 @@ const findMovementsBySessionId = async (cashSessionId) => {
            CASE cc.source_method WHEN 'CASH' THEN 'EFECTIVO' ELSE 'TRANSFERENCIA' END,
            ' → ',
            CASE cc.target_method WHEN 'CASH' THEN 'EFECTIVO' ELSE 'TRANSFERENCIA' END
-         ) AS metodo_pago
+         ) AS metodo_pago,
+         NULL::uuid AS credit_id
        FROM cash_conversions cc
        LEFT JOIN users u ON u.id = cc.created_by
        WHERE cc.cash_session_id = $1
+
+       UNION ALL
+
+       -- Desembolso de préstamos (LOAN) desde esta caja: mismo criterio que
+       -- computeSessionTotals (outflows_loans_cash), 100% efectivo (#127).
+       SELECT
+         c.id,
+         'Desembolso préstamo · ' || cu.full_name AS concepto,
+         c.approved_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'EGRESO' AS tipo,
+         c.total_amount::float8 AS monto,
+         'EFECTIVO' AS metodo_pago,
+         c.id AS credit_id
+       FROM credits c
+       JOIN customers cu ON cu.id = c.customer_id
+       LEFT JOIN users u ON u.id = c.approved_by
+       WHERE c.disbursement_cash_session_id = $1
+         AND c.type = 'LOAN'
+
+       UNION ALL
+
+       -- Devolución en efectivo del sobrepago por cambio de plan (#127).
+       SELECT
+         pc.id,
+         'Devolución por cambio de plan · ' || cu.full_name AS concepto,
+         pc.executed_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'EGRESO' AS tipo,
+         pc.excess_amount::float8 AS monto,
+         'EFECTIVO' AS metodo_pago,
+         pc.credit_id
+       FROM credit_plan_changes pc
+       JOIN credits c ON c.id = pc.credit_id
+       JOIN customers cu ON cu.id = c.customer_id
+       LEFT JOIN users u ON u.id = pc.executed_by
+       WHERE pc.refund_cash_session_id = $1
+         AND pc.excess_disposition = 'REFUND'
      ) movements
      ORDER BY fecha_hora DESC`,
     [cashSessionId],
