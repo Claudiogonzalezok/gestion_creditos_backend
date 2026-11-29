@@ -601,7 +601,10 @@ const getCashMovementsReport = async (cashSessionId) => {
   const result = await pool.query(
     `WITH movements AS (
        SELECT p.id, 'COBRO' AS type, p.approved_at AS occurred_at,
-               p.cash_session_id, p.amount_received::float8 AS amount,
+               p.cash_session_id,
+               -- Las reversiones restan, igual que en computeSessionTotals.
+               (CASE WHEN COALESCE(p.is_reversal, FALSE) THEN -p.amount_received
+                     ELSE p.amount_received END)::float8 AS amount,
                p.payment_method,
                ${movementConceptCase('p', 'cr')} AS description,
                u.full_name AS performed_by_name,
@@ -660,6 +663,7 @@ const getCashMovementsReport = async (cashSessionId) => {
              WHERE cp.credit_id = cr.id
           ) prod ON TRUE
          WHERE dp.cash_session_id IS NOT NULL
+           AND dp.payment_type IN ('DOWN_PAYMENT', 'PREPAID_INSTALLMENT')
 
        UNION ALL
 
@@ -703,6 +707,28 @@ const getCashMovementsReport = async (cashSessionId) => {
                NULL::text AS product_summary
           FROM cash_session_drops d
           LEFT JOIN users u ON u.id = d.performed_by
+         -- Los drops revertidos no salen de la caja (computeSessionTotals).
+         WHERE d.status = 'ACTIVE'
+
+       UNION ALL
+
+        -- Ingresos manuales a la caja: suman al esperado (computeSessionTotals).
+        SELECT mi.id, 'INGRESO_MANUAL' AS type, mi.created_at AS occurred_at,
+               mi.cash_session_id, mi.amount::float8 AS amount,
+               mi.payment_method, mi.description,
+               u.full_name AS performed_by_name,
+               NULL::text AS transfer_reference,
+               NULL::uuid AS customer_id, NULL::text AS customer_name, NULL::text AS customer_dni,
+               NULL::uuid AS credit_id, NULL::text AS credit_type, NULL::uuid AS installment_id,
+               NULL::int AS installment_number, NULL::uuid AS expense_category_id,
+               NULL::text AS expense_category_name, NULL::text AS expense_source,
+               NULL::text AS drop_destination, NULL::text AS drop_reason,
+               NULL::text AS drop_status, NULL::text AS receipt_reference,
+               NULL::text AS conversion_source_method, NULL::text AS conversion_target_method,
+               NULL::text AS conversion_criteria,
+               NULL::text AS product_summary
+          FROM cash_session_manual_incomes mi
+          LEFT JOIN users u ON u.id = mi.created_by
 
        UNION ALL
 
@@ -804,6 +830,7 @@ const getCashMovementsReport = async (cashSessionId) => {
       total_down_payments: sumByType('ENGANCHE'),
       total_expenses: sumByType('GASTO'),
       total_drops: sumByType('DROP'),
+      total_manual_incomes: sumByType('INGRESO_MANUAL'),
       total_loans: sumByType('PRESTAMO'),
       total_refunds: sumByType('REINTEGRO'),
     },
