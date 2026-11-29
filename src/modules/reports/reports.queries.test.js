@@ -70,6 +70,7 @@ describe('reports.queries.getCashMovementsReport', () => {
       total_down_payments: 1000,
       total_expenses: 300,
       total_drops: 2000,
+      total_manual_incomes: 0,
       total_loans: 40000,
       total_refunds: 2000,
     });
@@ -87,6 +88,7 @@ describe('reports.queries.getCashMovementsReport', () => {
       total_down_payments: 0,
       total_expenses: 0,
       total_drops: 0,
+      total_manual_incomes: 0,
       total_loans: 0,
       total_refunds: 0,
     });

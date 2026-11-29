@@ -111,6 +111,7 @@ const seedSessionWithEveryMovement = async () => {
 const REPORT_SIGN = {
   COBRO: 1,
   ENGANCHE: 1,
+  INGRESO_MANUAL: 1,
   GASTO: -1,
   DROP: -1,
   PRESTAMO: -1,
