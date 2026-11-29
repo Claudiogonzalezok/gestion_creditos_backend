@@ -319,7 +319,7 @@ const getUpcomingReport = async (days = 30) => {
      FROM installments i
      JOIN credits c ON c.id = i.credit_id
      WHERE c.status = 'ACTIVE'
-       AND i.status  = 'PENDING'
+       AND i.status IN ('PENDING', 'PARTIAL')
        AND i.due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + ($1 - 1)`,
     [n],
   );
@@ -332,7 +332,7 @@ const getUpcomingReport = async (days = 30) => {
      FROM installments i
      JOIN credits c ON c.id = i.credit_id
      WHERE c.status = 'ACTIVE'
-       AND i.status  = 'PENDING'
+       AND i.status IN ('PENDING', 'PARTIAL')
        AND i.due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + ($1 - 1)
      GROUP BY i.due_date
      ORDER BY i.due_date`,
@@ -353,7 +353,7 @@ const getUpcomingReport = async (days = 30) => {
      JOIN customers cu ON cu.id = c.customer_id
      LEFT JOIN users u ON u.id  = cu.assigned_collector_id
      WHERE c.status = 'ACTIVE'
-       AND i.status  = 'PENDING'
+       AND i.status IN ('PENDING', 'PARTIAL')
        AND i.due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + ($1 - 1)
      GROUP BY cu.id, cu.full_name, cu.phone, u.full_name
      ORDER BY next_due_date, expected_amount DESC`,
@@ -437,7 +437,7 @@ const getSummaryReport = async (graceDays, jornadaDate) => {
        FROM installments i
        JOIN credits c ON c.id = i.credit_id
        WHERE c.status = 'ACTIVE'
-         AND i.status = 'PENDING'
+         AND i.status IN ('PENDING', 'PARTIAL')
          AND i.due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 6
      ),
      active_credits AS (
