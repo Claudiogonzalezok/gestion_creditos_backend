@@ -106,6 +106,7 @@ describe('reports.queries.getGeneralCashMovementsReport', () => {
       .mockResolvedValueOnce({
         rows: [{ total_movements: 0, total_in: 0, total_out: 0 }],
       })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] });
 
     await queries.getGeneralCashMovementsReport('2026-06-01', '2026-06-17');
@@ -129,7 +130,8 @@ describe('reports.queries.getGeneralCashMovementsReport', () => {
           { id: 'm-1', movement_type: 'MANUAL_INCOME', direction: 'IN' },
           { id: 'm-2', movement_type: 'EXPENSE', direction: 'OUT' },
         ],
-      });
+      })
+      .mockResolvedValueOnce({ rows: [{ id: 'c-1', amount_cash: -500, amount_transfer: 500 }] });
 
     const result = await queries.getGeneralCashMovementsReport('2026-06-01', '2026-06-17');
 
@@ -139,5 +141,6 @@ describe('reports.queries.getGeneralCashMovementsReport', () => {
       total_out: 1500,
     });
     expect(result.rows).toHaveLength(2);
+    expect(result.conversions).toEqual([{ id: 'c-1', amount_cash: -500, amount_transfer: 500 }]);
   });
 });

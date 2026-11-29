@@ -1,5 +1,5 @@
-const pool = require("../../config/db");
-const { runListQuery } = require("../../utils/pagination");
+const pool = require('../../config/db');
+const { runListQuery } = require('../../utils/pagination');
 
 // ── Cash sessions ───────────────────────────────────────────────────────────
 
@@ -27,9 +27,7 @@ const findByIdWithDetails = async (id) => {
   const session = await findById(id);
   if (!session) return null;
   const [owner, drops, details] = await Promise.all([
-    pool.query(`SELECT id, full_name, role FROM users WHERE id = $1`, [
-      session.owner_user_id,
-    ]),
+    pool.query(`SELECT id, full_name, role FROM users WHERE id = $1`, [session.owner_user_id]),
     findDropsBySession(id),
     findClosureDetailsBySession(id),
   ]);
@@ -137,7 +135,7 @@ const lockActiveSessionByBusinessDay = async (client, businessDayId) => {
  * @param {import('pg').PoolClient} client - cliente con tx activa.
  */
 const lockActiveSessionForCurrentJornada = async (client) => {
-  const bdQueries = require("../businessDays/businessDays.queries");
+  const bdQueries = require('../businessDays/businessDays.queries');
   const branch = await bdQueries.findDefaultBranch(client);
   if (!branch) return null;
   const businessDay = await bdQueries.findActiveBusinessDay(branch.id, client);
@@ -199,7 +197,9 @@ const findAll = async (filters = {}) => {
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'manual_incomes' ->> 'transfer')::float8, 0),
              'expenses',
                COALESCE((cs.closure_snapshot -> 'outflows' -> 'expenses' ->> 'cash')::float8, 0) +
-               COALESCE((cs.closure_snapshot -> 'outflows' -> 'expenses' ->> 'transfer')::float8, 0) +
+               COALESCE((cs.closure_snapshot -> 'outflows' -> 'expenses' ->> 'transfer')::float8, 0),
+             -- Préstamos desembolsados y reintegros: aparte de los gastos (#135).
+             'loans',
                COALESCE((cs.closure_snapshot -> 'outflows' -> 'loans' ->> 'cash')::float8, 0) +
                COALESCE((cs.closure_snapshot -> 'outflows' -> 'loans' ->> 'transfer')::float8, 0),
              'drops',
@@ -257,11 +257,7 @@ const create = async (
  * Transición OPEN → CLOSED con snapshot y totales.
  * Guard SQL: solo procede si la sesión está en OPEN.
  */
-const close = async (
-  client,
-  id,
-  { closedBy, snapshot, totalDifference, diffStatus },
-) => {
+const close = async (client, id, { closedBy, snapshot, totalDifference, diffStatus }) => {
   const r = await client.query(
     `UPDATE cash_sessions
      SET status = 'CLOSED',
@@ -297,11 +293,7 @@ const markPending = async (client, id, { reason }) => {
 /**
  * Transición PENDING_RECONCILIATION → CLOSED por un supervisor/admin a posteriori.
  */
-const reconcile = async (
-  client,
-  id,
-  { reconciledBy, snapshot, totalDifference, diffStatus },
-) => {
+const reconcile = async (client, id, { reconciledBy, snapshot, totalDifference, diffStatus }) => {
   const r = await client.query(
     `UPDATE cash_sessions
      SET status = 'CLOSED',
@@ -330,7 +322,7 @@ const insertClosureDetails = async (client, cashSessionId, details) => {
       const b = i * 6;
       return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6})`;
     })
-    .join(", ");
+    .join(', ');
   const params = details.flatMap((d) => [
     cashSessionId,
     d.payment_method,
@@ -389,9 +381,7 @@ const createDrop = async (
   // is_active y podía devolver NULL si todas las cuentas estaban inactivas,
   // produciendo un 500 confuso en vez del 409 ACCOUNT_INACTIVE del service).
   if (!destinationAccountId)
-    throw new Error(
-      "createDrop: destinationAccountId es obligatorio (resolverlo en el service).",
-    );
+    throw new Error('createDrop: destinationAccountId es obligatorio (resolverlo en el service).');
 
   const r = await client.query(
     `INSERT INTO cash_session_drops
@@ -465,15 +455,7 @@ const findDropsBySession = async (cashSessionId) => {
 const createManualIncome = async (
   client,
   cashSessionId,
-  {
-    amount,
-    amountCash,
-    amountTransfer,
-    paymentMethod,
-    description,
-    receiptReference,
-    createdBy,
-  },
+  { amount, amountCash, amountTransfer, paymentMethod, description, receiptReference, createdBy },
 ) => {
   const r = await client.query(
     `INSERT INTO cash_session_manual_incomes
@@ -619,8 +601,7 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
     collections_down_payments_cash: downPays.rows[0].down_payments_cash,
     collections_down_payments_transfer: downPays.rows[0].down_payments_transfer,
     collections_manual_incomes_cash: manualIncomes.rows[0].manual_incomes_cash,
-    collections_manual_incomes_transfer:
-      manualIncomes.rows[0].manual_incomes_transfer,
+    collections_manual_incomes_transfer: manualIncomes.rows[0].manual_incomes_transfer,
     outflows_expenses_cash: expenses.rows[0].expenses_cash,
     outflows_expenses_transfer: expenses.rows[0].expenses_transfer,
     outflows_commissions_cash: 0, // DEPRECATED: ahora se imputa a Caja General
