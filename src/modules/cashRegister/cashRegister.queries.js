@@ -535,7 +535,8 @@ const createConversion = async (
  */
 const findMovementsBySessionId = async (cashSessionId) => {
   const r = await pool.query(
-    `SELECT id, concepto, fecha_hora, responsable, tipo, monto, metodo_pago, credit_id
+    `SELECT id, concepto, fecha_hora, responsable, tipo, monto, metodo_pago, credit_id,
+            monto_efectivo, monto_transferencia
      FROM (
        SELECT
          p.id,
@@ -549,7 +550,9 @@ const findMovementsBySessionId = async (cashSessionId) => {
            WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
            ELSE p.payment_method
          END AS metodo_pago,
-         cr.id AS credit_id
+         cr.id AS credit_id,
+         p.amount_cash::float8 AS monto_efectivo,
+         p.amount_transfer::float8 AS monto_transferencia
        FROM payments p
        LEFT JOIN users approver ON approver.id = p.approved_by
        LEFT JOIN users collector ON collector.id = p.collector_id
@@ -572,7 +575,9 @@ const findMovementsBySessionId = async (cashSessionId) => {
            WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
            ELSE e.payment_method
          END AS metodo_pago,
-         NULL::uuid AS credit_id
+         NULL::uuid AS credit_id,
+         (CASE WHEN e.payment_method = 'CASH' THEN e.amount ELSE 0 END)::float8 AS monto_efectivo,
+         (CASE WHEN e.payment_method = 'TRANSFER' THEN e.amount ELSE 0 END)::float8 AS monto_transferencia
        FROM expenses e
        LEFT JOIN users u ON u.id = e.created_by
        WHERE e.cash_session_id = $1
@@ -591,7 +596,9 @@ const findMovementsBySessionId = async (cashSessionId) => {
            WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
            ELSE mi.payment_method
          END AS metodo_pago,
-         NULL::uuid AS credit_id
+         NULL::uuid AS credit_id,
+         mi.amount_cash::float8 AS monto_efectivo,
+         mi.amount_transfer::float8 AS monto_transferencia
        FROM cash_session_manual_incomes mi
        LEFT JOIN users u ON u.id = mi.created_by
        WHERE mi.cash_session_id = $1
@@ -613,7 +620,9 @@ const findMovementsBySessionId = async (cashSessionId) => {
            WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
            ELSE cdp.payment_method
          END AS metodo_pago,
-         cdp.credit_id AS credit_id
+         cdp.credit_id AS credit_id,
+         cdp.amount_cash::float8 AS monto_efectivo,
+         cdp.amount_transfer::float8 AS monto_transferencia
        FROM credit_down_payments cdp
        LEFT JOIN users u ON u.id = cdp.approved_by
        WHERE cdp.cash_session_id = $1
@@ -637,7 +646,9 @@ const findMovementsBySessionId = async (cashSessionId) => {
            ' → ',
            CASE cc.target_method WHEN 'CASH' THEN 'EFECTIVO' ELSE 'TRANSFERENCIA' END
          ) AS metodo_pago,
-         NULL::uuid AS credit_id
+         NULL::uuid AS credit_id,
+         (CASE WHEN cc.source_method = 'CASH' THEN -cc.amount WHEN cc.target_method = 'CASH' THEN cc.amount ELSE 0 END)::float8 AS monto_efectivo,
+         (CASE WHEN cc.source_method = 'TRANSFER' THEN -cc.amount WHEN cc.target_method = 'TRANSFER' THEN cc.amount ELSE 0 END)::float8 AS monto_transferencia
        FROM cash_conversions cc
        LEFT JOIN users u ON u.id = cc.created_by
        WHERE cc.cash_session_id = $1
@@ -658,7 +669,9 @@ const findMovementsBySessionId = async (cashSessionId) => {
            WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
            ELSE d.payment_method
          END AS metodo_pago,
-         NULL::uuid AS credit_id
+         NULL::uuid AS credit_id,
+         (CASE WHEN d.payment_method = 'CASH' THEN d.amount ELSE 0 END)::float8 AS monto_efectivo,
+         (CASE WHEN d.payment_method = 'TRANSFER' THEN d.amount ELSE 0 END)::float8 AS monto_transferencia
        FROM cash_session_drops d
        LEFT JOIN users u ON u.id = d.performed_by
        WHERE d.cash_session_id = $1
@@ -676,7 +689,9 @@ const findMovementsBySessionId = async (cashSessionId) => {
          'EGRESO' AS tipo,
          c.total_amount::float8 AS monto,
          'EFECTIVO' AS metodo_pago,
-         c.id AS credit_id
+         c.id AS credit_id,
+         c.total_amount::float8 AS monto_efectivo,
+         0::float8 AS monto_transferencia
        FROM credits c
        JOIN customers cu ON cu.id = c.customer_id
        LEFT JOIN users u ON u.id = c.approved_by
@@ -694,7 +709,9 @@ const findMovementsBySessionId = async (cashSessionId) => {
          'EGRESO' AS tipo,
          pc.excess_amount::float8 AS monto,
          'EFECTIVO' AS metodo_pago,
-         pc.credit_id
+         pc.credit_id,
+         pc.excess_amount::float8 AS monto_efectivo,
+         0::float8 AS monto_transferencia
        FROM credit_plan_changes pc
        JOIN credits c ON c.id = pc.credit_id
        JOIN customers cu ON cu.id = c.customer_id

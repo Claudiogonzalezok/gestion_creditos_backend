@@ -18,6 +18,7 @@ const paymentsService = require('../../src/modules/payments/payments.service');
 const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
 const expensesService = require('../../src/modules/expenses/expenses.service');
 const creditsService = require('../../src/modules/credits/credits.service');
+const cashRegisterService = require('../../src/modules/cashRegister/cashRegister.service');
 const cashRegisterQueries = require('../../src/modules/cashRegister/cashRegister.queries');
 const reportsQueries = require('../../src/modules/reports/reports.queries');
 
@@ -38,8 +39,11 @@ const ensureLoanRate = async () => {
   );
 };
 
-/** Crea y aprueba un cobro sobre una cuota nueva de 50.000. */
-const approvedPayment = async (admin, amount, method) => {
+/**
+ * Crea y aprueba un cobro sobre una cuota nueva de 50.000.
+ * @param {object} [split] - { cash, transfer } para un cobro MIXED.
+ */
+const approvedPayment = async (admin, amount, method, split) => {
   const credit = await createCreditFixture({ total_amount: 50000, installments_count: 1 });
   const inst = await createInstallmentFixture({
     credit_id: credit.id,
@@ -52,6 +56,12 @@ const approvedPayment = async (admin, amount, method) => {
     amount_received: amount,
     payment_method: method,
   });
+  if (split) {
+    await pool.query(
+      `UPDATE payments SET payment_method = 'MIXED', amount_cash = $2, amount_transfer = $3 WHERE id = $1`,
+      [p.id, split.cash, split.transfer],
+    );
+  }
   await paymentsService.approve(p.id, admin.id);
   return p;
 };
@@ -67,6 +77,7 @@ const seedSessionWithEveryMovement = async () => {
 
   await approvedPayment(admin, 10000, 'CASH');
   await approvedPayment(admin, 4000, 'TRANSFER');
+  await approvedPayment(admin, 5000, 'CASH', { cash: 3000, transfer: 2000 });
   const reversed = await approvedPayment(admin, 6000, 'CASH');
   await paymentsService.reverse(reversed.id, 'Error de carga', admin.id);
 
@@ -90,6 +101,11 @@ const seedSessionWithEveryMovement = async () => {
     reversedDrop.id,
     { reason: 'corrección' },
     user,
+  );
+
+  await cashRegisterService.createConversion(
+    { amount: 1200, source_method: 'CASH', criteria: 'DAILY' },
+    admin.id,
   );
 
   await ensureLoanRate();
@@ -133,6 +149,21 @@ describe('Conciliación de la caja del día', () => {
     expect(OPENING + listed).toBeCloseTo(expected.cash + expected.transfer, 2);
   });
 
+  it('el listado de la sesión explica el esperado por método de pago', async () => {
+    const { session, expected } = await seedSessionWithEveryMovement();
+
+    const rows = await cashRegisterQueries.findMovementsBySessionId(session.id);
+    const byMethod = (col) =>
+      rows.reduce((acc, r) => {
+        if (r.tipo === 'INGRESO') return acc + r[col];
+        if (r.tipo === 'EGRESO') return acc - r[col];
+        return acc + r[col]; // CONVERSION: el delta ya viene con signo
+      }, 0);
+
+    expect(OPENING + byMethod('monto_efectivo')).toBeCloseTo(expected.cash, 2);
+    expect(byMethod('monto_transferencia')).toBeCloseTo(expected.transfer, 2);
+  });
+
   it('el reporte de movimientos de caja explica el esperado', async () => {
     const { session, expected } = await seedSessionWithEveryMovement();
 
@@ -142,5 +173,20 @@ describe('Conciliación de la caja del día', () => {
     const listed = report.rows.reduce((acc, r) => acc + REPORT_SIGN[r.type] * r.amount, 0);
 
     expect(OPENING + listed).toBeCloseTo(expected.cash + expected.transfer, 2);
+  });
+
+  it('el reporte de movimientos de caja explica el esperado por método de pago', async () => {
+    const { session, expected } = await seedSessionWithEveryMovement();
+
+    const report = await reportsQueries.getCashMovementsReport(session.id);
+    // CONVERSION trae el delta con signo por método; el resto usa el signo del tipo.
+    const byMethod = (col) =>
+      report.rows.reduce(
+        (acc, r) => acc + (r.type === 'CONVERSION' ? r[col] : REPORT_SIGN[r.type] * r[col]),
+        0,
+      );
+
+    expect(OPENING + byMethod('amount_cash')).toBeCloseTo(expected.cash, 2);
+    expect(byMethod('amount_transfer')).toBeCloseTo(expected.transfer, 2);
   });
 });
