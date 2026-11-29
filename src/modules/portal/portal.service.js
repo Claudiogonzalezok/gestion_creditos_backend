@@ -161,6 +161,8 @@ const getCreditById = async (creditId, customerId) => {
     prepaid_installments: parseInt(credit.prepaid_installments),
     interest_rate: credit.interest_rate != null ? parseFloat(credit.interest_rate) : null,
     pending_penalty: parseFloat(credit.pending_penalty),
+    // #136: saldo a favor por cambio de plan (solo visibilidad; aplicación a cuotas pendiente).
+    credit_balance: parseFloat(credit.credit_balance ?? 0),
     ...computePaidTotals(installments),
     installments,
   };

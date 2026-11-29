@@ -157,7 +157,7 @@ const findCreditById = async (creditId, customerId, graceDays = 0) => {
          c.id, c.type, c.total_amount::float8, c.installments_count::int,
          c.payment_frequency, c.status, c.created_at, c.approved_at, c.settled_at,
          c.down_payment::float8, c.down_payment_method,
-         c.prepaid_installments::int, c.interest_rate::float8,
+         c.prepaid_installments::int, c.interest_rate::float8, c.credit_balance::float8,
          (SELECT COALESCE(SUM(i.penalty_amount) FILTER (WHERE ${IS_OVERDUE_DERIVED('i', '$3')}), 0)::float8
           FROM installments i WHERE i.credit_id = c.id) AS pending_penalty,
          (SELECT STRING_AGG(DISTINCT p.title, ' + ')
