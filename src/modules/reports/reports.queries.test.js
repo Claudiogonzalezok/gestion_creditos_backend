@@ -18,7 +18,7 @@ describe('reports.queries.getCashMovementsReport', () => {
     expect(sql).toContain('WHERE cs.id = $1');
   });
 
-  it('incluye las 5 fuentes de movimientos (cobros, enganches, gastos, drops, conversiones)', async () => {
+  it('incluye las 7 fuentes de movimientos (cobros, enganches, gastos, drops, conversiones, préstamos, reintegros)', async () => {
     pool.query.mockResolvedValue({ rows: [] });
 
     await queries.getCashMovementsReport('cs-1');
