@@ -90,7 +90,7 @@ src/
 - **Aprobación = recepción del dinero.** No existe entidad de rendición ni `settled_at` — al aprobar una pre-carga, el dinero ya está en la empresa.
 - **Caja General (`cash_accounts`)** = tesorería consolidada. Recibe drops, paga sueldos/comisiones/proveedores. `current_balance` cacheado con CHECK `>= 0` en DB.
 - **Sueldos, comisiones, proveedores → SOLO Caja General** (vía endpoint público de `cash-accounts/:id/movements` o liquidate auto). Nunca caja operativa.
-- **Legacy:** `cash_registers` y `cash_movements` están `@deprecated`. Se mantienen por compat hasta su baja (ver issue #150). No agregar lógica nueva sobre ellas.
+- **Legacy:** `cash_registers` y `cash_movements` están `@deprecated`. Se mantienen por compat hasta migrar el front (ver issue #150); borrar las tablas requiere una migración futura con backup previo. No agregar lógica nueva sobre ellas.
 
 ### Configuración
 - Parámetros del sistema en tabla `system_config` (leer siempre desde BD, no hardcodear).
