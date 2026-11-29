@@ -11,6 +11,7 @@ const {
   createInstallmentFixture,
 } = require('./helpers/fixtures');
 const creditsService = require('../../src/modules/credits/credits.service');
+const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
 const paymentsQueries = require('../../src/modules/payments/payments.queries');
 const { today } = require('./helpers/dates');
 
@@ -145,10 +146,11 @@ describe('changePlan — ejecución contra DB', () => {
        VALUES ('MONTHLY', 5, 0, 200000, 0.10, TRUE)`,
     );
 
-    // Saldo −10000: el cliente debe elegir el destino del excedente (#45).
+    // Saldo −10000: el excedente se devuelve en efectivo desde la caja (#45, #136).
+    await cashSessionsService.open({ opening_amount: 50000 }, { id: admin.id, role: admin.role });
     const r = await creditsService.changePlan(
       credit.id,
-      { excess_disposition: 'CREDIT_BALANCE' },
+      { excess_disposition: 'REFUND' },
       admin.id,
     );
 

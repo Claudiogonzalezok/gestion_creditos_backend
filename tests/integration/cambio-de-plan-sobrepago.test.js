@@ -1,7 +1,9 @@
 // P10 — Cambio de plan con sobrepago (issue #45).
 // Si el cliente ya pagó más que el total del nuevo plan, el excedente no se
-// descarta: la simulación lo informa y la ejecución exige que el cliente elija
-// su destino (excess_disposition): saldo a favor o devolución desde caja.
+// descarta: la simulación lo informa y la ejecución exige excess_disposition.
+// #136: el único destino es REFUND (devolución en efectivo desde la caja). El
+// crédito con sobrepago siempre queda cancelado, así que un "saldo a favor" no
+// tendría cuotas donde aplicarse.
 // Además, simulación y ejecución deben anular exactamente las mismas cuotas.
 
 const { pool, setupTestSuite, preserveTable } = require('./helpers/db');
@@ -63,9 +65,14 @@ const planChangeRow = async (creditId) =>
     )
   ).rows;
 
+/** Abre la caja de la jornada (la devolución del excedente sale de ella). */
+const openSession = (admin) =>
+  cashSessionsService.open({ opening_amount: 50000 }, { id: admin.id, role: admin.role });
+
 describe('P10 — cambio de plan con sobrepago (#45)', () => {
   it('la simulación informa el excedente y anula las mismas cuotas que la ejecución', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
+    await openSession(admin);
     const credit = await setupOverpaidCredit();
 
     const sim = await creditsService.simulatePlanChange(credit.id);
@@ -74,7 +81,7 @@ describe('P10 — cambio de plan con sobrepago (#45)', () => {
 
     const exec = await creditsService.changePlan(
       credit.id,
-      { excess_disposition: 'CREDIT_BALANCE' },
+      { excess_disposition: 'REFUND' },
       admin.id,
     );
     expect(exec.cancelledInstallments).toEqual(sim.cancelledInstallments);
@@ -102,20 +109,16 @@ describe('P10 — cambio de plan con sobrepago (#45)', () => {
     expect(await planChangeRow(credit.id)).toEqual([]);
   });
 
-  it('CREDIT_BALANCE → el excedente queda como saldo a favor del crédito', async () => {
+  it('CREDIT_BALANCE ya no se acepta (#136) → 422 y no muta nada', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
+    await openSession(admin);
     const credit = await setupOverpaidCredit();
 
-    const r = await creditsService.changePlan(
-      credit.id,
-      { excess_disposition: 'CREDIT_BALANCE' },
-      admin.id,
-    );
-    expect(r).toMatchObject({ excessAmount: 10000, excessDisposition: 'CREDIT_BALANCE' });
-    expect(await creditRow(credit.id)).toEqual({ status: 'SETTLED', credit_balance: 10000 });
-    expect(await planChangeRow(credit.id)).toEqual([
-      { excess_amount: 10000, excess_disposition: 'CREDIT_BALANCE', refund_cash_session_id: null },
-    ]);
+    await expect(
+      creditsService.changePlan(credit.id, { excess_disposition: 'CREDIT_BALANCE' }, admin.id),
+    ).rejects.toMatchObject({ status: 422, code: 'EXCESS_DISPOSITION_REQUIRED' });
+    expect(await creditRow(credit.id)).toEqual({ status: 'ACTIVE', credit_balance: 0 });
+    expect(await planChangeRow(credit.id)).toEqual([]);
   });
 
   it('REFUND sin caja activa → 409 NO_ACTIVE_SESSION y no muta nada', async () => {
