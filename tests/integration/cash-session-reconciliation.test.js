@@ -1,0 +1,145 @@
+// Conciliación de la caja del día: lo que se lista tiene que explicar el esperado.
+//
+// computeSessionTotals calcula el esperado de la caja con una consulta y
+// findMovementsBySessionId / getCashMovementsReport listan los movimientos con
+// otras. Nada obliga a que coincidan (#127 fue un egreso calculado y no listado).
+// Este test carga un movimiento de cada tipo en una caja y exige:
+//   apertura + Σ(movimientos listados con signo) = esperado (efectivo + transferencia)
+
+const { pool, setupTestSuite, preserveTable } = require('./helpers/db');
+const {
+  createCreditFixture,
+  createInstallmentFixture,
+  createPendingPaymentFixture,
+  createUserFixture,
+} = require('./helpers/fixtures');
+const { today } = require('./helpers/dates');
+const paymentsService = require('../../src/modules/payments/payments.service');
+const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
+const expensesService = require('../../src/modules/expenses/expenses.service');
+const creditsService = require('../../src/modules/credits/credits.service');
+const cashRegisterQueries = require('../../src/modules/cashRegister/cashRegister.queries');
+const reportsQueries = require('../../src/modules/reports/reports.queries');
+
+preserveTable('interest_rates');
+setupTestSuite();
+
+const OPENING = 100000;
+const asUser = (u) => ({ id: u.id, role: u.role });
+
+/** Reemplaza solo la tasa que usa el préstamo del test (data de referencia). */
+const ensureLoanRate = async () => {
+  await pool.query(
+    `DELETE FROM interest_rates WHERE payment_frequency = 'WEEKLY' AND installments_count = 2`,
+  );
+  await pool.query(
+    `INSERT INTO interest_rates (payment_frequency, installments_count, min_amount, max_amount, rate, active)
+     VALUES ('WEEKLY', 2, 0, 999999999, 0.1, TRUE)`,
+  );
+};
+
+/** Crea y aprueba un cobro sobre una cuota nueva de 50.000. */
+const approvedPayment = async (admin, amount, method) => {
+  const credit = await createCreditFixture({ total_amount: 50000, installments_count: 1 });
+  const inst = await createInstallmentFixture({
+    credit_id: credit.id,
+    installment_number: 1,
+    due_date: today(),
+    original_amount: 50000,
+  });
+  const p = await createPendingPaymentFixture({
+    installment_id: inst.id,
+    amount_received: amount,
+    payment_method: method,
+  });
+  await paymentsService.approve(p.id, admin.id);
+  return p;
+};
+
+/**
+ * Abre una caja y registra un movimiento de cada tipo que afecta el esperado.
+ * @returns {Promise<{session: object, expected: {cash: number, transfer: number}}>}
+ */
+const seedSessionWithEveryMovement = async () => {
+  const admin = await createUserFixture({ role: 'ADMIN' });
+  const user = asUser(admin);
+  const session = await cashSessionsService.open({ opening_amount: OPENING }, user);
+
+  await approvedPayment(admin, 10000, 'CASH');
+  await approvedPayment(admin, 4000, 'TRANSFER');
+  const reversed = await approvedPayment(admin, 6000, 'CASH');
+  await paymentsService.reverse(reversed.id, 'Error de carga', admin.id);
+
+  await expensesService.create(
+    { amount: 500, description: 'Combustible', expense_date: today(), payment_method: 'CASH' },
+    user,
+  );
+  await cashSessionsService.addManualIncome(
+    session.id,
+    { amount_cash: 1500, amount_transfer: 700, description: 'Ingreso mixto' },
+    user,
+  );
+  await cashSessionsService.addDrop(session.id, { amount: 3000, payment_method: 'CASH' }, user);
+  const reversedDrop = await cashSessionsService.addDrop(
+    session.id,
+    { amount: 1000, payment_method: 'CASH' },
+    user,
+  );
+  await cashSessionsService.reverseDrop(
+    session.id,
+    reversedDrop.id,
+    { reason: 'corrección' },
+    user,
+  );
+
+  await ensureLoanRate();
+  const loan = await createCreditFixture({
+    type: 'LOAN',
+    status: 'PENDING_APPROVAL',
+    total_amount: 20000,
+    installments_count: 2,
+    payment_frequency: 'WEEKLY',
+    approved_at: null,
+  });
+  await creditsService.approve(loan.id, admin.id);
+
+  const snap = await cashSessionsService.snapshot(session.id);
+  return { session, expected: snap.expected };
+};
+
+/** Signo de cada tipo del reporte de movimientos de caja. */
+const REPORT_SIGN = {
+  COBRO: 1,
+  ENGANCHE: 1,
+  GASTO: -1,
+  DROP: -1,
+  PRESTAMO: -1,
+  REINTEGRO: -1,
+  CONVERSION: 0,
+};
+
+describe('Conciliación de la caja del día', () => {
+  it('el listado de movimientos de la sesión explica el esperado', async () => {
+    const { session, expected } = await seedSessionWithEveryMovement();
+
+    const rows = await cashRegisterQueries.findMovementsBySessionId(session.id);
+    const listed = rows.reduce((acc, r) => {
+      if (r.tipo === 'INGRESO') return acc + r.monto;
+      if (r.tipo === 'EGRESO') return acc - r.monto;
+      return acc;
+    }, 0);
+
+    expect(OPENING + listed).toBeCloseTo(expected.cash + expected.transfer, 2);
+  });
+
+  it('el reporte de movimientos de caja explica el esperado', async () => {
+    const { session, expected } = await seedSessionWithEveryMovement();
+
+    const report = await reportsQueries.getCashMovementsReport(session.id);
+    const unknown = report.rows.filter((r) => !(r.type in REPORT_SIGN)).map((r) => r.type);
+    expect(unknown).toEqual([]);
+    const listed = report.rows.reduce((acc, r) => acc + REPORT_SIGN[r.type] * r.amount, 0);
+
+    expect(OPENING + listed).toBeCloseTo(expected.cash + expected.transfer, 2);
+  });
+});
