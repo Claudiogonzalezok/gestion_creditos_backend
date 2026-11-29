@@ -23,166 +23,101 @@
 const pool = require('../../config/db');
 const { movementConceptCase } = require('../../utils/movementConcept');
 
-// ── Dashboard del día — única query con CTEs ──────────────────
+// ── Totales de la jornada — alineados con la caja operativa (#131) ──────────
 /**
- * Obtiene el dashboard diario de caja sumando cobros aprobados y enganches.
- * Solo incorpora movimientos tipo DOWN_PAYMENT dentro del bloque de ventas.
- *
- * NOTA Fase 3: las liquidaciones de comisiones dejaron de imputarse como egreso
- * operativo del día. Ahora son operación de tesorería y descuentan de Caja
- * General (cash_account_movements / SALARY_PAYMENT). Por eso este dashboard YA
- * NO incluye commission_liquidations en total_outflows / net_balance — antes lo
- * hacía y producía un doble-cómputo (egreso operativo + descuento de tesorería).
- *
- * @param {string} date - Fecha local del día a consultar.
- * @returns {Promise<object>} Resumen consolidado de caja.
+ * Devuelve los ids de las cajas operativas de la jornada `date`.
+ * La jornada se resuelve por business_days.business_date, la misma fecha
+ * contable que usa el modelo de sesiones (no approved_at::date ni created_at::date,
+ * que dependen de la zona horaria de la conexión).
+ * @param {string|Date} date - Fecha de la jornada.
+ * @returns {Promise<string[]>} Ids de cash_sessions (una por sucursal).
  */
-const getDashboard = async (date) => {
+const findSessionIdsByDate = async (date) => {
   const r = await pool.query(
-    `WITH
-     payments_data AS (
-       SELECT
-         COALESCE(SUM(amount_received) FILTER (WHERE payment_method = 'CASH'     AND status = 'APPROVED'), 0) AS cash_amount,
-         COALESCE(SUM(amount_received) FILTER (WHERE payment_method = 'TRANSFER' AND status = 'APPROVED'), 0) AS transfer_amount,
-         COALESCE(SUM(amount_received) FILTER (WHERE status = 'APPROVED'), 0)                                  AS total_collected,
-         COALESCE(SUM(amount_received) FILTER (WHERE status = 'PENDING'),  0)                                  AS pending_amount,
-         COUNT(*) FILTER (WHERE status = 'APPROVED')                                                           AS approved_count,
-         COUNT(*) FILTER (WHERE status = 'PENDING')                                                            AS pending_count
-       FROM payments
-       WHERE (status = 'APPROVED' AND approved_at::date = $1::date)
-          OR  (status = 'PENDING'  AND created_at::date = $1::date)
-     ),
-      down_payments_data AS (
-        SELECT
-          COALESCE(SUM(amount) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-          COALESCE(SUM(amount) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount,
-          COALESCE(SUM(amount), 0)                                             AS total,
-          COUNT(*)                                                              AS count
-        FROM credit_down_payments
-        WHERE register_date = $1::date
-          AND payment_type = 'DOWN_PAYMENT'
-       ),
-       manual_incomes_data AS (
-        SELECT
-          COALESCE(SUM(amount) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-          COALESCE(SUM(amount) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount,
-          COALESCE(SUM(amount), 0)                                             AS total,
-          COUNT(*)                                                              AS count
-        FROM cash_session_manual_incomes
-        WHERE created_at::date = $1::date
-      ),
-       expenses_data AS (
-       SELECT
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount,
-         COALESCE(SUM(amount), 0)                                             AS total,
-         COUNT(*)                                                              AS count
-        FROM expenses
-        WHERE register_date = $1::date
-      ),
-      conversions_data AS (
-        SELECT
-          COALESCE(SUM(CASE WHEN source_method = 'CASH' THEN -amount WHEN target_method = 'CASH' THEN amount ELSE 0 END), 0) AS cash_delta,
-          COALESCE(SUM(CASE WHEN source_method = 'TRANSFER' THEN -amount WHEN target_method = 'TRANSFER' THEN amount ELSE 0 END), 0) AS transfer_delta
-        FROM cash_conversions
-        WHERE register_date = $1::date
-      )
-      SELECT
-        (p.cash_amount     + dp.cash_amount     + mi.cash_amount     + cv.cash_delta)::float8 AS cash_amount,
-        (p.transfer_amount + dp.transfer_amount + mi.transfer_amount + cv.transfer_delta)::float8 AS transfer_amount,
-        (p.total_collected + dp.total + mi.total)::float8    AS total_collected,
-        ex.total::float8                                     AS total_outflows,
-        (p.total_collected + dp.total + mi.total - ex.total)::float8 AS net_balance,
-       p.approved_count::int                                AS approved_count,
-       p.pending_count::int                                 AS pending_count,
-       p.pending_amount::float8                             AS pending_amount,
-       dp.total::float8                                     AS down_payments_total,
-       dp.count::int                                        AS down_payments_count,
-       ex.total::float8                                     AS expenses_total,
-       ex.count::int                                        AS expenses_count
-      FROM payments_data p, down_payments_data dp, manual_incomes_data mi, expenses_data ex, conversions_data cv`,
+    `SELECT cs.id
+       FROM cash_sessions cs
+       JOIN business_days bd ON bd.id = cs.business_day_id
+      WHERE bd.business_date = $1::date`,
     [date],
   );
-  return r.rows[0];
+  return r.rows.map((row) => row.id);
 };
 
-// ── Totales del día para el cierre — una sola query ───────────
 /**
- * Calcula los totales diarios usados para el cierre de caja.
- * Devuelve ingresos brutos, egresos desglosados por método y saldos netos.
- * cash_amount_neto     = (cobros_efec + enganches_efec) - gastos_efec + conv_delta
- * transfer_amount_neto = (cobros_transf + enganches_transf) - gastos_transf + conv_delta
+ * Suma computeSessionTotals de todas las cajas de la jornada y deriva los
+ * agregados que consumen los endpoints legacy. Reutilizar computeSessionTotals
+ * garantiza que reversiones, cobros MIXED, PREPAID_INSTALLMENT, desembolsos de
+ * LOAN y reintegros por cambio de plan cuenten igual que en la caja.
  *
- * NOTA Fase 3: las liquidaciones de comisiones dejaron de imputarse al cierre
- * operativo del día (ahora son operación de tesorería contra Caja General).
- * commissions_cash/transfer se devuelven en 0 para preservar el shape del
- * response, pero los netos por método ya NO las restan.
- *
- * @param {string} date - Fecha local del cierre.
- * @returns {Promise<object>} Totales brutos, egresos y netos de efectivo y transferencia.
+ * Los drops no se restan: son traspasos a Caja General, no ingresos ni egresos
+ * del día. Con drops en 0, cash + transfer = esperado de la sesión - apertura.
+ * @param {string|Date} date - Fecha de la jornada.
+ * @returns {Promise<object>} Totales por medio, brutos, egresos, netos y conteos.
  */
-const getDailyTotals = async (date) => {
-  const r = await pool.query(
-    `WITH
-     payments_totals AS (
-       SELECT
-         COALESCE(SUM(amount_received) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-         COALESCE(SUM(amount_received) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount
-       FROM payments
-       WHERE status = 'APPROVED' AND approved_at::date = $1::date
-     ),
-      down_payment_totals AS (
-       SELECT
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount
-       FROM credit_down_payments
-       WHERE register_date = $1::date
-          AND payment_type = 'DOWN_PAYMENT'
-      ),
-      manual_incomes_totals AS (
-        SELECT
-          COALESCE(SUM(amount) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-          COALESCE(SUM(amount) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount,
-          COALESCE(SUM(amount), 0)                                             AS total
-        FROM cash_session_manual_incomes
-        WHERE created_at::date = $1::date
-      ),
-      expenses_totals AS (
-       SELECT
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount,
-         COALESCE(SUM(amount), 0)                                             AS total
-        FROM expenses
-        WHERE register_date = $1::date
-     ),
-     conversions_totals AS (
-       SELECT
-         COALESCE(SUM(CASE WHEN source_method = 'CASH' THEN -amount WHEN target_method = 'CASH' THEN amount ELSE 0 END), 0) AS cash_delta,
-         COALESCE(SUM(CASE WHEN source_method = 'TRANSFER' THEN -amount WHEN target_method = 'TRANSFER' THEN amount ELSE 0 END), 0) AS transfer_delta
-       FROM cash_conversions
-       WHERE register_date = $1::date
-     )
-     SELECT
-       -- Ingresos brutos por método
-        (p.cash_amount     + dp.cash_amount     + mi.cash_amount)::float8                    AS gross_cash,
-        (p.transfer_amount + dp.transfer_amount + mi.transfer_amount)::float8                AS gross_transfer,
-       -- Egresos desglosados por método
-       ex.cash_amount::float8                                                               AS expenses_cash,
-       ex.transfer_amount::float8                                                           AS expenses_transfer,
-       -- DEPRECATED Fase 3: commissions ya no se imputan al día (van a Caja General).
-       0::float8                                                                            AS commissions_cash,
-       0::float8                                                                            AS commissions_transfer,
-       ex.total::float8                                                                     AS total_outflows,
-       -- Saldos netos por método (ingresos - egresos del mismo método)
-         (p.cash_amount     + dp.cash_amount     + mi.cash_amount     - ex.cash_amount     + cv.cash_delta)::float8 AS cash_amount,
-         (p.transfer_amount + dp.transfer_amount + mi.transfer_amount - ex.transfer_amount + cv.transfer_delta)::float8 AS transfer_amount
-      FROM payments_totals p, down_payment_totals dp, manual_incomes_totals mi, expenses_totals ex, conversions_totals cv`,
-    [date],
+const getJornadaTotals = async (date) => {
+  // require diferido: cashSessions.queries no depende de este módulo, pero se
+  // evita acoplar la carga del módulo legacy al grafo de cashSessions.
+  const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
+  const sessionIds = await findSessionIdsByDate(date);
+
+  const keys = [
+    'collections_payments_cash',
+    'collections_payments_transfer',
+    'collections_down_payments_cash',
+    'collections_down_payments_transfer',
+    'collections_manual_incomes_cash',
+    'collections_manual_incomes_transfer',
+    'outflows_expenses_cash',
+    'outflows_expenses_transfer',
+    'outflows_loans_cash',
+    'outflows_loans_transfer',
+    'conversions_cash_delta',
+    'conversions_transfer_delta',
+  ];
+  const t = Object.fromEntries(keys.map((k) => [k, 0]));
+  const perSession = await Promise.all(
+    sessionIds.map((id) => cashSessionsQueries.computeSessionTotals(id)),
   );
-  return r.rows[0];
+  for (const totals of perSession) for (const k of keys) t[k] += totals[k];
+
+  const counts = await pool.query(
+    `SELECT
+       (SELECT COUNT(*) FROM payments
+         WHERE cash_session_id = ANY($1::uuid[]) AND status = 'APPROVED' AND NOT is_reversal)::int AS approved_count,
+       (SELECT COUNT(*) FROM credit_down_payments
+         WHERE cash_session_id = ANY($1::uuid[])
+           AND payment_type IN ('DOWN_PAYMENT', 'PREPAID_INSTALLMENT'))::int AS down_payments_count,
+       (SELECT COUNT(*) FROM expenses WHERE cash_session_id = ANY($1::uuid[]))::int AS expenses_count`,
+    [sessionIds],
+  );
+
+  const grossCash =
+    t.collections_payments_cash + t.collections_down_payments_cash + t.collections_manual_incomes_cash;
+  const grossTransfer =
+    t.collections_payments_transfer +
+    t.collections_down_payments_transfer +
+    t.collections_manual_incomes_transfer;
+  const outflowsCash = t.outflows_expenses_cash + t.outflows_loans_cash;
+  const outflowsTransfer = t.outflows_expenses_transfer + t.outflows_loans_transfer;
+
+  return {
+    ...t,
+    ...counts.rows[0],
+    gross_cash: grossCash,
+    gross_transfer: grossTransfer,
+    total_outflows: outflowsCash + outflowsTransfer,
+    cash_amount: grossCash - outflowsCash + t.conversions_cash_delta,
+    transfer_amount: grossTransfer - outflowsTransfer + t.conversions_transfer_delta,
+  };
 };
 
-// ── Pre-cargas pendientes del día — bloquea el cierre ────────────────────────
+// ── Pre-cargas pendientes de la jornada ───────────────────────
+/**
+ * Pre-cargas PENDING creadas en la fecha. Las pre-cargas no tienen caja
+ * (no requieren caja abierta), así que se siguen filtrando por fecha de alta.
+ * @param {string} date - Fecha 'YYYY-MM-DD'.
+ * @returns {Promise<{count: number, amount: number}>}
+ */
 const getPendingPaymentsToday = async (date) => {
   const r = await pool.query(
     `SELECT
@@ -196,84 +131,83 @@ const getPendingPaymentsToday = async (date) => {
   return r.rows[0];
 };
 
+// ── Dashboard del día ─────────────────────────────────────────
+/**
+ * Dashboard diario de la caja vieja, calculado con los totales de la caja de
+ * la jornada (#131). Comisiones no se incluyen: son tesorería (Caja General).
+ * @param {string} date - Fecha de la jornada.
+ * @returns {Promise<object>} Resumen consolidado de caja.
+ */
+const getDashboard = async (date) => {
+  const [t, pending] = await Promise.all([getJornadaTotals(date), getPendingPaymentsToday(date)]);
+  const totalCollected = t.gross_cash + t.gross_transfer;
+  return {
+    cash_amount: t.cash_amount,
+    transfer_amount: t.transfer_amount,
+    total_collected: totalCollected,
+    total_outflows: t.total_outflows,
+    net_balance: totalCollected - t.total_outflows,
+    approved_count: t.approved_count,
+    pending_count: pending.count,
+    pending_amount: pending.amount,
+    down_payments_total: t.collections_down_payments_cash + t.collections_down_payments_transfer,
+    down_payments_count: t.down_payments_count,
+    expenses_total: t.outflows_expenses_cash + t.outflows_expenses_transfer,
+    expenses_count: t.expenses_count,
+  };
+};
+
+// ── Totales del día para el cierre ────────────────────────────
+/**
+ * Totales usados por el cierre legacy, iguales a los de la caja de la jornada.
+ * total_outflows incluye gastos, desembolsos de LOAN y reintegros por cambio de
+ * plan. commissions_* se devuelven en 0 para preservar el shape (Fase 3).
+ * @param {string} date - Fecha de la jornada.
+ * @returns {Promise<object>} Totales brutos, egresos y netos por medio.
+ */
+const getDailyTotals = async (date) => {
+  const t = await getJornadaTotals(date);
+  return {
+    gross_cash: t.gross_cash,
+    gross_transfer: t.gross_transfer,
+    expenses_cash: t.outflows_expenses_cash,
+    expenses_transfer: t.outflows_expenses_transfer,
+    commissions_cash: 0,
+    commissions_transfer: 0,
+    total_outflows: t.total_outflows,
+    cash_amount: t.cash_amount,
+    transfer_amount: t.transfer_amount,
+  };
+};
+
 // ── Resumen pre-cierre (solo lectura) ────────────────────────
 /**
- * Devuelve el desglose completo del día para mostrar antes del cierre.
- * Reutiliza la misma lógica de getDailyTotals más el detalle de ingresos y pendientes.
- * @param {string} date - Fecha local 'YYYY-MM-DD'.
- * @returns {Promise<object>} Desglose de ingresos, egresos, saldos netos y pendientes.
+ * Desglose del día antes del cierre, con los totales de la caja de la jornada.
+ * "enganches" incluye DOWN_PAYMENT y PREPAID_INSTALLMENT; "cobros" ya netea
+ * las reversiones y reparte los MIXED por medio. prestamos_efectivo se agrega
+ * (desembolsos LOAN + reintegros) y entra en total_egresos.
+ * @param {string} date - Fecha 'YYYY-MM-DD'.
+ * @returns {Promise<object>} Desglose de ingresos, egresos, esperados y pendientes.
  */
 const getPreClose = async (date) => {
-  // NOTA Fase 3: las liquidaciones de comisiones ya no son egreso operativo del
-  // día (ahora son tesorería contra Caja General). Las keys comisiones_efectivo
-  // y comisiones_transferencia se devuelven en 0 para preservar el shape de la
-  // respuesta. Los totales y "esperados" por método ya NO restan commissions.
-  const r = await pool.query(
-    `WITH
-     payments_totals AS (
-       SELECT
-         COALESCE(SUM(amount_received) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-         COALESCE(SUM(amount_received) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount
-       FROM payments
-       WHERE status = 'APPROVED' AND approved_at::date = $1::date
-     ),
-      down_payment_totals AS (
-       SELECT
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount
-       FROM credit_down_payments
-       WHERE register_date = $1::date
-          AND payment_type = 'DOWN_PAYMENT'
-      ),
-      manual_incomes_totals AS (
-        SELECT
-          COALESCE(SUM(amount) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-          COALESCE(SUM(amount) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount
-        FROM cash_session_manual_incomes
-        WHERE created_at::date = $1::date
-      ),
-      expenses_totals AS (
-       SELECT
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'CASH'),     0) AS cash_amount,
-         COALESCE(SUM(amount) FILTER (WHERE payment_method = 'TRANSFER'), 0) AS transfer_amount
-       FROM expenses
-       WHERE register_date = $1::date
-     ),
-      pending_totals AS (
-       SELECT
-         COUNT(*)::int                                   AS count,
-         COALESCE(SUM(amount_received), 0)::float8       AS amount
-        FROM payments
-        WHERE status = 'PENDING'
-          AND created_at::date = $1::date
-      ),
-      conversions_totals AS (
-        SELECT
-          COALESCE(SUM(CASE WHEN source_method = 'CASH' THEN -amount WHEN target_method = 'CASH' THEN amount ELSE 0 END), 0) AS cash_delta,
-          COALESCE(SUM(CASE WHEN source_method = 'TRANSFER' THEN -amount WHEN target_method = 'TRANSFER' THEN amount ELSE 0 END), 0) AS transfer_delta
-        FROM cash_conversions
-        WHERE register_date = $1::date
-      )
-      SELECT
-       p.cash_amount::float8                                                                     AS cobros_efectivo,
-       p.transfer_amount::float8                                                                 AS cobros_transferencia,
-       dp.cash_amount::float8                                                                    AS enganches_efectivo,
-       dp.transfer_amount::float8                                                                AS enganches_transferencia,
-        (p.cash_amount + p.transfer_amount + dp.cash_amount + dp.transfer_amount + mi.cash_amount + mi.transfer_amount)::float8 AS total_bruto,
-       ex.cash_amount::float8                                                                    AS gastos_efectivo,
-       ex.transfer_amount::float8                                                                AS gastos_transferencia,
-       -- DEPRECATED Fase 3: commissions ya no se imputan al día.
-       0::float8                                                                                 AS comisiones_efectivo,
-       0::float8                                                                                 AS comisiones_transferencia,
-       (ex.cash_amount + ex.transfer_amount)::float8                                             AS total_egresos,
-         (p.cash_amount + dp.cash_amount + mi.cash_amount - ex.cash_amount + cv.cash_delta)::float8 AS efectivo_esperado,
-         (p.transfer_amount + dp.transfer_amount + mi.transfer_amount - ex.transfer_amount + cv.transfer_delta)::float8 AS transferencia_esperada,
-        pt.count                                                                                  AS pendientes_count,
-        pt.amount                                                                                 AS pendientes_amount
-      FROM payments_totals p, down_payment_totals dp, manual_incomes_totals mi, expenses_totals ex, pending_totals pt, conversions_totals cv`,
-    [date],
-  );
-  return r.rows[0];
+  const [t, pending] = await Promise.all([getJornadaTotals(date), getPendingPaymentsToday(date)]);
+  return {
+    cobros_efectivo: t.collections_payments_cash,
+    cobros_transferencia: t.collections_payments_transfer,
+    enganches_efectivo: t.collections_down_payments_cash,
+    enganches_transferencia: t.collections_down_payments_transfer,
+    total_bruto: t.gross_cash + t.gross_transfer,
+    gastos_efectivo: t.outflows_expenses_cash,
+    gastos_transferencia: t.outflows_expenses_transfer,
+    comisiones_efectivo: 0,
+    comisiones_transferencia: 0,
+    prestamos_efectivo: t.outflows_loans_cash,
+    total_egresos: t.total_outflows,
+    efectivo_esperado: t.cash_amount,
+    transferencia_esperada: t.transfer_amount,
+    pendientes_count: pending.count,
+    pendientes_amount: pending.amount,
+  };
 };
 
 // ── Jornada comercial activa ──────────────────────────────────
@@ -367,10 +301,18 @@ const findById = async (id) => {
   const register = registerResult.rows[0];
   if (!register) return null;
 
-  const [paymentsResult, downPaymentsResult, liquidationsResult, expensesResult] =
+  // #131: el desglose sale de las cajas de la jornada (cash_session_id), igual
+  // que los totales. Las reversiones se listan en negativo.
+  const sessionIds = await findSessionIdsByDate(register.register_date);
+
+  const [paymentsResult, downPaymentsResult, expensesResult, manualIncomesResult, conversionsResult] =
     await Promise.all([
       pool.query(
-        `SELECT p.id, p.amount_received::float8, p.payment_method,
+        `SELECT p.id,
+              (CASE WHEN p.is_reversal THEN -p.amount_received ELSE p.amount_received END)::float8 AS amount_received,
+              (CASE WHEN p.is_reversal THEN -p.amount_cash ELSE p.amount_cash END)::float8 AS amount_cash,
+              (CASE WHEN p.is_reversal THEN -p.amount_transfer ELSE p.amount_transfer END)::float8 AS amount_transfer,
+              p.is_reversal, p.payment_method,
               p.transfer_reference, p.approved_at,
               cu.full_name          AS customer_name,
               u.full_name           AS collector_name,
@@ -381,9 +323,9 @@ const findById = async (id) => {
        JOIN credits c      ON c.id  = i.credit_id
        JOIN customers cu   ON cu.id = c.customer_id
        WHERE p.status = 'APPROVED'
-         AND p.approved_at::date = $1::date
+         AND p.cash_session_id = ANY($1::uuid[])
        ORDER BY p.approved_at`,
-        [register.register_date],
+        [sessionIds],
       ),
       pool.query(
         `SELECT cdp.id, cdp.amount::float8, cdp.payment_method,
@@ -393,22 +335,11 @@ const findById = async (id) => {
         FROM credit_down_payments cdp
         JOIN credits c    ON c.id  = cdp.credit_id
         JOIN customers cu ON cu.id = c.customer_id
-        JOIN users u      ON u.id  = cdp.approved_by
-        WHERE cdp.register_date = $1::date
-          AND cdp.payment_type = 'DOWN_PAYMENT'
+        LEFT JOIN users u ON u.id  = cdp.approved_by
+        WHERE cdp.cash_session_id = ANY($1::uuid[])
+          AND cdp.payment_type IN ('DOWN_PAYMENT', 'PREPAID_INSTALLMENT')
         ORDER BY cdp.created_at`,
-        [register.register_date],
-      ),
-      pool.query(
-        `SELECT cl.id, cl.total_paid::float8, cl.commissions_total::float8,
-              cl.salary_amount::float8, cl.payment_method,
-              cl.transfer_reference, cl.paid_at,
-              u.full_name AS employee_name
-       FROM commission_liquidations cl
-       JOIN users u ON u.id = cl.user_id
-       WHERE cl.cash_register_id = $1
-       ORDER BY cl.paid_at`,
-        [id],
+        [sessionIds],
       ),
       pool.query(
         `SELECT e.id, e.amount::float8, e.description, e.payment_method,
@@ -416,9 +347,29 @@ const findById = async (id) => {
               u.full_name AS created_by_name
        FROM expenses e
        JOIN users u ON u.id = e.created_by
-       WHERE e.register_date = $1::date
+       WHERE e.cash_session_id = ANY($1::uuid[])
        ORDER BY e.created_at`,
-        [register.register_date],
+        [sessionIds],
+      ),
+      pool.query(
+        `SELECT mi.id, mi.amount::float8, mi.amount_cash::float8, mi.amount_transfer::float8,
+              mi.payment_method, mi.description, mi.created_at,
+              u.full_name AS created_by_name
+       FROM cash_session_manual_incomes mi
+       LEFT JOIN users u ON u.id = mi.created_by
+       WHERE mi.cash_session_id = ANY($1::uuid[])
+       ORDER BY mi.created_at`,
+        [sessionIds],
+      ),
+      pool.query(
+        `SELECT cc.id, cc.amount::float8, cc.source_method, cc.target_method,
+              cc.notes, cc.created_at,
+              u.full_name AS created_by_name
+       FROM cash_conversions cc
+       LEFT JOIN users u ON u.id = cc.created_by
+       WHERE cc.cash_session_id = ANY($1::uuid[])
+       ORDER BY cc.created_at`,
+        [sessionIds],
       ),
     ]);
 
@@ -427,8 +378,13 @@ const findById = async (id) => {
     breakdown: {
       payments: paymentsResult.rows,
       down_payments: downPaymentsResult.rows,
-      liquidations: liquidationsResult.rows,
+      // Siempre vacío desde Fase 3: las liquidaciones son tesorería (Caja
+      // General) y linkLiquidations es no-op, así que ningún cierre las tiene.
+      // Se conserva la key para no romper el shape que consume el frontend.
+      liquidations: [],
       expenses: expensesResult.rows,
+      manual_incomes: manualIncomesResult.rows,
+      conversions: conversionsResult.rows,
     },
   };
 };
@@ -730,6 +686,8 @@ module.exports = {
   getDailyTotals,
   getPreClose,
   getPendingPaymentsToday,
+  getJornadaTotals,
+  findSessionIdsByDate,
   findByDate,
   findUnclosedJornadaDate,
   findAll,
