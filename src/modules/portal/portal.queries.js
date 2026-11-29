@@ -1,5 +1,5 @@
-const pool = require("../../config/db");
-const { IS_OVERDUE_DERIVED } = require("../../utils/installmentSql");
+const pool = require('../../config/db');
+const { IS_OVERDUE_DERIVED } = require('../../utils/installmentSql');
 
 /**
  * Resumen de cuenta del cliente:
