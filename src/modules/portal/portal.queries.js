@@ -153,7 +153,7 @@ const findCreditById = async (creditId, customerId) => {
          c.id, c.type, c.total_amount::float8, c.installments_count::int,
          c.payment_frequency, c.status, c.created_at, c.approved_at, c.settled_at,
          c.down_payment::float8, c.down_payment_method,
-         c.prepaid_installments::int, c.interest_rate::float8,
+         c.prepaid_installments::int, c.interest_rate::float8, c.credit_balance::float8,
          (SELECT STRING_AGG(DISTINCT p.title, ' + ')
           FROM credit_products cp
           JOIN product_units pu ON pu.id = cp.product_unit_id

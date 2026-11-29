@@ -1,14 +1,14 @@
-const queries = require("./cashSessions.queries");
-const {
-  computeAvailableCash,
-  computeExpectedTransfer,
-} = require("./cashSessions.calculations");
-const bdQueries = require("../businessDays/businessDays.queries");
-const cashAccountsQueries = require("../cashAccounts/cashAccounts.queries");
-const cashAccountsService = require("../cashAccounts/cashAccounts.service");
-const paymentsService = require("../payments/payments.service");
-const { withTransaction } = require("../../utils/transaction");
-const { localDate } = require("../../utils/date");
+const queries = require('./cashSessions.queries');
+const { computeAvailableCash, computeExpectedTransfer } = require('./cashSessions.calculations');
+const bdQueries = require('../businessDays/businessDays.queries');
+const cashAccountsQueries = require('../cashAccounts/cashAccounts.queries');
+const cashAccountsService = require('../cashAccounts/cashAccounts.service');
+const paymentsService = require('../payments/payments.service');
+const { withTransaction } = require('../../utils/transaction');
+const { localDate } = require('../../utils/date');
+const pool = require('../../config/db');
+const cashRegisterQueries = require('../cashRegister/cashRegister.queries');
+const { getActiveJornadaDate } = require('../businessDays/businessDays.service');
 
 const SNAPSHOT_VERSION = 1;
 
@@ -19,13 +19,7 @@ const round2 = (n) => Math.round((n || 0) * 100) / 100;
  * la auditoría: el JSON guardado en closure_snapshot. La versión permite
  * evolucionar el formato sin romper snapshots viejos.
  */
-const buildClosureSnapshot = ({
-  session,
-  totals,
-  drops,
-  declared,
-  capturedBy,
-}) => {
+const buildClosureSnapshot = ({ session, totals, drops, declared, capturedBy }) => {
   const opening = { cash: session.opening_amount, transfer: 0 };
   const collections = {
     payments: {
@@ -63,7 +57,7 @@ const buildClosureSnapshot = ({
     cash: totals.drops_cash,
     transfer: totals.drops_transfer,
     items: drops
-      .filter((d) => d.status === "ACTIVE")
+      .filter((d) => d.status === 'ACTIVE')
       .map((d) => ({
         id: d.id,
         amount: d.amount,
@@ -94,9 +88,9 @@ const buildClosureSnapshot = ({
 };
 
 const differenceStatusOf = (n) => {
-  if (n > 0) return "SURPLUS";
-  if (n < 0) return "SHORTAGE";
-  return "EXACT";
+  if (n > 0) return 'SURPLUS';
+  if (n < 0) return 'SHORTAGE';
+  return 'EXACT';
 };
 
 /**
@@ -110,19 +104,13 @@ const differenceStatusOf = (n) => {
  * @param {Array<{payment_method, declared_amount}>} params.declaredList
  * @param {string} params.capturedBy - Usuario que captura el cierre.
  */
-const buildClosureRecords = ({
-  session,
-  totals,
-  drops,
-  declaredList,
-  capturedBy,
-}) => {
+const buildClosureRecords = ({ session, totals, drops, declaredList, capturedBy }) => {
   // Mapeo de declared por método (default 0).
   const declaredByMethod = new Map(
     declaredList.map((d) => [d.payment_method, parseFloat(d.declared_amount)]),
   );
-  const cashDeclared = declaredByMethod.get("CASH") || 0;
-  const transferDeclared = declaredByMethod.get("TRANSFER") || 0;
+  const cashDeclared = declaredByMethod.get('CASH') || 0;
+  const transferDeclared = declaredByMethod.get('TRANSFER') || 0;
 
   const snapshot = buildClosureSnapshot({
     session: { ...session },
@@ -132,16 +120,13 @@ const buildClosureRecords = ({
     capturedBy,
   });
 
-  const totalDifference =
-    snapshot.difference.cash + snapshot.difference.transfer;
+  const totalDifference = snapshot.difference.cash + snapshot.difference.transfer;
   const totalDiffStatus = differenceStatusOf(totalDifference);
 
   const details = declaredList.map((d) => {
     // La validación solo admite CASH y TRANSFER (#137).
     const expected =
-      d.payment_method === "CASH"
-        ? snapshot.expected.cash
-        : snapshot.expected.transfer;
+      d.payment_method === 'CASH' ? snapshot.expected.cash : snapshot.expected.transfer;
     const declared = parseFloat(d.declared_amount);
     const diff = declared - expected;
     return {
@@ -170,22 +155,14 @@ const buildClosureRecords = ({
  */
 const resolveOrCreateBusinessDay = async (client, branchId) => {
   const businessDate = localDate();
-  const existing = await bdQueries.findByDateAndBranch(
-    businessDate,
-    branchId,
-    client,
-  );
+  const existing = await bdQueries.findByDateAndBranch(businessDate, branchId, client);
   if (existing) return existing;
   try {
     return await bdQueries.create(client, { businessDate, branchId });
   } catch (err) {
     // Race con otra request que creó la jornada en simultáneo → la leo.
-    if (err.code === "23505") {
-      const again = await bdQueries.findByDateAndBranch(
-        businessDate,
-        branchId,
-        client,
-      );
+    if (err.code === '23505') {
+      const again = await bdQueries.findByDateAndBranch(businessDate, branchId, client);
       if (again) return again;
     }
     throw err;
@@ -227,25 +204,23 @@ const open = async (data, requestingUser) => {
   const ownerUserId = data.owner_user_id || requestingUser.id;
   const openingAmount = parseFloat(data.opening_amount);
   if (!Number.isFinite(openingAmount) || openingAmount < 0)
-    throw { status: 422, message: "opening_amount debe ser un número >= 0." };
+    throw { status: 422, message: 'opening_amount debe ser un número >= 0.' };
 
   return withTransaction(async (client) => {
     // Resuelve sucursal (default HQ).
     let branchId = data.branch_id;
     if (branchId) {
       const branch = await bdQueries.findActiveBranchById(branchId, client);
-      if (!branch)
-        throw { status: 404, message: "Sucursal no encontrada o inactiva." };
+      if (!branch) throw { status: 404, message: 'Sucursal no encontrada o inactiva.' };
     } else {
       const def = await bdQueries.findDefaultBranch(client);
-      if (!def)
-        throw { status: 500, message: "No hay sucursales configuradas." };
+      if (!def) throw { status: 500, message: 'No hay sucursales configuradas.' };
       branchId = def.id;
     }
 
     // Resolver o crear la jornada del día.
     const businessDay = await resolveOrCreateBusinessDay(client, branchId);
-    if (["CLOSED", "AUDITED"].includes(businessDay.status))
+    if (['CLOSED', 'AUDITED'].includes(businessDay.status))
       throw {
         status: 409,
         message: `La jornada del ${businessDay.business_date} ya está ${businessDay.status}. No se pueden abrir nuevas cajas.`,
@@ -254,15 +229,12 @@ const open = async (data, requestingUser) => {
     // V4.6: unicidad por jornada, siempre (no solo mientras está OPEN). Cada
     // business_day acepta una sola caja en toda su vida, sin importar su
     // status actual.
-    const existingSession = await queries.findAnySessionByBusinessDay(
-      businessDay.id,
-      client,
-    );
+    const existingSession = await queries.findAnySessionByBusinessDay(businessDay.id, client);
     if (existingSession) {
       throw {
         status: 409,
         message: `Ya existe una caja para esta jornada (id ${existingSession.id}, status ${existingSession.status}). Cada jornada tiene una sola caja.`,
-        code: "ACTIVE_SESSION_IN_BUSINESS_DAY",
+        code: 'ACTIVE_SESSION_IN_BUSINESS_DAY',
         existing_session_id: existingSession.id,
       };
     }
@@ -277,15 +249,14 @@ const open = async (data, requestingUser) => {
       });
       return { ...session, business_day: businessDay };
     } catch (err) {
-      if (err.code === "23505") {
+      if (err.code === '23505') {
         // V4.6 (migración 037): índice único total one_session_per_business_day_idx
         // (sin filtro de status) → este error indica que otra request creó
         // la caja de la jornada en simultáneo (race ganada por la otra).
         throw {
           status: 409,
-          message:
-            "Otra caja operativa fue abierta en la jornada en simultáneo. Reintentá.",
-          code: "ACTIVE_SESSION_IN_BUSINESS_DAY",
+          message: 'Otra caja operativa fue abierta en la jornada en simultáneo. Reintentá.',
+          code: 'ACTIVE_SESSION_IN_BUSINESS_DAY',
         };
       }
       throw err;
@@ -297,7 +268,7 @@ const open = async (data, requestingUser) => {
 
 const snapshot = async (id) => {
   const session = await queries.findByIdWithDetails(id);
-  if (!session) throw { status: 404, message: "Caja no encontrada." };
+  if (!session) throw { status: 404, message: 'Caja no encontrada.' };
 
   const totals = await queries.computeSessionTotals(id);
   const opening = { cash: session.opening_amount, transfer: 0 };
@@ -305,7 +276,7 @@ const snapshot = async (id) => {
     cash: totals.drops_cash,
     transfer: totals.drops_transfer,
     items: session.drops
-      .filter((d) => d.status === "ACTIVE")
+      .filter((d) => d.status === 'ACTIVE')
       .map((d) => ({
         id: d.id,
         amount: d.amount,
@@ -378,52 +349,44 @@ const snapshot = async (id) => {
  * @param {string} params.capturedBy - id del usuario que ejecuta el cierre/reconciliación.
  * @returns {Promise<object|null>} el movimiento `DROP_IN` (nuevo o preexistente), o `null` si declared = 0.
  */
-const transferDeclaredToGeneralCash = async (
-  client,
-  { session, declared, capturedBy },
-) => {
+const transferDeclaredToGeneralCash = async (client, { session, declared, capturedBy }) => {
   const cash = round2(declared.cash);
   const transfer = round2(declared.transfer);
   const total = round2(cash + transfer);
   if (total <= 0) return null;
 
   const general = await cashAccountsQueries.findGeneralCashAccount(client);
-  if (!general)
-    throw { status: 500, message: "No hay Caja General configurada." };
+  if (!general) throw { status: 500, message: 'No hay Caja General configurada.' };
 
   // Idempotencia a nivel app (defensa adicional al índice único de la migración 036).
   const existing = await cashAccountsQueries.findMovementByReference(
     {
-      referenceType: "CASH_SESSION_CLOSURE",
+      referenceType: 'CASH_SESSION_CLOSURE',
       referenceId: session.id,
-      movementType: "DROP_IN",
+      movementType: 'DROP_IN',
     },
     client,
   );
   if (existing) return existing;
 
-  const owner = await client.query(
-    `SELECT full_name FROM users WHERE id = $1`,
-    [session.owner_user_id],
-  );
+  const owner = await client.query(`SELECT full_name FROM users WHERE id = $1`, [
+    session.owner_user_id,
+  ]);
   const ownerName = owner.rows[0]?.full_name || null;
 
-  const { movement } = await cashAccountsService.insertMovementWithBalance(
-    client,
-    {
-      cashAccountId: general.id,
-      movementType: "DROP_IN",
-      direction: "IN",
-      amount: total,
-      amountCash: cash,
-      amountTransfer: transfer,
-      description: `Cierre de caja ${session.id} — declarado CASH ${cash} / TRANSFER ${transfer}`,
-      beneficiaryName: ownerName,
-      referenceType: "CASH_SESSION_CLOSURE",
-      referenceId: session.id,
-      createdBy: capturedBy,
-    },
-  );
+  const { movement } = await cashAccountsService.insertMovementWithBalance(client, {
+    cashAccountId: general.id,
+    movementType: 'DROP_IN',
+    direction: 'IN',
+    amount: total,
+    amountCash: cash,
+    amountTransfer: transfer,
+    description: `Cierre de caja ${session.id} — declarado CASH ${cash} / TRANSFER ${transfer}`,
+    beneficiaryName: ownerName,
+    referenceType: 'CASH_SESSION_CLOSURE',
+    referenceId: session.id,
+    createdBy: capturedBy,
+  });
   return movement;
 };
 
@@ -442,13 +405,13 @@ const close = async (id, data, requestingUser) => {
   if (!Array.isArray(data.declared) || data.declared.length === 0)
     throw {
       status: 422,
-      message: "declared debe ser un array con al menos un método de pago.",
+      message: 'declared debe ser un array con al menos un método de pago.',
     };
 
   await withTransaction(async (client) => {
     const session = await queries.lockAndGetById(client, id);
-    if (!session) throw { status: 404, message: "Caja no encontrada." };
-    if (session.status !== "OPEN")
+    if (!session) throw { status: 404, message: 'Caja no encontrada.' };
+    if (session.status !== 'OPEN')
       throw {
         status: 409,
         message: `La caja no está OPEN (estado actual: ${session.status}).`,
@@ -457,20 +420,14 @@ const close = async (id, data, requestingUser) => {
     const totals = await queries.computeSessionTotals(id, client);
     const drops = await queries.findDropsBySession(id);
 
-    const {
-      snapshot,
-      cashDeclared,
-      transferDeclared,
-      totalDifference,
-      totalDiffStatus,
-      details,
-    } = buildClosureRecords({
-      session,
-      totals,
-      drops,
-      declaredList: data.declared,
-      capturedBy: requestingUser.id,
-    });
+    const { snapshot, cashDeclared, transferDeclared, totalDifference, totalDiffStatus, details } =
+      buildClosureRecords({
+        session,
+        totals,
+        drops,
+        declaredList: data.declared,
+        capturedBy: requestingUser.id,
+      });
 
     // Persistir cierre + detalles por método.
     const closed = await queries.close(client, id, {
@@ -482,7 +439,7 @@ const close = async (id, data, requestingUser) => {
     if (!closed)
       throw {
         status: 409,
-        message: "La caja cambió de estado durante el cierre. Reintentá.",
+        message: 'La caja cambió de estado durante el cierre. Reintentá.',
       };
 
     await queries.insertClosureDetails(client, id, details);
@@ -495,10 +452,7 @@ const close = async (id, data, requestingUser) => {
     });
 
     // Si todas las cajas de la jornada terminales → READY_TO_CLOSE automático.
-    await bdQueries.maybeTransitionToReadyToClose(
-      client,
-      session.business_day_id,
-    );
+    await bdQueries.maybeTransitionToReadyToClose(client, session.business_day_id);
   });
   return queries.findByIdWithDetails(id);
 };
@@ -506,25 +460,24 @@ const close = async (id, data, requestingUser) => {
 // ── PENDING_RECONCILIATION ─────────────────────────────────────────────────
 
 const markPending = async (id, data, _requestingUser) => {
-  const reason = (data.reason || "").trim();
+  const reason = (data.reason || '').trim();
   if (!reason)
     throw {
       status: 422,
-      message: "Tenés que indicar el motivo para marcar la caja PENDING.",
+      message: 'Tenés que indicar el motivo para marcar la caja PENDING.',
     };
 
   await withTransaction(async (client) => {
     const session = await queries.lockAndGetById(client, id);
-    if (!session) throw { status: 404, message: "Caja no encontrada." };
-    if (session.status !== "OPEN")
+    if (!session) throw { status: 404, message: 'Caja no encontrada.' };
+    if (session.status !== 'OPEN')
       throw {
         status: 409,
         message: `Solo se pueden marcar PENDING cajas OPEN (estado actual: ${session.status}).`,
       };
 
     const updated = await queries.markPending(client, id, { reason });
-    if (!updated)
-      throw { status: 409, message: "La caja cambió de estado. Reintentá." };
+    if (!updated) throw { status: 409, message: 'La caja cambió de estado. Reintentá.' };
   });
   return queries.findByIdWithDetails(id);
 };
@@ -533,13 +486,13 @@ const reconcile = async (id, data, requestingUser) => {
   if (!Array.isArray(data.declared) || data.declared.length === 0)
     throw {
       status: 422,
-      message: "declared debe ser un array con al menos un método de pago.",
+      message: 'declared debe ser un array con al menos un método de pago.',
     };
 
   await withTransaction(async (client) => {
     const session = await queries.lockAndGetById(client, id);
-    if (!session) throw { status: 404, message: "Caja no encontrada." };
-    if (session.status !== "PENDING_RECONCILIATION")
+    if (!session) throw { status: 404, message: 'Caja no encontrada.' };
+    if (session.status !== 'PENDING_RECONCILIATION')
       throw {
         status: 409,
         message: `Solo se reconcilian cajas PENDING_RECONCILIATION (estado actual: ${session.status}).`,
@@ -548,20 +501,14 @@ const reconcile = async (id, data, requestingUser) => {
     const totals = await queries.computeSessionTotals(id, client);
     const drops = await queries.findDropsBySession(id);
 
-    const {
-      snapshot,
-      cashDeclared,
-      transferDeclared,
-      totalDifference,
-      totalDiffStatus,
-      details,
-    } = buildClosureRecords({
-      session,
-      totals,
-      drops,
-      declaredList: data.declared,
-      capturedBy: requestingUser.id,
-    });
+    const { snapshot, cashDeclared, transferDeclared, totalDifference, totalDiffStatus, details } =
+      buildClosureRecords({
+        session,
+        totals,
+        drops,
+        declaredList: data.declared,
+        capturedBy: requestingUser.id,
+      });
     snapshot.late_reconciliation = true;
 
     const ok = await queries.reconcile(client, id, {
@@ -570,8 +517,7 @@ const reconcile = async (id, data, requestingUser) => {
       totalDifference,
       diffStatus: totalDiffStatus,
     });
-    if (!ok)
-      throw { status: 409, message: "La caja cambió de estado. Reintentá." };
+    if (!ok) throw { status: 409, message: 'La caja cambió de estado. Reintentá.' };
     await queries.insertClosureDetails(client, id, details);
 
     // Auto-fondeo a Caja General con lo declarado (CASH + TRANSFER), misma tx.
@@ -581,10 +527,7 @@ const reconcile = async (id, data, requestingUser) => {
       capturedBy: requestingUser.id,
     });
 
-    await bdQueries.maybeTransitionToReadyToClose(
-      client,
-      session.business_day_id,
-    );
+    await bdQueries.maybeTransitionToReadyToClose(client, session.business_day_id);
   });
   return queries.findByIdWithDetails(id);
 };
@@ -598,19 +541,16 @@ const reconcile = async (id, data, requestingUser) => {
  */
 const resolveDropDestinationAccount = async (client, destinationAccountId) => {
   if (destinationAccountId) {
-    const acc = await cashAccountsQueries.findById(
-      destinationAccountId,
-      client,
-    );
+    const acc = await cashAccountsQueries.findById(destinationAccountId, client);
     if (!acc || !acc.is_active)
       throw {
         status: 404,
-        message: "Cuenta destino no encontrada o inactiva.",
+        message: 'Cuenta destino no encontrada o inactiva.',
       };
     return acc;
   }
   const def = await cashAccountsQueries.findGeneralCashAccount(client);
-  if (!def) throw { status: 500, message: "No hay Caja General configurada." };
+  if (!def) throw { status: 500, message: 'No hay Caja General configurada.' };
   return def;
 };
 
@@ -625,17 +565,17 @@ const resolveDropDestinationAccount = async (client, destinationAccountId) => {
 const addDrop = async (id, data, requestingUser) => {
   const amount = parseFloat(data.amount);
   if (!Number.isFinite(amount) || amount <= 0)
-    throw { status: 422, message: "amount debe ser un número > 0." };
-  if (!["CASH", "TRANSFER"].includes(data.payment_method))
-    throw { status: 422, message: "payment_method debe ser CASH o TRANSFER." };
+    throw { status: 422, message: 'amount debe ser un número > 0.' };
+  if (!['CASH', 'TRANSFER'].includes(data.payment_method))
+    throw { status: 422, message: 'payment_method debe ser CASH o TRANSFER.' };
   // destination (texto libre) es opcional desde Fase 3: si no viene, se deja
   // null. La cuenta destino real va por destination_account_id.
-  const destination = (data.destination || "").trim() || null;
+  const destination = (data.destination || '').trim() || null;
 
   return withTransaction(async (client) => {
     const session = await queries.lockAndGetById(client, id);
-    if (!session) throw { status: 404, message: "Caja no encontrada." };
-    if (session.status !== "OPEN")
+    if (!session) throw { status: 404, message: 'Caja no encontrada.' };
+    if (session.status !== 'OPEN')
       throw {
         status: 409,
         message: `Solo se agregan drops a cajas OPEN (estado actual: ${session.status}).`,
@@ -658,22 +598,21 @@ const addDrop = async (id, data, requestingUser) => {
 
     // Generar el DROP_IN automático en la cuenta destino, misma transacción.
     // beneficiary_name = owner de la sesión (para trazabilidad por beneficiario).
-    const owner = await client.query(
-      `SELECT full_name FROM users WHERE id = $1`,
-      [session.owner_user_id],
-    );
+    const owner = await client.query(`SELECT full_name FROM users WHERE id = $1`, [
+      session.owner_user_id,
+    ]);
     const ownerName = owner.rows[0]?.full_name || null;
 
     await cashAccountsService.insertMovementWithBalance(client, {
       cashAccountId: destinationAccount.id,
-      movementType: "DROP_IN",
-      direction: "IN",
+      movementType: 'DROP_IN',
+      direction: 'IN',
       amount,
-      amountCash: data.payment_method === "CASH" ? amount : 0,
-      amountTransfer: data.payment_method === "TRANSFER" ? amount : 0,
+      amountCash: data.payment_method === 'CASH' ? amount : 0,
+      amountTransfer: data.payment_method === 'TRANSFER' ? amount : 0,
       description: `Drop ${data.payment_method} de caja ${id}`,
       beneficiaryName: ownerName,
-      referenceType: "CASH_SESSION_DROP",
+      referenceType: 'CASH_SESSION_DROP',
       referenceId: drop.id,
       createdBy: requestingUser.id,
     });
@@ -687,30 +626,25 @@ const addDrop = async (id, data, requestingUser) => {
  * No crea créditos ni operaciones comerciales: solo movimiento de caja.
  */
 const addManualIncome = async (id, data, requestingUser) => {
-  const hasSplit =
-    data.amount_cash !== undefined || data.amount_transfer !== undefined;
+  const hasSplit = data.amount_cash !== undefined || data.amount_transfer !== undefined;
   const normalizedPayment = paymentsService._normalizePaymentAmounts({
     amount_cash: data.amount_cash,
     amount_transfer: data.amount_transfer,
     amount_received: hasSplit ? undefined : data.amount,
     payment_method: data.payment_method,
   });
-  if (
-    !Number.isFinite(normalizedPayment.amountReceived) ||
-    normalizedPayment.amountReceived <= 0
-  )
+  if (!Number.isFinite(normalizedPayment.amountReceived) || normalizedPayment.amountReceived <= 0)
     throw {
       status: 422,
-      message: "El monto del ingreso debe ser un número > 0.",
+      message: 'El monto del ingreso debe ser un número > 0.',
     };
-  const description = (data.description || "").trim();
-  if (!description)
-    throw { status: 422, message: "description es obligatoria." };
+  const description = (data.description || '').trim();
+  if (!description) throw { status: 422, message: 'description es obligatoria.' };
 
   return withTransaction(async (client) => {
     const session = await queries.lockAndGetById(client, id);
-    if (!session) throw { status: 404, message: "Caja no encontrada." };
-    if (session.status !== "OPEN")
+    if (!session) throw { status: 404, message: 'Caja no encontrada.' };
+    if (session.status !== 'OPEN')
       throw {
         status: 409,
         message: `Solo se registran ingresos en cajas OPEN (estado actual: ${session.status}).`,
@@ -739,23 +673,23 @@ const addManualIncome = async (id, data, requestingUser) => {
  * `sdd/auto-drop-on-cash-session-close`).
  */
 const reverseDrop = async (sessionId, dropId, data, requestingUser) => {
-  const reason = (data.reason || "").trim();
+  const reason = (data.reason || '').trim();
   if (!reason)
     throw {
       status: 422,
-      message: "reason es obligatorio para revertir un drop.",
+      message: 'reason es obligatorio para revertir un drop.',
     };
 
   return withTransaction(async (client) => {
     const session = await queries.lockAndGetById(client, sessionId);
-    if (!session) throw { status: 404, message: "Caja no encontrada." };
-    if (session.status !== "OPEN")
-      throw { status: 409, message: "Solo se revierten drops de cajas OPEN." };
+    if (!session) throw { status: 404, message: 'Caja no encontrada.' };
+    if (session.status !== 'OPEN')
+      throw { status: 409, message: 'Solo se revierten drops de cajas OPEN.' };
 
     const drop = await queries.findDropById(dropId, client);
     if (!drop || drop.cash_session_id !== sessionId)
-      throw { status: 404, message: "Drop no encontrado en esta caja." };
-    if (drop.status !== "ACTIVE")
+      throw { status: 404, message: 'Drop no encontrado en esta caja.' };
+    if (drop.status !== 'ACTIVE')
       throw {
         status: 409,
         message: `Solo se revierten drops ACTIVE (estado actual: ${drop.status}).`,
@@ -766,8 +700,7 @@ const reverseDrop = async (sessionId, dropId, data, requestingUser) => {
       reversedBy: requestingUser.id,
       reason,
     });
-    if (!reversed)
-      throw { status: 409, message: "El drop cambió de estado. Reintentá." };
+    if (!reversed) throw { status: 409, message: 'El drop cambió de estado. Reintentá.' };
 
     // 2) Compensar en la cuenta destino con un ADJUSTMENT OUT por el mismo monto.
     //    Apunta polimórficamente al DROP_IN original. Puede fallar 409
@@ -775,9 +708,9 @@ const reverseDrop = async (sessionId, dropId, data, requestingUser) => {
     //    revierte y el drop queda intacto.
     const originalDropIn = await cashAccountsQueries.findMovementByReference(
       {
-        referenceType: "CASH_SESSION_DROP",
+        referenceType: 'CASH_SESSION_DROP',
         referenceId: dropId,
-        movementType: "DROP_IN",
+        movementType: 'DROP_IN',
       },
       client,
     );
@@ -786,21 +719,20 @@ const reverseDrop = async (sessionId, dropId, data, requestingUser) => {
       // Lanzamos 500 con mensaje claro — debería investigarse manualmente.
       throw {
         status: 500,
-        message:
-          "No se encontró el DROP_IN asociado al drop. Investigar manualmente.",
+        message: 'No se encontró el DROP_IN asociado al drop. Investigar manualmente.',
       };
     }
 
     await cashAccountsService.insertMovementWithBalance(client, {
       cashAccountId: originalDropIn.cash_account_id,
-      movementType: "ADJUSTMENT",
-      direction: "OUT",
+      movementType: 'ADJUSTMENT',
+      direction: 'OUT',
       amount: drop.amount,
       // El reverso sale del mismo medio con que entró el drop (#93).
       ...cashAccountsService.splitByMethod(drop.payment_method, drop.amount),
       description: `Reverso de drop ${dropId} — ${reason}`,
       beneficiaryName: originalDropIn.beneficiary_name,
-      referenceType: "CASH_ACCOUNT_MOVEMENT",
+      referenceType: 'CASH_ACCOUNT_MOVEMENT',
       referenceId: originalDropIn.id,
       createdBy: requestingUser.id,
     });
@@ -831,10 +763,137 @@ const getActive = async (/* _ownerUserId */) => {
 
 const getById = async (id) => {
   const s = await queries.findByIdWithDetails(id);
-  if (!s) throw { status: 404, message: "Caja no encontrada." };
+  if (!s) throw { status: 404, message: 'Caja no encontrada.' };
   return s;
 };
 const getAll = async (filters) => queries.findAll(filters);
+
+/**
+ * Obtiene los movimientos normalizados de una caja operativa.
+ * @param {string} cashSessionId - ID de cash_sessions.
+ * @returns {Promise<object[]>} Movimientos unificados de la sesión.
+ */
+const getSessionMovements = async (cashSessionId) =>
+  queries.findMovementsBySessionId(cashSessionId);
+
+/**
+ * Registra una conversión interna entre efectivo y transferencia para la jornada activa.
+ * @param {object} data - Datos de conversión enviados por el cliente.
+ * @param {string} adminId - Usuario ADMIN que ejecuta la conversión.
+ * @returns {Promise<object>} Conversión creada.
+ */
+const createConversion = async (data, adminId) => {
+  // #119: la conversión se imputa a la jornada activa; se ignora register_date
+  // para no guardar una fecha distinta de la caja a la que se asocia.
+  const registerDate = await getActiveJornadaDate();
+
+  const amount = parseFloat(data.amount);
+  if (!Number.isFinite(amount) || amount <= 0)
+    throw {
+      status: 422,
+      message: 'El monto de conversión debe ser mayor a 0.',
+    };
+
+  const sourceMethod = data.source_method;
+  const targetMethod = sourceMethod === 'CASH' ? 'TRANSFER' : 'CASH';
+  const criteria = data.criteria;
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    let cashSessionId = null;
+    if (criteria === 'COMPANY') {
+      // COMPANY: la conversión es plata de Caja General, no de la caja activa.
+      // current_balance es un pool único (no separa efectivo/transferencia),
+      // así que una conversión CASH<->TRANSFER tiene delta neto 0 sobre él —
+      // no se inserta movimiento en cash_account_movements, solo se valida
+      // que el monto no supere el saldo disponible.
+      const account = await cashAccountsQueries.findGeneralCashAccount(client);
+      if (!account) {
+        await client.query('ROLLBACK');
+        throw {
+          status: 409,
+          message: 'No existe una Caja General activa.',
+          code: 'NO_GENERAL_CASH_ACCOUNT',
+        };
+      }
+      if (amount > account.current_balance) {
+        await client.query('ROLLBACK');
+        throw {
+          status: 409,
+          message: `Saldo insuficiente en Caja General. Saldo actual: ${account.current_balance}. Monto requerido: ${amount}.`,
+          code: 'INSUFFICIENT_BALANCE',
+        };
+      }
+      // Valida también el saldo del medio de origen (#93), bajo el mismo lock de la cuenta.
+      try {
+        await cashAccountsService.assertMethodAvailable(client, account.id, sourceMethod, amount);
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      }
+    } else {
+      // DAILY: V4.3, la conversión se imputa a la caja activa de la jornada.
+      // El chequeo de caja legacy cerrada solo aplica a esta rama — COMPANY
+      // no depende de la jornada en absoluto (mismo patrón que expenses.service.create).
+      // Se mantiene mientras POST /cash-register/close (legacy) siga escribiendo
+      // cash_registers: un cierre legacy de la fecha bloquea conversiones DAILY.
+      const existing = await cashRegisterQueries.findByDate(registerDate);
+      if (existing) {
+        await client.query('ROLLBACK');
+        throw {
+          status: 409,
+          message: `La caja del ${registerDate} ya está cerrada. No se pueden registrar conversiones.`,
+        };
+      }
+
+      const activeSession = await queries.lockActiveSessionForCurrentJornada(client);
+      if (!activeSession) {
+        await client.query('ROLLBACK');
+        throw {
+          status: 409,
+          message: 'No hay caja operativa abierta. Abrí una caja para registrar conversiones.',
+          code: 'NO_ACTIVE_SESSION',
+        };
+      }
+      cashSessionId = activeSession.id;
+
+      // #117: el medio de origen tiene que tener saldo suficiente en la caja.
+      const totals = await queries.computeSessionTotals(activeSession.id, client);
+      const available =
+        sourceMethod === 'CASH'
+          ? computeAvailableCash(activeSession, totals)
+          : computeExpectedTransfer(totals);
+      if (amount > available) {
+        await client.query('ROLLBACK');
+        throw {
+          status: 409,
+          message: `El monto supera el saldo disponible en ${sourceMethod === 'CASH' ? 'efectivo' : 'transferencia'} de la caja (${available.toFixed(2)}).`,
+          code: sourceMethod === 'CASH' ? 'INSUFFICIENT_CASH' : 'INSUFFICIENT_TRANSFER',
+        };
+      }
+    }
+
+    const conversion = await queries.createConversion(client, {
+      registerDate,
+      criteria,
+      sourceMethod,
+      targetMethod,
+      amount,
+      notes: data.notes,
+      cashSessionId,
+      createdBy: adminId,
+    });
+    await client.query('COMMIT');
+    return conversion;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+};
 
 module.exports = {
   open,
@@ -848,6 +907,8 @@ module.exports = {
   getActive,
   getById,
   getAll,
+  getSessionMovements,
+  createConversion,
   computeAvailableCash,
   // exportado para tests unitarios (cashSessions.service.test.js)
   transferDeclaredToGeneralCash,

@@ -37,6 +37,7 @@ jest.mock('../businessDays/businessDays.queries', () => ({
 }));
 
 jest.mock('../cashSessions/cashSessions.queries', () => ({
+  createConversion: jest.fn(),
   lockActiveSessionForCurrentJornada: jest.fn(),
   computeSessionTotals: jest.fn().mockResolvedValue({
     collections_payments_cash: 0,
@@ -211,7 +212,7 @@ describe('createConversion()', () => {
       id: 'session-001',
       opening_amount: 100,
     });
-    queries.createConversion.mockResolvedValue({
+    cashSessionsQueries.createConversion.mockResolvedValue({
       id: 'conv-001',
       criteria: 'DAILY',
       cash_session_id: 'session-001',
@@ -223,7 +224,7 @@ describe('createConversion()', () => {
     );
 
     expect(result.cash_session_id).toBe('session-001');
-    expect(queries.createConversion).toHaveBeenCalledWith(
+    expect(cashSessionsQueries.createConversion).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ cashSessionId: 'session-001' }),
     );
@@ -258,7 +259,7 @@ describe('createConversion()', () => {
       message: expect.stringMatching(/saldo insuficiente/i),
     });
 
-    expect(queries.createConversion).not.toHaveBeenCalled();
+    expect(cashSessionsQueries.createConversion).not.toHaveBeenCalled();
   });
 
   it('COMPANY dentro del saldo de Caja General → cash_session_id null, no requiere caja activa', async () => {
@@ -266,7 +267,7 @@ describe('createConversion()', () => {
       id: 'acc-general',
       current_balance: 1000,
     });
-    queries.createConversion.mockResolvedValue({
+    cashSessionsQueries.createConversion.mockResolvedValue({
       id: 'conv-002',
       criteria: 'COMPANY',
       cash_session_id: null,
@@ -279,7 +280,7 @@ describe('createConversion()', () => {
 
     expect(result.cash_session_id).toBeNull();
     expect(cashSessionsQueries.lockActiveSessionForCurrentJornada).not.toHaveBeenCalled();
-    expect(queries.createConversion).toHaveBeenCalledWith(
+    expect(cashSessionsQueries.createConversion).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ cashSessionId: null }),
     );
@@ -307,6 +308,6 @@ describe('createConversion()', () => {
         'admin-001',
       ),
     ).rejects.toMatchObject({ status: 409, code: 'INSUFFICIENT_METHOD_BALANCE' });
-    expect(queries.createConversion).not.toHaveBeenCalled();
+    expect(cashSessionsQueries.createConversion).not.toHaveBeenCalled();
   });
 });
