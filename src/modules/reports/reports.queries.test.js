@@ -34,6 +34,9 @@ describe('reports.queries.getCashMovementsReport', () => {
     expect(sql).toContain('FROM expenses e');
     expect(sql).toContain('FROM cash_session_drops d');
     expect(sql).toContain('FROM cash_conversions cv');
+    expect(sql).toContain("'PRESTAMO'");
+    expect(sql).toContain("'REINTEGRO'");
+    expect(sql).toContain('FROM credit_plan_changes pc');
   });
 
   it('solo toma cobros aprobados imputados a una caja', async () => {
@@ -54,19 +57,23 @@ describe('reports.queries.getCashMovementsReport', () => {
         { id: '4', type: 'GASTO', amount: 300 },
         { id: '5', type: 'DROP', amount: 2000 },
         { id: '6', type: 'CONVERSION', amount: 1500 },
+        { id: '7', type: 'PRESTAMO', amount: 40000 },
+        { id: '8', type: 'REINTEGRO', amount: 2000 },
       ],
     });
 
     const result = await queries.getCashMovementsReport('cs-1');
 
     expect(result.summary).toEqual({
-      total_movements: 6,
+      total_movements: 8,
       total_collections: 8000,
       total_down_payments: 1000,
       total_expenses: 300,
       total_drops: 2000,
+      total_loans: 40000,
+      total_refunds: 2000,
     });
-    expect(result.rows).toHaveLength(6);
+    expect(result.rows).toHaveLength(8);
   });
 
   it('devuelve un resumen en cero cuando la caja no tiene movimientos', async () => {
@@ -80,6 +87,8 @@ describe('reports.queries.getCashMovementsReport', () => {
       total_down_payments: 0,
       total_expenses: 0,
       total_drops: 0,
+      total_loans: 0,
+      total_refunds: 0,
     });
     expect(result.rows).toEqual([]);
   });
