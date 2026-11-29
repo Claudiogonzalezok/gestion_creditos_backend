@@ -19,6 +19,7 @@ const cashSessionsService = require('../../src/modules/cashSessions/cashSessions
 const expensesService = require('../../src/modules/expenses/expenses.service');
 const creditsService = require('../../src/modules/credits/credits.service');
 const cashRegisterService = require('../../src/modules/cashRegister/cashRegister.service');
+const cashSessionsQueries = require('../../src/modules/cashSessions/cashSessions.queries');
 const cashRegisterQueries = require('../../src/modules/cashRegister/cashRegister.queries');
 const reportsQueries = require('../../src/modules/reports/reports.queries');
 
@@ -120,7 +121,7 @@ const seedSessionWithEveryMovement = async () => {
   await creditsService.approve(loan.id, admin.id);
 
   const snap = await cashSessionsService.snapshot(session.id);
-  return { session, expected: snap.expected };
+  return { session, expected: snap.expected, user };
 };
 
 /** Signo de cada tipo del reporte de movimientos de caja. */
@@ -188,5 +189,26 @@ describe('Conciliación de la caja del día', () => {
 
     expect(OPENING + byMethod('amount_cash')).toBeCloseTo(expected.cash, 2);
     expect(byMethod('amount_transfer')).toBeCloseTo(expected.transfer, 2);
+  });
+
+  it('el resumen de la lista de cajas separa gastos y préstamos', async () => {
+    const { session, expected, user } = await seedSessionWithEveryMovement();
+    await cashSessionsService.close(
+      session.id,
+      {
+        declared: [
+          { payment_method: 'CASH', declared_amount: expected.cash },
+          { payment_method: 'TRANSFER', declared_amount: expected.transfer },
+        ],
+      },
+      user,
+    );
+
+    const rows = await cashSessionsQueries.findAll({});
+    const list = rows.items ?? rows.rows ?? rows;
+    const row = list.find((r) => r.id === session.id);
+
+    expect(row.summary.expenses).toBeCloseTo(500, 2);
+    expect(row.summary.loans).toBeCloseTo(20000, 2);
   });
 });
