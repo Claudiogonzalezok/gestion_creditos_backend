@@ -1,5 +1,5 @@
-const pool = require("../../config/db");
-const { CTE_LATEST_NEXT_VISIT } = require("../collections/collections.queries");
+const pool = require('../../config/db');
+const { CTE_LATEST_NEXT_VISIT } = require('../collections/collections.queries');
 
 /**
  * Lista créditos con filtros opcionales, incluyendo datos del cliente y creador.
@@ -80,6 +80,8 @@ const findById = async (id) => {
             c.created_at, c.approved_at, c.approved_by,
             c.settled_at, c.settlement_amount::float8, c.settlement_type,
             c.refinanced_from_credit_id,
+            -- #136: saldo a favor por cambio de plan (solo visibilidad; su aplicación a cuotas está pendiente).
+            c.credit_balance::float8,
             cu.id AS customer_id, cu.full_name AS customer_name, cu.dni AS customer_dni,
             cu.phone AS customer_phone,
             u.id AS created_by_id, u.full_name AS created_by_name
@@ -92,7 +94,7 @@ const findById = async (id) => {
   if (!r.rows[0]) return null;
   const credit = r.rows[0];
 
-  if (credit.type === "SALE") {
+  if (credit.type === 'SALE') {
     const units = await pool.query(
       `SELECT cp.id, cp.historical_price::float8, cp.historical_rate::float8,
               pu.id   AS unit_id,   pu.unit_code, pu.status AS unit_status,
@@ -221,7 +223,7 @@ const create = async (
       customer_id,
       created_by,
       type,
-      payment_condition || "FINANCED",
+      payment_condition || 'FINANCED',
       total_amount,
       down_payment || 0,
       down_payment_method || null,
@@ -264,10 +266,10 @@ const createCreditUnit = async (client, creditId, unitId, historicalPrice) => {
  * @param {number} rate - Tasa del product_rates vigente al momento de la aprobación.
  */
 const saveHistoricalRate = async (client, creditProductId, rate) => {
-  await client.query(
-    `UPDATE credit_products SET historical_rate = $1 WHERE id = $2`,
-    [rate, creditProductId],
-  );
+  await client.query(`UPDATE credit_products SET historical_rate = $1 WHERE id = $2`, [
+    rate,
+    creditProductId,
+  ]);
 };
 
 /**
@@ -303,9 +305,8 @@ const approve = async (
   if (r.rowCount === 0)
     throw {
       status: 409,
-      message:
-        "Solo se pueden aprobar créditos en estado PENDIENTE DE APROBACIÓN.",
-      code: "CREDIT_NOT_PENDING",
+      message: 'Solo se pueden aprobar créditos en estado PENDIENTE DE APROBACIÓN.',
+      code: 'CREDIT_NOT_PENDING',
     };
 };
 
@@ -394,14 +395,7 @@ const setPrepaidInstallmentsDueDate = async (client, creditId, count) => {
  * @param {Date} weekStart - Lunes del ciclo semanal vigente.
  * @param {Date} weekEnd - Sábado del ciclo semanal vigente.
  */
-const createCommission = async (
-  client,
-  userId,
-  creditId,
-  amount,
-  weekStart,
-  weekEnd,
-) => {
+const createCommission = async (client, userId, creditId, amount, weekStart, weekEnd) => {
   await client.query(
     `INSERT INTO commissions (user_id, credit_id, amount, status, week_start, week_end)
      VALUES ($1, $2, $3, 'PENDING', $4, $5)`,
@@ -505,7 +499,7 @@ const createDownPayment = async (
     paymentMethod,
     transferReference,
     approvedBy,
-    paymentType = "DOWN_PAYMENT",
+    paymentType = 'DOWN_PAYMENT',
     registerDate,
     cashSessionId,
   },
@@ -689,7 +683,7 @@ const createRefinancingRecord = async (
       pending_balance,
       extra_charges || 0,
       total_transferred,
-      refinancing_type || "STANDARD",
+      refinancing_type || 'STANDARD',
       reason,
       notes || null,
       metadata ? JSON.stringify(metadata) : null,
@@ -738,7 +732,7 @@ const getRefinancingChain = async (creditId) => {
   // Puede haber varios a depth=1 si hubo intentos rechazados antes del actual.
   // Se prioriza el no-rechazado (PENDING_APPROVAL o ACTIVE) sobre REJECTED.
   const successor =
-    chain.find((n) => n.depth === 1 && n.status !== "REJECTED") ||
+    chain.find((n) => n.depth === 1 && n.status !== 'REJECTED') ||
     chain.find((n) => n.depth === 1) ||
     null;
 
@@ -831,12 +825,7 @@ const settleCreditByPlanChange = async (client, creditId, creditBalance = 0) => 
  * @param {number} installmentsCount - Nueva cantidad de cuotas (= pagadas + 1).
  * @param {number} interestRate - Nueva tasa (coeficiente del plan destino).
  */
-const updateCreditPlanColumns = async (
-  client,
-  creditId,
-  installmentsCount,
-  interestRate,
-) => {
+const updateCreditPlanColumns = async (client, creditId, installmentsCount, interestRate) => {
   await client.query(
     `UPDATE credits
        SET installments_count = $2, interest_rate = $3, updated_at = NOW()
@@ -877,10 +866,10 @@ const getSaleCreditProducts = async (creditId, db = pool) => {
  * @param {number} newRate - Nueva tasa (coeficiente) del plan destino.
  */
 const updateSaleCreditProductRate = async (client, creditId, newRate) => {
-  await client.query(
-    `UPDATE credit_products SET historical_rate = $2 WHERE credit_id = $1`,
-    [creditId, newRate],
-  );
+  await client.query(`UPDATE credit_products SET historical_rate = $2 WHERE credit_id = $1`, [
+    creditId,
+    newRate,
+  ]);
 };
 
 /**
@@ -952,10 +941,9 @@ const createPlanChangeRecord = async (
  * @returns {Promise<boolean>}
  */
 const hasPlanChange = async (db, creditId) => {
-  const r = await db.query(
-    `SELECT 1 FROM credit_plan_changes WHERE credit_id = $1 LIMIT 1`,
-    [creditId],
-  );
+  const r = await db.query(`SELECT 1 FROM credit_plan_changes WHERE credit_id = $1 LIMIT 1`, [
+    creditId,
+  ]);
   return r.rowCount > 0;
 };
 
