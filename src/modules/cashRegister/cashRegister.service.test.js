@@ -15,7 +15,6 @@ jest.mock('../../config/db', () => ({
 }));
 
 jest.mock('./cashRegister.queries', () => ({
-  findUnclosedJornadaDate: jest.fn(),
   findByDate: jest.fn(),
   getPendingPaymentsToday: jest.fn(),
   getDailyTotals: jest.fn(),

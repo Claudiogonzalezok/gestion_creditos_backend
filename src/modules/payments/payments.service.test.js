@@ -20,8 +20,7 @@ jest.mock('./cash_movements.queries', () => ({
 }));
 
 jest.mock('../cashRegister/cashRegister.queries', () => ({
-  findByDate:              jest.fn(),
-  findUnclosedJornadaDate: jest.fn().mockResolvedValue(null),
+  findByDate: jest.fn(),
 }));
 
 jest.mock('../businessDays/businessDays.queries', () => ({
@@ -73,12 +72,18 @@ describe('payments.service holiday-related behavior', () => {
     businessDaysQueries.findDefaultBranch.mockResolvedValue({ id: 'branch-hq' });
     businessDaysQueries.findActiveJornadaDate.mockResolvedValue('2026-05-01');
     businessDaysQueries.findActiveBusinessDay.mockResolvedValue({
-      id: 'bday-1', business_date: '2026-05-01', branch_id: 'branch-hq', status: 'OPEN',
+      id: 'bday-1',
+      business_date: '2026-05-01',
+      branch_id: 'branch-hq',
+      status: 'OPEN',
     });
     businessDaysQueries.isJornadaMutable.mockResolvedValue(true);
     cashSessionsQueries.lockActiveSessionForCurrentJornada.mockResolvedValue({
-      id: 'cs-1', business_day_id: 'bday-1', owner_user_id: 'admin-1',
-      opening_amount: 0, status: 'OPEN',
+      id: 'cs-1',
+      business_day_id: 'bday-1',
+      owner_user_id: 'admin-1',
+      opening_amount: 0,
+      status: 'OPEN',
     });
     queries.lockAndGetCredit.mockResolvedValue({ id: 'credit-1', status: 'ACTIVE' });
     queries.countPendingInstallments.mockResolvedValue(1);
@@ -89,15 +94,15 @@ describe('payments.service holiday-related behavior', () => {
   // conditions, _applyPaymentToInstallments usa estos valores (no los del
   // payment.amount_*), así que los mocks deben reflejarlos correctamente.
   const freshInstShape = (overrides = {}) => ({
-    id:                 'inst-1',
-    credit_id:          'credit-1',
+    id: 'inst-1',
+    credit_id: 'credit-1',
     installment_number: 1,
-    due_date:           '2026-05-04',
-    amount_due:         1000,
-    amount_paid:        0,
-    penalty_amount:     0,
-    status:             'OVERDUE',
-    payment_frequency:  'WEEKLY',
+    due_date: '2026-05-04',
+    amount_due: 1000,
+    amount_paid: 0,
+    penalty_amount: 0,
+    status: 'OVERDUE',
+    payment_frequency: 'WEEKLY',
     ...overrides,
   });
 
