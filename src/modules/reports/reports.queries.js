@@ -884,9 +884,28 @@ const getGeneralCashMovementsReport = async (dateFrom, dateTo) => {
     [dateFrom, dateTo],
   );
 
+  // Las conversiones COMPANY no generan movimiento pero mueven el saldo por
+  // método (computeTransferBalance): se listan aparte con el delta con signo.
+  const conversionsResult = await pool.query(
+    `SELECT
+       c.id, c.source_method, c.target_method,
+       c.amount::float8 AS amount,
+       (CASE WHEN c.source_method = 'CASH' THEN -c.amount ELSE c.amount END)::float8 AS amount_cash,
+       (CASE WHEN c.source_method = 'TRANSFER' THEN -c.amount ELSE c.amount END)::float8 AS amount_transfer,
+       c.notes, c.created_at,
+       u.full_name AS performed_by_name
+     FROM cash_conversions c
+     LEFT JOIN users u ON u.id = c.created_by
+     WHERE c.criteria = 'COMPANY'
+       AND c.created_at::date BETWEEN $1::date AND $2::date
+     ORDER BY c.created_at DESC`,
+    [dateFrom, dateTo],
+  );
+
   return {
     summary: summaryResult.rows[0],
     rows: detailResult.rows,
+    conversions: conversionsResult.rows,
   };
 };
 
