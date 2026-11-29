@@ -13,10 +13,8 @@ on:
 permissions:
   contents: read
 
-# Adding an unrelated label gets its own group, so it neither cancels a run in
-# progress nor starts the suite again (the decide step skips it).
 concurrency:
-  group: front-e2e-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:e2e' && format('-label-{0}', github.run_id) || '' }}
+  group: front-e2e-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -43,18 +41,13 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:e2e') }}
-          ACTION: ${{ github.event.action }}
-          ADDED_LABEL: ${{ github.event.label.name }}
         run: |
-          if [ "$ACTION" = "labeled" ] && [ "$ADDED_LABEL" != "ci:e2e" ]; then
-            echo "Unrelated label added; skipping."
-            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
           if [ "$EVENT" != "pull_request" ] || [ "$HAS_LABEL" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if git diff --name-only --no-renames "$BASE_SHA"...HEAD \
-              | grep -qE '^(src/|package\.json$|pnpm-lock\.yaml$)'; then
+          # Fail loudly if the diff can't be computed instead of skipping the suite.
+          CHANGED=$(git diff --name-only --no-renames "$BASE_SHA"...HEAD)
+          if printf '%s\n' "$CHANGED" | grep -qE '^(src/|package\.json$|pnpm-lock\.yaml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "No backend runtime changes; skipping the front E2E suite."
