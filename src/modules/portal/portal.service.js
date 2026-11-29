@@ -45,6 +45,7 @@ const getAccountSummary = async (customerId) => {
       amount_paid: parseFloat(u.amount_paid),
       penalty_amount: parseFloat(u.penalty_amount),
       status: u.status,
+      is_overdue: u.is_overdue === true,
       credit_id: u.credit_id,
       credit_type: u.credit_type,
       credit_installments_count: parseInt(u.credit_installments_count),
@@ -76,6 +77,8 @@ const mapInstallment = (i) => ({
   amount_paid: parseFloat(i.amount_paid),
   penalty_amount: parseFloat(i.penalty_amount),
   status: i.status,
+  // Solo presente cuando la query lo calcula (detalle, #146).
+  ...(i.is_overdue !== undefined && { is_overdue: i.is_overdue === true }),
 });
 
 /**
@@ -135,7 +138,7 @@ const getCredits = async (customerId) => {
  * Valida que el crédito pertenezca al cliente autenticado.
  */
 const getCreditById = async (creditId, customerId) => {
-  const credit = await queries.findCreditById(creditId, customerId);
+  const credit = await queries.findCreditById(creditId, customerId, await getGraceDays());
   if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
 
   const installments = credit.installments.map(mapInstallment);
@@ -157,6 +160,7 @@ const getCreditById = async (creditId, customerId) => {
     down_payment_method: credit.down_payment_method ?? null,
     prepaid_installments: parseInt(credit.prepaid_installments),
     interest_rate: credit.interest_rate != null ? parseFloat(credit.interest_rate) : null,
+    pending_penalty: parseFloat(credit.pending_penalty),
     // #136: saldo a favor por cambio de plan (solo visibilidad; aplicación a cuotas pendiente).
     credit_balance: parseFloat(credit.credit_balance ?? 0),
     ...computePaidTotals(installments),

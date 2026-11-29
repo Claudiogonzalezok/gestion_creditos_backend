@@ -32,6 +32,8 @@ const getAccountSummary = async (customerId, graceDays = 0) => {
       `SELECT
          i.id, i.installment_number, i.due_date,
          i.amount_due::float8, i.amount_paid::float8, i.penalty_amount::float8, i.status,
+         -- Vencida con gracia, mismo criterio que el backend (#146).
+         ${IS_OVERDUE_DERIVED('i', '$2')} AS is_overdue,
          c.id AS credit_id, c.type AS credit_type,
          c.installments_count AS credit_installments_count,
          (SELECT STRING_AGG(DISTINCT p.title, ' + ')
@@ -48,7 +50,7 @@ const getAccountSummary = async (customerId, graceDays = 0) => {
          AND i.status IN ('PENDING','OVERDUE','PARTIAL')
          AND i.due_date <= CURRENT_DATE + INTERVAL '30 days'
        ORDER BY i.due_date ASC`,
-      [customerId],
+      [customerId, graceDays],
     ),
     pool.query(
       `SELECT
@@ -145,8 +147,10 @@ const findInstallmentsByCreditIds = async (creditIds) => {
 /**
  * Detalle de un crédito con su cronograma completo de cuotas.
  * Solo retorna el crédito si pertenece al cliente autenticado.
+ * pending_penalty e is_overdue usan el mismo cálculo que findCredits (#146).
+ * @param {number} [graceDays=0] - días de gracia (penalty_grace_days)
  */
-const findCreditById = async (creditId, customerId) => {
+const findCreditById = async (creditId, customerId, graceDays = 0) => {
   const [creditRes, installmentsRes] = await Promise.all([
     pool.query(
       `SELECT
@@ -154,6 +158,8 @@ const findCreditById = async (creditId, customerId) => {
          c.payment_frequency, c.status, c.created_at, c.approved_at, c.settled_at,
          c.down_payment::float8, c.down_payment_method,
          c.prepaid_installments::int, c.interest_rate::float8, c.credit_balance::float8,
+         (SELECT COALESCE(SUM(i.penalty_amount) FILTER (WHERE ${IS_OVERDUE_DERIVED('i', '$3')}), 0)::float8
+          FROM installments i WHERE i.credit_id = c.id) AS pending_penalty,
          (SELECT STRING_AGG(DISTINCT p.title, ' + ')
           FROM credit_products cp
           JOIN product_units pu ON pu.id = cp.product_unit_id
@@ -165,16 +171,17 @@ const findCreditById = async (creditId, customerId) => {
        WHERE c.id = $1
          AND c.customer_id = $2
          AND c.status IN ('ACTIVE','SETTLED')`,
-      [creditId, customerId],
+      [creditId, customerId, graceDays],
     ),
     pool.query(
       `SELECT
          id, installment_number, due_date,
-         amount_due::float8, amount_paid::float8, penalty_amount::float8, status
-       FROM installments
+         amount_due::float8, amount_paid::float8, penalty_amount::float8, status,
+         ${IS_OVERDUE_DERIVED('i', '$2')} AS is_overdue
+       FROM installments i
        WHERE credit_id = $1
        ORDER BY installment_number ASC`,
-      [creditId],
+      [creditId, graceDays],
     ),
   ]);
 
