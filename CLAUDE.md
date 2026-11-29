@@ -90,7 +90,7 @@ src/
 - **Aprobación = recepción del dinero.** No existe entidad de rendición ni `settled_at` — al aprobar una pre-carga, el dinero ya está en la empresa.
 - **Caja General (`cash_accounts`)** = tesorería consolidada. Recibe drops, paga sueldos/comisiones/proveedores. `current_balance` cacheado con CHECK `>= 0` en DB.
 - **Sueldos, comisiones, proveedores → SOLO Caja General** (vía endpoint público de `cash-accounts/:id/movements` o liquidate auto). Nunca caja operativa.
-- **Legacy:** `cash_registers` y `cash_movements` están `@deprecated`. Se mantienen por compat hasta `feat/cash-system-cleanup`. No agregar lógica nueva sobre ellas.
+- **Legacy:** `cash_registers` y `cash_movements` están `@deprecated`. Se mantienen por compat hasta su baja (ver issue #150). No agregar lógica nueva sobre ellas.
 
 ### Configuración
 - Parámetros del sistema en tabla `system_config` (leer siempre desde BD, no hardcodear).
@@ -126,5 +126,4 @@ src/
 ## Referencia completa
 - Casos de uso: `docs/casos-de-uso.md`.
 - **Modelo de Caja V4 (fuente de verdad arquitectónica):** `docs/cash-model-v4.md`.
-- Plan de migración V4 (cómo se implementó): `docs/cash-model-v4-plan.md`.
-- Auditoría legacy + plan de cleanup: `docs/audit-cash-legacy-2026-06-02.md`.
+- Plan de migración V4 y auditoría legacy: los documentos originales no están en el repo; el plan de baja de la caja vieja se sigue en el issue #150.
