@@ -17,8 +17,9 @@ const idParam = [
 const declaredArray = body("declared")
   .isArray({ min: 1 })
   .withMessage("declared debe ser un array con al menos un método.");
+// Solo se concilian efectivo y transferencia; otros métodos se rechazan (#137).
 const methodValid = body("declared.*.payment_method")
-  .isIn(["CASH", "TRANSFER", "MP", "QR", "CHECK", "OTHER"])
+  .isIn(["CASH", "TRANSFER"])
   .withMessage("payment_method inválido.");
 const declaredAmountValid = body("declared.*.declared_amount")
   .isFloat({ min: 0, max: 99999999 })

@@ -102,7 +102,7 @@ const differenceStatusOf = (n) => {
 /**
  * Arma todo lo que persiste un cierre (close) o una reconciliación tardía
  * (reconcile) a partir de lo declarado por método: snapshot, diferencia total
- * y detalle por método. Los métodos distintos de CASH/TRANSFER esperan 0.
+ * y detalle por método (solo CASH y TRANSFER).
  * @param {object} params
  * @param {object} params.session - Caja bloqueada.
  * @param {object} params.totals - Resultado de computeSessionTotals.
@@ -137,12 +137,11 @@ const buildClosureRecords = ({
   const totalDiffStatus = differenceStatusOf(totalDifference);
 
   const details = declaredList.map((d) => {
+    // La validación solo admite CASH y TRANSFER (#137).
     const expected =
       d.payment_method === "CASH"
         ? snapshot.expected.cash
-        : d.payment_method === "TRANSFER"
-          ? snapshot.expected.transfer
-          : 0;
+        : snapshot.expected.transfer;
     const declared = parseFloat(d.declared_amount);
     const diff = declared - expected;
     return {
@@ -431,8 +430,8 @@ const transferDeclaredToGeneralCash = async (
 // ── Cierre ──────────────────────────────────────────────────────────────────
 
 /**
- * Cierra una caja OPEN. Requiere `declared` por método de pago (al menos cash
- * y transfer; otros métodos como MP/QR/CHECK quedan en cero si no se reportan).
+ * Cierra una caja OPEN. Requiere `declared` por método de pago (solo CASH y
+ * TRANSFER; el que no se reporta se toma como 0).
  *
  * @param {string} id
  * @param {object} data
