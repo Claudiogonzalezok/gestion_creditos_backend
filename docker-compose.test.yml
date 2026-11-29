@@ -10,6 +10,9 @@ services:
     image: postgres:16-alpine
     container_name: gestion_creditos_test_db
     restart: unless-stopped
+    # Sin durabilidad: los datos de test son descartables y así cada
+    # TRUNCATE/INSERT no espera al disco. Lo usan local y CI (test:db:up).
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
     environment:
       POSTGRES_DB:       gestion_creditos_test
       POSTGRES_USER:     postgres

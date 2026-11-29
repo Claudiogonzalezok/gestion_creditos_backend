@@ -109,7 +109,7 @@ jobs:
         if: steps.scope.outputs.mode == 'affected' && steps.scope.outputs.integration != ''
         env:
           FILES: ${{ steps.scope.outputs.integration }}
-        run: pnpm exec jest --config jest.integration.config.js --runInBand $FILES
+        run: pnpm exec jest --config jest.integration.config.js $FILES
 
   nightly-report:
     name: Report nightly failure
