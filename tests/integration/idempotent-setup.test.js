@@ -71,28 +71,13 @@ beforeAll(async () => {
   await admin.query(`DROP DATABASE IF EXISTS "${FRESH_DB}" WITH (FORCE)`);
 });
 
-/**
- * Espera a que la base descartable no tenga conexiones (hasta ~5 s).
- * pool.end() resuelve antes de que el backend de Postgres termine: si se dropea
- * con FORCE en ese momento, el servidor corta la conexión (57P01) y el cliente
- * emite un error sin listener que tira abajo el archivo de test (#162).
- */
-const waitForNoConnections = async () => {
-  for (let i = 0; i < 100; i++) {
-    const { rows } = await admin.query(
-      'SELECT COUNT(*)::int AS n FROM pg_stat_activity WHERE datname = $1',
-      [FRESH_DB],
-    );
-    if (rows[0].n === 0) return;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-};
-
+// La base descartable NO se borra acá: pool.end() resuelve antes de que el
+// backend de Postgres termine, y un DROP ... WITH (FORCE) en ese momento corta
+// la conexión (57P01) y el cliente emite un error sin listener que tira abajo
+// el archivo (#162). La borra el globalSetup de la próxima corrida, antes de
+// que haya conexiones.
 afterAll(async () => {
   if (fresh) await fresh.end();
-  await waitForNoConnections();
-  // FORCE queda como red por si algo siguiera conectado después de la espera.
-  await admin.query(`DROP DATABASE IF EXISTS "${FRESH_DB}" WITH (FORCE)`);
   await admin.end();
 }, 60000);
 
