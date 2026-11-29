@@ -1733,8 +1733,12 @@ const simulatePlanChange = async (creditId) => {
   return result;
 };
 
-/** Destinos válidos del sobrepago en un cambio de plan (elige el cliente). */
-const EXCESS_DISPOSITIONS = ['CREDIT_BALANCE', 'REFUND'];
+/**
+ * Destinos válidos del sobrepago en un cambio de plan. Solo REFUND (#136): con
+ * sobrepago el crédito siempre queda cancelado, así que un saldo a favor no
+ * tendría cuotas donde aplicarse. credits.credit_balance queda sin uso (sin migración).
+ */
+const EXCESS_DISPOSITIONS = ['REFUND'];
 
 /**
  * CAMBIO DE PLAN — Etapa 2: EJECUCIÓN (admin-only, sin doble aprobación).
@@ -1743,10 +1747,9 @@ const EXCESS_DISPOSITIONS = ['CREDIT_BALANCE', 'REFUND'];
  * simulación), aplica el recálculo y registra la auditoría. Sin estado PENDING.
  * Definitiva (sin reversión en V1).
  *
- * Sobrepago (saldo recalculado < 0): el cliente elige el destino del excedente.
- *  - CREDIT_BALANCE: queda como saldo a favor en credits.credit_balance (sin caja).
- *  - REFUND: se devuelve en efectivo desde la caja operativa activa de la
- *    jornada (409 NO_ACTIVE_SESSION si no hay).
+ * Sobrepago (saldo recalculado < 0): el crédito se cancela y el excedente se
+ * devuelve en efectivo (REFUND, único destino desde #136) desde la caja operativa
+ * activa de la jornada (409 NO_ACTIVE_SESSION si no hay).
  * Si hay excedente y excess_disposition falta o es inválido → 422
  * EXCESS_DISPOSITION_REQUIRED.
  *
@@ -1787,7 +1790,7 @@ const changePlan = async (creditId, { reason, excess_disposition } = {}, adminId
       throw {
         status: 422,
         code: 'EXCESS_DISPOSITION_REQUIRED',
-        message: `El cliente pagó $${plan.excessAmount.toFixed(2)} de más. Indicá excess_disposition: CREDIT_BALANCE (saldo a favor) o REFUND (devolución en efectivo).`,
+        message: `El cliente pagó $${plan.excessAmount.toFixed(2)} de más. Se devuelve en efectivo desde la caja: indicá excess_disposition: REFUND.`,
       };
     const excessDisposition = plan.excessAmount > 0 ? excess_disposition : null;
 
@@ -1809,11 +1812,8 @@ const changePlan = async (creditId, { reason, excess_disposition } = {}, adminId
     if (plan.willSettle) {
       // Saldo ≤ 0: se anulan todas las pendientes y el crédito queda cancelado.
       await queries.cancelInstallmentsForPlanChange(client, plan.cancelledForExecuteIds);
-      await queries.settleCreditByPlanChange(
-        client,
-        creditId,
-        excessDisposition === 'CREDIT_BALANCE' ? plan.excessAmount : 0,
-      );
+      // Sin saldo a favor (#136): el excedente, si hay, se devolvió en efectivo.
+      await queries.settleCreditByPlanChange(client, creditId, 0);
     } else {
       // Saldo > 0: la sobreviviente toma el nuevo saldo; las futuras se anulan.
       await queries.setSurvivingInstallment(client, plan.surviving.id, plan.newBalance, graceDays);
