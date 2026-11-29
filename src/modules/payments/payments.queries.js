@@ -1,5 +1,7 @@
 const pool = require("../../config/db");
+const { runListQuery } = require("../../utils/pagination");
 const { movementConceptCase } = require("../../utils/movementConcept");
+const { toCents, fromCents } = require("../../utils/money");
 
 const findAll = async ({
   status,
@@ -7,6 +9,9 @@ const findAll = async ({
   installment_id,
   date_from,
   date_to,
+  created_from,
+  created_to,
+  pagination,
 } = {}) => {
   let q = `
     SELECT p.id, p.installment_id, p.amount_received::float8,
@@ -49,8 +54,18 @@ const findAll = async ({
     params.push(date_to);
     q += ` AND p.approved_at::date <= $${params.length}`;
   }
-  q += ` ORDER BY p.created_at DESC`;
-  return (await pool.query(q, params)).rows;
+  // Filtro por fecha de registro (created_at): incluye pre-cargas PENDING y
+  // REJECTED, a diferencia de date_from/date_to que solo ven cobros aprobados.
+  if (created_from) {
+    params.push(created_from);
+    q += ` AND p.created_at::date >= $${params.length}`;
+  }
+  if (created_to) {
+    params.push(created_to);
+    q += ` AND p.created_at::date <= $${params.length}`;
+  }
+  q += ` ORDER BY p.created_at DESC, p.id DESC`;
+  return runListQuery(q, params, pagination);
 };
 
 const findById = async (id) => {
@@ -77,14 +92,18 @@ const findById = async (id) => {
   return r.rows[0] || null;
 };
 
+// Columnas que devuelve una pre-carga (creación y replay idempotente).
+const PRECARGA_COLUMNS = `id, installment_id, amount_received::float8, amount_cash::float8, amount_transfer::float8, payment_method, status, next_visit_date, cash_session_id, generation_type, client_request_id, created_at`;
+
 // Suma de pre-cargas PENDING para una cuota (monto comprometido pendiente de aprobación)
 /**
  * Suma el monto comprometido en pre-cargas pendientes de una cuota.
  * @param {string} installmentId - ID de la cuota.
+ * @param {object} [db=pool] - Pool o cliente de transacción.
  * @returns {Promise<number>} Total pendiente de aprobación ya comprometido.
  */
-const getPendingCommittedAmount = async (installmentId) => {
-  const r = await pool.query(
+const getPendingCommittedAmount = async (installmentId, db = pool) => {
+  const r = await db.query(
     `SELECT COALESCE(SUM(amount_received), 0)::float8 AS total
      FROM payments
      WHERE installment_id = $1 AND status = 'PENDING'`,
@@ -106,13 +125,14 @@ const create = async (
     next_visit_date,
     cash_session_id,
     generation_type,
+    client_request_id,
   },
   db = pool,
 ) => {
   const r = await db.query(
-    `INSERT INTO payments (installment_id, collector_id, amount_received, amount_cash, amount_transfer, payment_method, transfer_reference, notes, next_visit_date, cash_session_id, generation_type)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-     RETURNING id, installment_id, amount_received::float8, amount_cash::float8, amount_transfer::float8, payment_method, status, next_visit_date, cash_session_id, generation_type, created_at`,
+    `INSERT INTO payments (installment_id, collector_id, amount_received, amount_cash, amount_transfer, payment_method, transfer_reference, notes, next_visit_date, cash_session_id, generation_type, client_request_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     RETURNING ${PRECARGA_COLUMNS}`,
     [
       installment_id,
       collector_id,
@@ -125,9 +145,28 @@ const create = async (
       next_visit_date || null,
       cash_session_id || null,
       generation_type || "COLLECTION",
+      client_request_id || null,
     ],
   );
   return r.rows[0];
+};
+
+/**
+ * Busca la pre-carga creada por un cobrador con una clave de idempotencia dada.
+ * Devuelve la misma forma que `create` para que un reintento responda igual.
+ * @param {string} collectorId - ID del cobrador que registró la pre-carga.
+ * @param {string} clientRequestId - Clave de idempotencia enviada por el cliente.
+ * @param {object} [db=pool] - Pool o cliente de transacción.
+ * @returns {Promise<object|null>}
+ */
+const findByClientRequestId = async (collectorId, clientRequestId, db = pool) => {
+  const r = await db.query(
+    `SELECT ${PRECARGA_COLUMNS}
+     FROM payments
+     WHERE collector_id = $1 AND client_request_id = $2`,
+    [collectorId, clientRequestId],
+  );
+  return r.rows[0] || null;
 };
 
 // ── Locks transaccionales (SELECT FOR UPDATE) ─────────────────────────────────
@@ -146,6 +185,7 @@ const lockAndGetPayment = async (client, id) => {
             p.amount_cash::float8, p.amount_transfer::float8,
             p.payment_method, p.transfer_reference, p.status, p.notes,
             p.is_reversal, p.admin_direct, p.reversed_by_payment_id, p.generation_type,
+            p.parent_payment_id, p.advance_due_dates_snapshot,
             i.installment_number, i.amount_due::float8, i.amount_paid::float8,
             i.due_date, i.penalty_amount::float8,
             c.id AS credit_id, c.type AS credit_type, c.customer_id, c.payment_frequency,
@@ -245,9 +285,12 @@ const updateInstallment = async (
   currentAmountPaid,
   graceDays,
 ) => {
-  const remaining = amountDue - currentAmountPaid;
-  const toApply = Math.min(amountReceived, remaining);
-  const newTotal = currentAmountPaid + toApply;
+  // Cálculo en centavos enteros: evita persistir amount_paid con ruido de
+  // punto flotante (ej. 0.1 + 0.2 = 0.30000000000000004) que rompería el >= amount_due.
+  const paidCents = toCents(currentAmountPaid);
+  const remainingCents = toCents(amountDue) - paidCents;
+  const toApplyCents = Math.min(toCents(amountReceived), remainingCents);
+  const newTotal = fromCents(paidCents + toApplyCents);
   const r = await client.query(
     `UPDATE installments
      SET amount_paid = $1,
@@ -307,9 +350,14 @@ const reject = async (client, id, rejectionReason, adminId) => {
   return r.rowCount > 0;
 };
 
-// Saldo pendiente total de todas las cuotas no pagadas del crédito
-const getTotalPendingBalance = async (creditId) => {
-  const r = await pool.query(
+/**
+ * Saldo pendiente total de todas las cuotas no pagadas del crédito, neto de pre-cargas PENDING.
+ * @param {string} creditId - ID del crédito.
+ * @param {object} [db=pool] - Pool o cliente de transacción.
+ * @returns {Promise<number>}
+ */
+const getTotalPendingBalance = async (creditId, db = pool) => {
+  const r = await db.query(
     `SELECT (
        COALESCE(SUM(i.amount_due - i.amount_paid), 0)
        - COALESCE((
@@ -372,6 +420,9 @@ const frequencyToInterval = (paymentFrequency) => {
  * @param {string} creditId - ID del crédito afectado.
  * @param {string} paymentFrequency - Frecuencia del crédito.
  * @param {string|Date} baseDueDate - Fecha base desde la que se recalcula el plan.
+ * @returns {Promise<Array<{id: string, due_date: string, original_due_date: string|null, shifted_due_date: string}>>}
+ *   Estado PREVIO al corrimiento de cada cuota corrida (y la fecha que le quedó
+ *   después), para poder restaurarlo si el cobro que lo provocó se revierte.
  */
 const shiftInstallmentDates = async (
   client,
@@ -384,9 +435,10 @@ const shiftInstallmentDates = async (
   // Las cuotas restantes toman las fechas de las cuotas adelantadas:
   // rn=1 → baseDueDate + 0 (toma la fecha de la primera cuota adelantada)
   // rn=2 → baseDueDate + 1 intervalo, etc.
-  await client.query(
+  const r = await client.query(
     `WITH ordered AS (
-       SELECT id, ROW_NUMBER() OVER (ORDER BY installment_number) AS rn
+       SELECT id, due_date AS prev_due_date, original_due_date AS prev_original_due_date,
+              ROW_NUMBER() OVER (ORDER BY installment_number) AS rn
        FROM installments
        WHERE credit_id = $1 AND status NOT IN ('PAID','REFINANCED','PLAN_CHANGE_CANCELLED','WRITTEN_OFF')
      )
@@ -395,8 +447,112 @@ const shiftInstallmentDates = async (
          due_date           = (GREATEST($3::date, CURRENT_DATE) + ((ordered.rn - 1) * $2::interval))::date,
          updated_at         = NOW()
      FROM ordered
-     WHERE i.id = ordered.id`,
+     WHERE i.id = ordered.id
+     RETURNING i.id,
+               to_char(ordered.prev_due_date, 'YYYY-MM-DD')          AS due_date,
+               to_char(ordered.prev_original_due_date, 'YYYY-MM-DD') AS original_due_date,
+               to_char(i.due_date, 'YYYY-MM-DD')                     AS shifted_due_date`,
     [creditId, interval, baseDueDate],
+  );
+  return r.rows;
+};
+
+/**
+ * Guarda en el cobro cabecera el estado previo de los vencimientos que su
+ * adelanto corrió, para que la reversión pueda restaurarlos exactamente.
+ * @param {object} client - Cliente de transacción.
+ * @param {string} paymentId - Cobro cabecera que provocó el corrimiento.
+ * @param {Array<object>} snapshot - Filas devueltas por shiftInstallmentDates.
+ */
+const saveAdvanceDueDatesSnapshot = async (client, paymentId, snapshot) => {
+  await client.query(
+    `UPDATE payments SET advance_due_dates_snapshot = $1::jsonb WHERE id = $2`,
+    [JSON.stringify(snapshot), paymentId],
+  );
+};
+
+/**
+ * Restaura los vencimientos previos al adelanto (due_date y original_due_date)
+ * de las cuotas corridas por un cobro que se revierte, y recalcula su status
+ * con la nueva fecha (misma regla que updateInstallment).
+ *
+ * Solo se restaura una cuota si su due_date actual sigue siendo la que le dejó
+ * este adelanto (shifted_due_date): si otro cobro posterior la volvió a correr,
+ * se respeta ese corrimiento (reversión fuera de orden). Tampoco se tocan las
+ * cuotas en REFINANCED, PLAN_CHANGE_CANCELLED o WRITTEN_OFF.
+ * @param {object} client - Cliente de transacción.
+ * @param {Array<{id: string, due_date: string, original_due_date: string|null, shifted_due_date: string}>} snapshot
+ * @param {number} graceDays - Días de gracia del system_config.
+ */
+const restoreAdvanceDueDates = async (client, snapshot, graceDays) => {
+  await client.query(
+    `WITH s AS (
+       SELECT * FROM jsonb_to_recordset($1::jsonb)
+         AS x(id uuid, due_date date, original_due_date date, shifted_due_date date)
+     )
+     UPDATE installments i
+        SET due_date          = s.due_date,
+            original_due_date = s.original_due_date,
+            status            = CASE
+                                  WHEN i.amount_paid >= i.amount_due                              THEN 'PAID'
+                                  WHEN s.due_date < (CURRENT_DATE - ($2)::int * INTERVAL '1 day') THEN 'OVERDUE'
+                                  WHEN i.amount_paid > 0                                          THEN 'PARTIAL'
+                                  ELSE 'PENDING'
+                                END,
+            updated_at        = NOW()
+       FROM s
+      WHERE i.id = s.id
+        AND i.due_date = s.shifted_due_date
+        AND i.status IN ('PENDING','PARTIAL','OVERDUE','PAID')`,
+    [JSON.stringify(snapshot), graceDays],
+  );
+};
+
+/**
+ * Registra el sub-pago de la porción de un excedente que se imputó en forma
+ * PARCIAL a la cuota siguiente (no alcanzó para cancelarla). Queda vinculado al
+ * cobro cabecera vía parent_payment_id, igual que las cuotas adelantadas, para
+ * que la reversión sepa exactamente cuánto restarle a esa cuota. No impacta caja
+ * (cash_session_id NULL): el dinero ya está contado en el cobro cabecera.
+ * @param {object} client - Cliente de transacción.
+ * @param {object} data
+ * @param {string} data.installmentId - Cuota que recibió el excedente parcial.
+ * @param {string} data.adminId - Admin que aprueba.
+ * @param {number} data.amount - Monto imputado a la cuota.
+ * @param {number} data.cashRatio - Proporción efectivo/total del cobro cabecera (0..1).
+ * @param {string} data.paymentMethod
+ * @param {string|null} data.transferReference
+ * @param {string} data.parentPaymentId - Cobro cabecera.
+ */
+const createPartialAdvancePayment = async (
+  client,
+  {
+    installmentId,
+    adminId,
+    amount,
+    cashRatio,
+    paymentMethod,
+    transferReference = null,
+    parentPaymentId,
+  },
+) => {
+  await client.query(
+    `INSERT INTO payments
+       (installment_id, collector_id, amount_received, amount_cash, amount_transfer,
+        payment_method, transfer_reference,
+        status, approved_by, approved_at, notes, parent_payment_id, generation_type)
+     VALUES ($1, $2, $3::numeric, ROUND($3::numeric * $4, 2), $3::numeric - ROUND($3::numeric * $4, 2),
+             $5, $6, 'APPROVED', $2, NOW(), 'Excedente imputado a cuota siguiente', $7,
+             'ADVANCE_DISTRIBUTION')`,
+    [
+      installmentId,
+      adminId,
+      amount,
+      cashRatio,
+      paymentMethod,
+      transferReference || null,
+      parentPaymentId,
+    ],
   );
 };
 
@@ -573,13 +729,14 @@ const createApproved = async (
     notes,
     cashSessionId,
     generationType,
+    clientRequestId,
   },
 ) => {
   const r = await client.query(
     `INSERT INTO payments
        (installment_id, collector_id, amount_received, amount_cash, amount_transfer, payment_method, transfer_reference,
-        status, approved_by, approved_at, notes, admin_direct, cash_session_id, generation_type)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'APPROVED', $2, NOW(), $8, TRUE, $9, $10)
+        status, approved_by, approved_at, notes, admin_direct, cash_session_id, generation_type, client_request_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'APPROVED', $2, NOW(), $8, TRUE, $9, $10, $11)
      RETURNING id, installment_id, amount_received::float8, amount_cash::float8, amount_transfer::float8, payment_method, status, cash_session_id, created_at`,
     [
       installmentId,
@@ -592,6 +749,7 @@ const createApproved = async (
       notes || null,
       cashSessionId || null,
       generationType || "COLLECTION",
+      clientRequestId || null,
     ],
   );
   return r.rows[0];
@@ -737,10 +895,11 @@ const getCreditStatusByInstallment = async (installmentId) => {
  * tipo, installments_count y estado. Devuelve la primera cuota (la única en un
  * préstamo de un solo pago) con su saldo y vencimiento.
  * @param {string} creditId - ID del crédito.
+ * @param {object} [db=pool] - Pool o cliente de transacción.
  * @returns {Promise<object|null>} Datos del crédito + cuota, o null si no existe.
  */
-const getRenewableLoan = async (creditId) => {
-  const r = await pool.query(
+const getRenewableLoan = async (creditId, db = pool) => {
+  const r = await db.query(
     `SELECT c.type, c.installments_count::int AS installments_count,
             c.status AS credit_status, c.total_amount::float8 AS total_amount,
             c.payment_frequency,
@@ -764,6 +923,7 @@ module.exports = {
   findById,
   getPendingCommittedAmount,
   create,
+  findByClientRequestId,
   lockAndGetPayment,
   lockAndGetInstallment,
   lockAndGetCredit,
@@ -783,6 +943,9 @@ module.exports = {
   findChildPayments,
   findPaymentsByCredit,
   restoreInstallmentFromReversal,
+  saveAdvanceDueDatesSnapshot,
+  restoreAdvanceDueDates,
+  createPartialAdvancePayment,
   getCreditStatusByInstallment,
   getRenewableLoan,
 };

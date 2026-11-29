@@ -6,6 +6,7 @@ const prQueries = require("../productRates/productRates.queries");
 const puQueries = require("../productUnits/productUnits.queries");
 const usersQueries = require("../users/users.queries");
 const { getValue } = require("../systemConfig/systemConfig.queries");
+const { getGraceDays } = require("../systemConfig/graceDays");
 const { withTransaction } = require("../../utils/transaction");
 const { localDate } = require("../../utils/date");
 const businessDaysService = require("../businessDays/businessDays.service");
@@ -16,12 +17,19 @@ const {
   getInstallmentAmount,
   getTotalToReturn,
   getTotalWithInterest,
-  getDueDates,
   getDueDatesFromFirstPayment,
   adjustDueDatesWithBusinessDayRule,
   getWeekBounds,
   getProductInstallmentContribution,
+  buildScheduleAmounts,
+  buildSaleScheduleAmounts,
 } = require("../../utils/creditCalculator");
+const {
+  round2,
+  toCents,
+  fromCents,
+  parseMoneyInput,
+} = require("../../utils/money");
 const {
   moveToNextBusinessDay,
   getActiveHolidayKeysInRange,
@@ -29,7 +37,6 @@ const {
 
 const { getActiveJornadaDate } = businessDaysService;
 
-const round2 = (n) => Math.round(n * 100) / 100;
 const hasValue = (v) =>
   v !== undefined && v !== null && String(v).trim() !== "";
 
@@ -115,7 +122,7 @@ const resolveStoredSplitForFinalAmount = ({
 const getFinancedAmount = (totalAmount, downPayment = 0) => {
   const total = parseFloat(totalAmount || 0);
   const down = parseFloat(downPayment || 0);
-  return Math.round((total - down) * 100) / 100;
+  return round2(total - down);
 };
 
 /**
@@ -188,24 +195,19 @@ const buildSimulationSchedule = async ({
     baseDueDates,
     paymentFrequency,
   );
-  const rawCapital = financedAmount / count;
-  let remaining = totalToReturn;
-
-  return dueDates.map((dueDate, index) => {
-    const amount = installmentAmount;
-    const capital = Math.round(rawCapital * 100) / 100;
-    const interest = Math.max(0, Math.round((amount - capital) * 100) / 100);
-    remaining = Math.max(0, Math.round((remaining - amount) * 100) / 100);
-
-    return {
-      installment_number: index + 1,
-      due_date: toApiDate(dueDate),
-      amount,
-      capital,
-      interest,
-      remaining_estimated: remaining,
-    };
+  // Montos en centavos: la suma del capital es exactamente el financiado.
+  const amounts = buildScheduleAmounts({
+    financedAmount,
+    installmentAmount,
+    installmentsCount: count,
+    totalToReturn,
   });
+
+  return dueDates.map((dueDate, index) => ({
+    installment_number: index + 1,
+    due_date: toApiDate(dueDate),
+    ...amounts[index],
+  }));
 };
 
 /**
@@ -232,35 +234,21 @@ const buildSaleSimulationSchedule = async ({
     paymentFrequency,
   );
 
+  // Montos en centavos: capital exacto por línea e interés nunca negativo.
+  const amounts = buildSaleScheduleAmounts(groups, dueDates.length);
+
   const rows = dueDates.map((dueDate, index) => {
-    let amount = 0;
-    let capital = 0;
-    let interest = 0;
-
-    for (const group of groups) {
-      if (index >= group.installments_count) continue;
-      const groupCapital = group.financed_line_total / group.installments_count;
-      const groupInterest = Math.max(
-        0,
-        group.installment_contribution - groupCapital,
-      );
-      amount += group.installment_contribution;
-      capital += groupCapital;
-      interest += groupInterest;
-    }
-
     return {
       installment_number: index + 1,
       due_date: toApiDate(dueDate),
-      amount: Math.round(amount * 100) / 100,
-      capital: Math.round(capital * 100) / 100,
-      interest: Math.round(interest * 100) / 100,
+      ...amounts[index],
     };
   });
 
-  let remaining = rows.reduce((acc, row) => acc + row.amount, 0);
+  let remainingCents = rows.reduce((acc, row) => acc + toCents(row.amount), 0);
   return rows.map((row) => {
-    remaining = Math.max(0, Math.round((remaining - row.amount) * 100) / 100);
+    remainingCents = Math.max(0, remainingCents - toCents(row.amount));
+    const remaining = fromCents(remainingCents);
     return {
       ...row,
       remaining_estimated: remaining,
@@ -329,7 +317,29 @@ const getAll = async (filters) => {
   return queries.findAll(filters);
 };
 
-const getById = async (id) => {
+/**
+ * Lanza 404 si el usuario es COLLECTOR puro y el crédito no le corresponde
+ * (ver credits.queries.isVisibleToCollector). SELLER, SELLER_COLLECTOR y ADMIN
+ * ven toda la cartera (decisión del dueño, commit af1c17d).
+ * @param {string} creditId
+ * @param {{ id: string, role: string }} requestingUser
+ */
+const assertCreditVisible = async (creditId, requestingUser) => {
+  // Falla cerrado: sin usuario no hay alcance que evaluar.
+  if (!requestingUser?.role)
+    throw { status: 404, message: "Crédito no encontrado." };
+  if (requestingUser.role !== "COLLECTOR") return;
+  if (!(await queries.isVisibleToCollector(creditId, requestingUser.id)))
+    throw { status: 404, message: "Crédito no encontrado." };
+};
+
+/**
+ * Devuelve el detalle de un crédito respetando el alcance por rol.
+ * @param {string} id
+ * @param {{ id: string, role: string }} requestingUser
+ */
+const getById = async (id, requestingUser) => {
+  await assertCreditVisible(id, requestingUser);
   const credit = await queries.findById(id);
   if (!credit) throw { status: 404, message: "Crédito no encontrado." };
   const chain = await queries.getRefinancingChain(id);
@@ -655,14 +665,14 @@ const simulate = async ({
       total_to_return: totalToReturn,
       interest_amount: Math.max(
         0,
-        Math.round((totalToReturn - amount) * 100) / 100,
+        round2(totalToReturn - amount),
       ),
       summary: {
         financed_amount: amount,
         down_payment: 0,
         interest_amount: Math.max(
           0,
-          Math.round((totalToReturn - amount) * 100) / 100,
+          round2(totalToReturn - amount),
         ),
       },
       schedule: await buildSimulationSchedule({
@@ -754,7 +764,7 @@ const simulate = async ({
 
   for (const g of groups) {
     const netLine = g.line_total * capitalRatio;
-    g.financed_line_total = Math.round(netLine * 100) / 100;
+    g.financed_line_total = round2(netLine);
     g.installment_contribution = getProductInstallmentContribution(
       netLine,
       g.rate,
@@ -767,7 +777,7 @@ const simulate = async ({
     parseInt(installments_count || 0),
     ...groups.map((group) => parseInt(group.installments_count || 0)),
   );
-  const financedAmountRounded = Math.round(financedAmount * 100) / 100;
+  const financedAmountRounded = round2(financedAmount);
   const schedule = await buildSaleSimulationSchedule({
     groups,
     installmentsCount: totalInstallmentsCount,
@@ -775,18 +785,18 @@ const simulate = async ({
     firstPaymentDate: first_payment_date,
   });
   const scheduledTotal =
-    Math.round(schedule.reduce((acc, row) => acc + row.amount, 0) * 100) / 100;
-  const totalToReturn = Math.round((scheduledTotal + downPayment) * 100) / 100;
+    fromCents(schedule.reduce((acc, row) => acc + toCents(row.amount), 0));
+  const totalToReturn = round2(scheduledTotal + downPayment);
   const interestAmount = Math.max(
     0,
-    Math.round((totalToReturn - totalBase) * 100) / 100,
+    round2(totalToReturn - totalBase),
   );
 
   const result = {
     type,
     payment_frequency,
     installments_count: totalInstallmentsCount,
-    total_amount: Math.round(totalBase * 100) / 100,
+    total_amount: round2(totalBase),
     installment_amount: totalInstallment,
     total_to_return: totalToReturn,
     interest_amount: interestAmount,
@@ -802,7 +812,7 @@ const simulate = async ({
 
   if (downPayment > 0) {
     result.down_payment = downPayment;
-    result.financed_amount = Math.round(financedAmount * 100) / 100;
+    result.financed_amount = round2(financedAmount);
   }
 
   return result;
@@ -1237,7 +1247,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
  * @param {string} adminId - Admin que ejecuta el cambio.
  * @returns {Promise<object>} Crédito actualizado.
  */
-const changeSeller = async (creditId, sellerId, adminId) => {
+const changeSeller = async (creditId, sellerId, _adminId) => {
   const credit = await queries.findById(creditId);
   if (!credit) throw { status: 404, message: "Crédito no encontrado." };
   if (credit.status !== "PENDING_APPROVAL")
@@ -1312,7 +1322,7 @@ const reject = async (id, rejectionReason, adminId) => {
          WHERE id = $1 AND status = 'REFINANCED'`,
         [credit.refinanced_from_credit_id, rejectedNote],
       );
-      const graceDays = parseInt((await getValue("penalty_grace_days")) || "3");
+      const graceDays = await getGraceDays();
       await client.query(
         `UPDATE installments
          SET status = CASE
@@ -1329,7 +1339,50 @@ const reject = async (id, rejectionReason, adminId) => {
   });
 };
 
-const earlySettlement = async (id, paymentData, adminId) => {
+/**
+ * Cancelación anticipada con idempotencia opcional por `client_request_id`
+ * (#73): reutiliza el mecanismo de P08 (la clave va en el primer payment
+ * creado; índice UNIQUE (collector_id, client_request_id)). Un reintento con
+ * la misma clave devuelve el resultado original con `idempotent_replay: true`.
+ * @param {string} id - Crédito a cancelar.
+ * @param {object} paymentData - Body validado.
+ * @param {string} adminId - Admin que registra.
+ * @returns {Promise<object>} Resumen de la cancelación.
+ */
+const earlySettlement = async (id, paymentData, adminId) =>
+  paymentsService._runIdempotentAdminOperation(
+    adminId,
+    paymentData.client_request_id || null,
+    async (existing) => {
+      const rows = await queries.findEarlySettlementPaymentsByAnchor(
+        id,
+        existing.id,
+      );
+      if (!rows.length) throw paymentsService._idempotencyKeyReused();
+      const sum = (field) =>
+        fromCents(rows.reduce((acc, r) => acc + toCents(r[field]), 0));
+      return {
+        credit_id: id,
+        settlement_amount: sum("amount_received"),
+        payment_method: rows[0].payment_method,
+        amount_cash: sum("amount_cash"),
+        amount_transfer: sum("amount_transfer"),
+        payment_ids: rows.map((r) => r.id),
+        message:
+          "Cancelación anticipada creada. Los pagos están pendientes de aprobación.",
+        idempotent_replay: true,
+      };
+    },
+    () => _earlySettlementOnce(id, paymentData, adminId),
+  );
+
+/**
+ * Cuerpo de la cancelación anticipada sin la capa de idempotencia.
+ * Sin lock propio: dos requests concurrentes con la misma clave se serializan
+ * en el INSERT del primer payment (índice UNIQUE) y la segunda resulta replay.
+ * @returns {Promise<object>} Resumen de la cancelación creada.
+ */
+const _earlySettlementOnce = async (id, paymentData, adminId) => {
   const credit = await queries.findById(id);
   if (!credit) throw { status: 404, message: "Crédito no encontrado." };
   if (credit.status !== "ACTIVE")
@@ -1357,12 +1410,13 @@ const earlySettlement = async (id, paymentData, adminId) => {
     };
 
   const settlementAmount =
-    Math.round(
+    fromCents(
       pendingInstallments.reduce(
-        (sum, inst) => sum + inst.amount_due - inst.amount_paid,
+        (sum, inst) =>
+          sum + toCents(inst.amount_due) - toCents(inst.amount_paid),
         0,
-      ) * 100,
-    ) / 100;
+      ),
+    );
   const normalizedPayment = paymentsService._normalizePaymentAmounts({
     ...paymentData,
     amount_received:
@@ -1388,7 +1442,7 @@ const earlySettlement = async (id, paymentData, adminId) => {
     for (let i = 0; i < pendingInstallments.length; i++) {
       const inst = pendingInstallments[i];
       const instAmount =
-        Math.round((inst.amount_due - inst.amount_paid) * 100) / 100;
+        round2(inst.amount_due - inst.amount_paid);
       const instCash =
         i === pendingInstallments.length - 1
           ? round2(remainingCash)
@@ -1398,8 +1452,8 @@ const earlySettlement = async (id, paymentData, adminId) => {
       const paymentResult = await client.query(
         `INSERT INTO payments
            (installment_id, collector_id, amount_received, amount_cash, amount_transfer, payment_method, transfer_reference,
-             status, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', 'Cancelación anticipada')
+             status, notes, client_request_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', 'Cancelación anticipada', $8)
           RETURNING id`,
         [
           inst.id,
@@ -1409,6 +1463,8 @@ const earlySettlement = async (id, paymentData, adminId) => {
           instTransfer,
           normalizedPayment.paymentMethod,
           paymentData.transfer_reference || null,
+          // #73: la clave va solo en el primer payment (ancla del replay).
+          i === 0 ? paymentData.client_request_id || null : null,
         ],
       );
       paymentIds.push(paymentResult.rows[0].id);
@@ -1563,12 +1619,12 @@ const refinance = async (creditId, data, adminId) => {
       };
 
     const pendingBalance =
-      Math.round(
+      fromCents(
         pendingInstallments.reduce(
-          (sum, i) => sum + (i.amount_due - i.amount_paid),
+          (sum, i) => sum + (toCents(i.amount_due) - toCents(i.amount_paid)),
           0,
-        ) * 100,
-      ) / 100;
+        ),
+      );
 
     // ── 3. Validación de pagos PENDING (cobros sin confirmar) ────────────────
     const hasPending = await queries.hasPendingPayments(client, creditId);
@@ -1581,14 +1637,14 @@ const refinance = async (creditId, data, adminId) => {
 
     // ── 4. Calcular monto total trasladado ───────────────────────────────────
     const extraCharges =
-      Math.round(parseFloat(data.extra_charges || 0) * 100) / 100;
+      parseMoneyInput(data.extra_charges, "Los cargos adicionales");
     if (extraCharges < 0)
       throw {
         status: 400,
         message: "Los cargos adicionales no pueden ser negativos.",
       };
     const totalTransferred =
-      Math.round((pendingBalance + extraCharges) * 100) / 100;
+      round2(pendingBalance + extraCharges);
 
     // ── 5. Crear nuevo crédito LOAN en PENDING_APPROVAL ──────────────────────
     const newCredit = await queries.createRefinancing(client, {
@@ -1640,7 +1696,11 @@ const refinance = async (creditId, data, adminId) => {
  *  - nuevo_total = capital × (1 + tasa_nuevo_plan); nuevo_saldo = nuevo_total − total_pagado.
  *  - La cuota sobreviviente es la (pagadas+1); las posteriores se anulan.
  *  - Si nuevo_saldo ≤ 0, el crédito se cancela (no sobrevive ninguna cuota).
- *  - V1: solo LOAN.
+ *  - Si nuevo_saldo < 0, el cliente pagó de más: el excedente (excessAmount) se
+ *    informa y la ejecución exige elegir su destino (excess_disposition).
+ *  - Aplica a LOAN (tasa de interest_rates) y SALE (tasa de product_rates).
+ *  - Simulación y ejecución comparten este núcleo: cancelledInstallments es
+ *    exactamente lo que se anula al ejecutar.
  *
  * @param {object} credit - Crédito con type, status, total_amount, down_payment,
  *   installments_count, payment_frequency, interest_rate.
@@ -1688,7 +1748,6 @@ const _resolvePlanChange = async (credit, rawInstallments, db = pool) => {
         "El cambio de plan requiere un plan más corto que el actual; este crédito no es elegible.",
     };
 
-  const round2 = (n) => Math.round(n * 100) / 100;
   const capital = getFinancedAmount(credit.total_amount, credit.down_payment);
   const totalPaid = round2(
     installments.reduce((sum, i) => sum + parseFloat(i.amount_paid), 0),
@@ -1756,6 +1815,9 @@ const _resolvePlanChange = async (credit, rawInstallments, db = pool) => {
 
   const toPct = (coef) => Math.round(parseFloat(coef) * 10000) / 100;
 
+  // Excedente del cliente: lo pagado por encima del total del nuevo plan.
+  const excessAmount = newBalance < 0 ? round2(-newBalance) : 0;
+
   const result = {
     currentPlan: {
       installments: credit.installments_count,
@@ -1766,14 +1828,17 @@ const _resolvePlanChange = async (credit, rawInstallments, db = pool) => {
     newCreditTotal,
     newBalance,
     survivingInstallmentId: willSettle ? null : surviving.id,
-    cancelledInstallments: cancelledAfter.map((i) => i.installment_number),
+    cancelledInstallments: cancelledForExecute.map((i) => i.installment_number),
     creditWillBeSettled: willSettle,
+    excessAmount,
+    requiresExcessDisposition: excessAmount > 0,
   };
 
   const plan = {
     surviving,
     newBalance,
     willSettle,
+    excessAmount,
     cancelledForExecuteIds: cancelledForExecute.map((i) => i.id),
     snapshot: {
       original_installments_count: credit.installments_count,
@@ -1808,20 +1873,34 @@ const simulatePlanChange = async (creditId) => {
   return result;
 };
 
+/** Destinos válidos del sobrepago en un cambio de plan (elige el cliente). */
+const EXCESS_DISPOSITIONS = ["CREDIT_BALANCE", "REFUND"];
+
 /**
- * CAMBIO DE PLAN — Etapa 2: EJECUCIÓN (admin-only, sin doble aprobación, sin caja).
+ * CAMBIO DE PLAN — Etapa 2: EJECUCIÓN (admin-only, sin doble aprobación).
  *
  * Operación atómica: bloquea crédito + cuotas, revalida (mismo núcleo que la
- * simulación), aplica el recálculo y registra la auditoría. No genera movimientos
- * de caja/tesorería ni estado PENDING. Definitiva (sin reversión en V1).
+ * simulación), aplica el recálculo y registra la auditoría. Sin estado PENDING.
+ * Definitiva (sin reversión en V1).
+ *
+ * Sobrepago (saldo recalculado < 0): el cliente elige el destino del excedente.
+ *  - CREDIT_BALANCE: queda como saldo a favor en credits.credit_balance (sin caja).
+ *  - REFUND: se devuelve en efectivo desde la caja operativa activa de la
+ *    jornada (409 NO_ACTIVE_SESSION si no hay).
+ * Si hay excedente y excess_disposition falta o es inválido → 422
+ * EXCESS_DISPOSITION_REQUIRED.
  *
  * @param {string} creditId
- * @param {{ reason?: string }} data
+ * @param {{ reason?: string, excess_disposition?: string }} data
  * @param {string} adminId
  * @returns {Promise<object>} Resultado del cambio + id de auditoría.
  */
-const changePlan = async (creditId, { reason } = {}, adminId) => {
-  const graceDays = parseInt((await getValue("penalty_grace_days")) || "3");
+const changePlan = async (
+  creditId,
+  { reason, excess_disposition } = {},
+  adminId,
+) => {
+  const graceDays = await getGraceDays();
 
   return withTransaction(async (client) => {
     const credit = await queries.lockCredit(client, creditId);
@@ -1851,13 +1930,46 @@ const changePlan = async (creditId, { reason } = {}, adminId) => {
       client,
     );
 
+    // El excedente nunca se descarta: el cliente debe elegir su destino.
+    if (
+      plan.excessAmount > 0 &&
+      !EXCESS_DISPOSITIONS.includes(excess_disposition)
+    )
+      throw {
+        status: 422,
+        code: "EXCESS_DISPOSITION_REQUIRED",
+        message: `El cliente pagó $${plan.excessAmount.toFixed(2)} de más. Indicá excess_disposition: CREDIT_BALANCE (saldo a favor) o REFUND (devolución en efectivo).`,
+      };
+    const excessDisposition =
+      plan.excessAmount > 0 ? excess_disposition : null;
+
+    // Devolución: egreso de efectivo imputado a la caja activa de la jornada.
+    let refundCashSessionId = null;
+    if (excessDisposition === "REFUND") {
+      const cashSessionsQueries = require("../cashSessions/cashSessions.queries");
+      const activeSession =
+        await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
+      if (!activeSession)
+        throw {
+          status: 409,
+          code: "NO_ACTIVE_SESSION",
+          message:
+            "No hay caja operativa abierta. Abrí una caja para devolver el excedente al cliente.",
+        };
+      refundCashSessionId = activeSession.id;
+    }
+
     if (plan.willSettle) {
       // Saldo ≤ 0: se anulan todas las pendientes y el crédito queda cancelado.
       await queries.cancelInstallmentsForPlanChange(
         client,
         plan.cancelledForExecuteIds,
       );
-      await queries.settleCreditByPlanChange(client, creditId);
+      await queries.settleCreditByPlanChange(
+        client,
+        creditId,
+        excessDisposition === "CREDIT_BALANCE" ? plan.excessAmount : 0,
+      );
     } else {
       // Saldo > 0: la sobreviviente toma el nuevo saldo; las futuras se anulan.
       await queries.setSurvivingInstallment(
@@ -1899,12 +2011,16 @@ const changePlan = async (creditId, { reason } = {}, adminId) => {
       surviving_installment_id: plan.willSettle ? null : plan.surviving.id,
       cancelled_installment_ids: plan.cancelledForExecuteIds,
       credit_cancelled: plan.willSettle,
+      excess_amount: plan.excessAmount,
+      excess_disposition: excessDisposition,
+      refund_cash_session_id: refundCashSessionId,
       reason: reason || null,
       executed_by: adminId,
     });
 
     return {
       ...result,
+      excessDisposition,
       plan_change_id: record.id,
       executed_at: record.executed_at,
       message: plan.willSettle
@@ -1966,13 +2082,12 @@ const writeOffCredit = async (
 
     // Saldo que se deja de cobrar (snapshot para auditoría / cartera castigada).
     const writtenOffBalance =
-      Math.round(
+      fromCents(
         openInstallments.reduce(
-          (sum, i) =>
-            sum + (parseFloat(i.amount_due) - parseFloat(i.amount_paid)),
+          (sum, i) => sum + (toCents(i.amount_due) - toCents(i.amount_paid)),
           0,
-        ) * 100,
-      ) / 100;
+        ),
+      );
 
     await queries.writeOffInstallments(client, creditId);
     await queries.writeOffCredit(client, creditId);
@@ -1998,6 +2113,7 @@ const writeOffCredit = async (
 module.exports = {
   getAll,
   getById,
+  assertCreditVisible,
   create,
   simulate,
   simulateAll,

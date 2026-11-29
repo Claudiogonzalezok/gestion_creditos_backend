@@ -228,18 +228,52 @@ Para SALE con múltiples productos, la cuota se calcula por producto de forma pr
 ## Instalación
 
 ```bash
-# 1. Instalar dependencias
-npm install
+# 0. Node 22.13+ (ver .nvmrc) y pnpm en la versión de `packageManager`
+corepack enable
+
+# 1. Instalar dependencias (respeta pnpm-lock.yaml; también instala los hooks de git)
+pnpm install --frozen-lockfile
 
 # 2. Configurar variables de entorno
 cp .env.example .env
 
 # 3. Crear la base de datos, aplicar migraciones y cargar datos iniciales
-npm run db:setup
+pnpm run db:setup
 
 # 4. Iniciar
-npm run dev
+pnpm run dev
 ```
+
+### Gestor de paquetes: pnpm
+
+El repo usa **pnpm** (versión fijada en `packageManager` de `package.json`; Node en `.nvmrc` y `engines`).
+La configuración vive en `pnpm-workspace.yaml`:
+
+- `allowBuilds`: los scripts de instalación de dependencias están bloqueados. Solo corren los
+  paquetes listados con `true`. Hoy ninguno lo necesita (`bcryptjs` es JS puro); `@scarf/scarf`
+  (telemetría) queda denegado.
+- `minimumReleaseAge`: no se instalan versiones publicadas hace menos de 3 días.
+- `node_modules` estricto: importar un paquete no declarado en `package.json` falla.
+
+Para agregar una dependencia: `pnpm add <paquete>` (o `pnpm add -D`). Nunca usar `npm install`:
+generaría un `package-lock.json` que no se versiona.
+
+### Migrar el servidor (VPS) a pnpm — pasos manuales, una sola vez
+
+El script de deploy (`scripts/deploy/deploy-backend.sh`) ya usa pnpm, pero el servidor tiene que
+tenerlo antes del primer deploy con esta versión. Hacerlo primero en staging, con el rollback listo:
+
+```bash
+node -v                       # debe ser >= 22.13 (lo exige pnpm 11); si no, actualizar Node
+corepack enable               # activa pnpm según `packageManager`
+cd ~/apps/backend
+corepack prepare --activate   # descarga la versión de pnpm fijada en package.json
+pnpm -v                       # debe coincidir con `packageManager`
+```
+
+Después, desplegar normalmente. Como cambian `package.json` y el lockfile, el script corre
+`pnpm install --frozen-lockfile --prod`, que reemplaza el `node_modules` de npm. Si el deploy
+falla y vuelve a un commit anterior a la migración, el rollback reinstala con `npm ci`.
 
 ### Variables de entorno
 
@@ -263,30 +297,45 @@ ALLOWED_ORIGINS=http://localhost:4200
 BCRYPT_SALT_ROUNDS=10
 
 DISABLE_LOGIN_RATE_LIMIT=false   # Poner true en entorno e2e
+TRUST_PROXY=loopback             # Proxies confiables para la IP real del cliente (default loopback: nginx en el mismo host)
 ENABLE_TEST_ROUTES=false          # Poner true en entorno e2e
 ```
 
 > `JWT_EXPIRY_INTERNAL` y `JWT_EXPIRY_PORTAL` son valores por defecto. Los valores reales se leen dinámicamente de `system_config` en cada login.
 
-### Scripts npm
+> **Configuración segura en producción** (`NODE_ENV=production`, ver `src/config/secureConfig.js`):
+> - El arranque falla si `ENABLE_TEST_ROUTES=true` o si falta `DB_USER` / `DB_PASSWORD` (no hay fallback a `postgres` sin contraseña).
+> - La documentación Swagger (`/api/docs`) no se monta y responde 404. En desarrollo sigue disponible.
+
+### Scripts
 
 | Comando                          | Descripción                                                |
 | -------------------------------- | ---------------------------------------------------------- |
-| `npm run db:setup`               | Primer setup: crea la BD si no existe + migraciones + seed |
-| `npm run db:reset`               | ⚠️ Reset total: borra todo, recrea, migra y seedea         |
-| `npm run migration:run`          | Solo aplica migraciones nuevas (no destructivo)            |
-| `npm run seed`                   | Solo ejecuta el seed                                       |
-| `npm run dev`                    | Servidor en modo desarrollo con hot reload                 |
-| `npm run dev:e2e`                | Servidor sin rate limit en login + test routes activas     |
-| `npm start`                      | Servidor en modo producción                                |
-| `npm run test:unit`              | Tests unitarios con Jest (mock de BD)                      |
-| `npm run test:integration`       | Tests de integración con BD real (Docker)                  |
-| `npm run test:integration:local` | Tests de integración con BD local (sin Docker)             |
-| `npm run test:all`               | Unit + integration en secuencia                            |
-| `npm run test:db:up`             | Levanta BD PostgreSQL de test en Docker                    |
-| `npm run test:db:down`           | Baja y elimina el contenedor de test                       |
-| `npm run cron:run`               | Ejecuta un cron job manualmente                            |
-| `npm run db:studio`              | Explorador de BD liviano en consola                        |
+| `pnpm run db:setup`               | Primer setup: crea la BD si no existe + migraciones + seed |
+| `pnpm run db:reset`               | ⚠️ Reset total: borra todo, recrea, migra y seedea         |
+| `pnpm run migration:run`          | Solo aplica migraciones nuevas (no destructivo)            |
+| `pnpm run seed`                   | Solo ejecuta el seed                                       |
+| `pnpm run dev`                    | Servidor en modo desarrollo con hot reload                 |
+| `pnpm run dev:e2e`                | Servidor sin rate limit en login + test routes activas     |
+| `pnpm start`                      | Servidor en modo producción                                |
+| `pnpm run test:unit`              | Tests unitarios con Jest (mock de BD)                      |
+| `pnpm run test:unit:ci`           | Unitarios con cobertura y umbral mínimo (como en CI)       |
+| `pnpm run test:scope`             | Tests del script que decide el alcance de CI               |
+| `pnpm run lint -- <archivos>`     | ESLint sobre archivos puntuales (sin warnings permitidos)  |
+| `pnpm run format -- <archivos>`   | Prettier sobre archivos puntuales                          |
+| `pnpm run test:integration`       | Tests de integración con BD real (Docker)                  |
+| `pnpm run test:integration:local` | Tests de integración con BD local (sin Docker)             |
+| `pnpm run test:all`               | Unit + integration en secuencia                            |
+| `pnpm run test:db:up`             | Levanta BD PostgreSQL de test en Docker                    |
+
+**Setup re-ejecutable.** `migration:run` y `seed` se pueden correr las veces que haga falta:
+
+- Las migraciones aplicadas se registran por nombre en `_migrations` y no se repiten. Un advisory lock evita que dos procesos migren a la vez. Los prefijos repetidos históricos (002, 006, 007, 033, 037) ya están aplicados en producción y no se renumeran; un prefijo repetido nuevo aborta el runner. Las correcciones van en migraciones nuevas (p. ej. 051 bloquea el `DELETE` físico de planillas).
+- Las semillas abortan con `NODE_ENV=production`, no cambian contraseñas de usuarios existentes y no duplican datos. La demo de planillas admin solo se regenera a mano con `node src/seeds/11_admin_collections_ui_refresh.seed.js`.
+- `tests/integration/idempotent-setup.test.js` corre migraciones y semillas dos veces sobre una BD vacía y compara `password_hash` y conteos.
+| `pnpm run test:db:down`           | Baja y elimina el contenedor de test                       |
+| `pnpm run cron:run`               | Ejecuta un cron job manualmente                            |
+| `pnpm run db:studio`              | Explorador de BD liviano en consola                        |
 
 ### Migration runner
 
@@ -311,7 +360,30 @@ Usan Jest con mocks de `../../config/db`. Cada suite hace `cache.clearAll()` en 
 
 ### Integración (`test:integration`)
 
-Corren contra una BD PostgreSQL real levantada en Docker (`docker-compose.test.yml`). Requieren `npm run test:db:up` antes de ejecutarlos. Usan `supertest` sobre la app Express completa.
+Corren contra una BD PostgreSQL real levantada en Docker (`docker-compose.test.yml`). Requieren `pnpm run test:db:up` antes de ejecutarlos. Usan `supertest` sobre la app Express completa.
+
+---
+
+## Calidad y CI
+
+**Hooks de git** (Husky, se instalan con `pnpm install`; en producción con `--prod` se omiten sin error):
+- `pre-commit`: ESLint (`--max-warnings 0`) y Prettier (`--write`) solo sobre los archivos staged.
+- `pre-push`: tests del script de alcance y suite unitaria (`pnpm run test:unit`).
+
+**Lint incremental:** no se reformatea el repo de una vez. Cada archivo que tocás tiene que quedar limpio. Reglas: `eslint:recommended`, sin `console.log` (se permiten `console.warn` y `console.error`; los scripts, seeds, jobs y tests quedan exentos). La regla "sin `any`" no aplica: el backend es JavaScript.
+
+**Workflow `.github/workflows/ci.yml`** corre solo lo que el PR tocó. El alcance lo decide `scripts/ci-scope.mjs`:
+
+| Qué se tocó | Qué corre |
+|---|---|
+| Solo docs (`*.md`, `docs/`) o los hooks `.husky/pre-*` | Nada de tests |
+| Un módulo (`src/modules/<x>`) | Lint de los cambiados + unitarios relacionados (`jest --findRelatedTests`) + tests de integración que referencian ese módulo o a los módulos que lo importan |
+| Un test (`tests/unit/*`, `tests/integration/*.test.js`) | Ese test |
+| Código compartido (`src/config/`, `src/utils/`, `src/middlewares/`, `src/app.js`, `src/jobs/`, `package*.json`, `tests/integration/helpers/`, configs de jest/eslint, `docker-compose.test.yml`, `.env.test`, `.github/`, `.husky/install.mjs`), un archivo de módulo borrado o movido, o cualquier otro archivo no listado | Suite completa: unitarios con umbral de cobertura + integración |
+
+- La suite completa también corre al mergear a `main`, todas las noches (si falla, abre o actualiza un issue con la etiqueta `ci:nightly`) y en un PR con la etiqueta `ci:full`.
+- El umbral de cobertura está en `jest.unit.config.js` (53% de líneas, base del 2026-11-25). Subilo cuando la cobertura crezca; nunca lo bajes.
+- Para que el workflow bloquee el merge hay que marcar el check `Lint, unit and integration tests` como requerido en la protección de la rama `main` (configuración de GitHub, no del repo).
 
 ---
 
@@ -323,14 +395,43 @@ Backup diario cifrado de la base, con copia en Google Drive y ensayo de restore 
 
 ## Endpoints
 
+### Paginación de listados (opcional)
+
+Los listados `GET /api/payments`, `/api/installments`, `/api/users`, `/api/commissions`, `/api/collection-attempts` y `/api/cash-sessions` aceptan paginación **opcional** (helper `src/utils/pagination.js`):
+
+| Parámetro | Rango | Notas |
+|---|---|---|
+| `limit` | 1–100 | Tamaño de página. Si solo se envía `page`/`offset`, vale 50. |
+| `offset` | 0–1.000.000 | Filas a saltear. Tiene prioridad sobre `page`. |
+| `page` | 1–100.000 | Página 1-based; `offset = (page - 1) × limit`. |
+
+- **Sin ninguno de los tres**, la respuesta es la de siempre: `data` es el array completo (compatibilidad con el frontend actual).
+- **Con alguno**, `data` trae solo la página y se agrega `pagination: { total, limit, offset }`, donde `total` es la cantidad de filas que cumplen los filtros.
+- Valores fuera de rango o no numéricos → `400`.
+
+Ejemplo: `GET /api/payments?status=APPROVED&limit=20&page=2` →
+`{ "ok": true, "message": "OK", "data": [...20 filas], "pagination": { "total": 137, "limit": 20, "offset": 20 } }`
+
+Otras cotas de entrada:
+- `GET /api/notifications`: `page` 1–100.000 y `limit` 1–100 (default 20). Mantiene su formato propio.
+- `GET /api/credits/simulate/products` (público): `limit` 1–50 (default 10).
+- `GET /api/cash-accounts/:id/movements` ya paginaba con `page`/`page_size` (máx. 100).
+- `POST /api/product-variants` y `/bulk`: `initial_units` 0–10.000 por variante y como suma total del lote (las filas sin `initial_units` cuentan 1).
+- `POST /api/product-units/bulk`: `units` admite entre 1 y 10.000 unidades por lote (middleware + servicio).
+- La generación de planillas inserta los detalles por lotes de 1000 filas (límite de 65535 parámetros de Postgres).
+
+
 ### Autenticación
 
 ```
 POST /api/auth/login               → Login sistema interno
+POST /api/auth/refresh             → Renovar access token (cookie rt, path /api/auth, rotación atómica)
 POST /api/auth/logout              → Cerrar sesión (invalida JWT)
 GET  /api/auth/me                  → Usuario autenticado
 POST /api/auth/portal/login        → Login portal público
-POST /api/auth/portal/logout       → Cerrar sesión portal
+POST /api/auth/portal/refresh      → Renovar access token portal (cookie prt, path /api/auth/portal)
+POST /api/auth/portal/logout       → Cerrar sesión portal (solo borra prt)
+POST /api/auth/portal/change-password → Cambiar contraseña portal (permitido con contraseña temporal)
 ```
 
 ### Usuarios
@@ -351,9 +452,9 @@ PATCH  /api/users/me/change-password
 
 ```
 GET    /api/customers
-GET    /api/customers/:id
+GET    /api/customers/:id            → COLLECTOR: solo clientes asignados (404 si no)
 POST   /api/customers
-PUT    /api/customers/:id
+PUT    /api/customers/:id            # campo omitido no cambia; null o "" en phone/email/address/assigned_collector_id lo deja en NULL
 PATCH  /api/customers/:id/deactivate | activate
 PATCH  /api/customers/:id/enable-portal | disable-portal
 PATCH  /api/customers/:id/reset-portal-password
@@ -397,7 +498,7 @@ PATCH  /api/product-categories/:id/deactivate | activate → ADMIN
 GET    /api/product-variants?product_id=uuid&status=ACTIVE
 GET    /api/product-variants/:id
 POST   /api/product-variants                → ADMIN
-POST   /api/product-variants/bulk           → ADMIN (creación masiva)
+POST   /api/product-variants/bulk           → ADMIN (creación masiva, todo o nada en una transacción)
 PUT    /api/product-variants/:id            → ADMIN
 PATCH  /api/product-variants/:id/deactivate | activate → ADMIN
 ```
@@ -438,14 +539,31 @@ PATCH  /api/interest-rates/:id/deactivate | activate
 ```
 POST   /api/credits/simulate          → Cotizador (sin token)
 GET    /api/credits
-GET    /api/credits/:id
+GET    /api/credits/:id            → COLLECTOR: solo créditos de clientes asignados o de su planilla (404 si no)
+GET    /api/credits/:creditId/payments → Historial de cobros; mismo alcance que el detalle
 POST   /api/credits
 PATCH  /api/credits/:id/approve
 PATCH  /api/credits/:id/reject
 PATCH  /api/credits/:id/early-settlement
 PATCH  /api/credits/:id/write-off     → Castigo de crédito irrecuperable (ADMIN)
-PATCH  /api/credits/:id/plan-change   → Modificación de plan de pago (ADMIN)
+GET    /api/credits/:id/plan-change/simulate → Simulación del cambio de plan (ADMIN, no persiste)
+POST   /api/credits/:id/plan-change   → Ejecución del cambio de plan (ADMIN)
 ```
+
+#### Cambio de plan con sobrepago (`excess_disposition`)
+
+Si el cliente ya pagó más que el total del nuevo plan, el saldo recalculado es negativo y el excedente **no se descarta**: el cliente elige qué hacer con él.
+
+| Aspecto | Contrato |
+|---|---|
+| Simulación | La respuesta incluye `excessAmount` (monto pagado de más, `0` si no hay) y `requiresExcessDisposition` (`true` si `excessAmount > 0`). `cancelledInstallments` es exactamente lo que anula la ejecución (si el crédito se cancela, incluye la cuota sobreviviente). |
+| Body de ejecución | `reason` (opcional) y `excess_disposition`: `"CREDIT_BALANCE"` o `"REFUND"`. Obligatorio solo si hay excedente; sin excedente se ignora. |
+| Falta o es inválido con excedente | `422` con `code: "EXCESS_DISPOSITION_REQUIRED"`. No se modifica nada. |
+| `CREDIT_BALANCE` | El excedente queda como saldo a favor en `credits.credit_balance`. Sin movimiento de caja. |
+| `REFUND` | Devolución en efectivo imputada a la caja operativa activa de la jornada (`credit_plan_changes.refund_cash_session_id`). Se descuenta del esperado de caja dentro de `outflows_loans_cash` (desglose en `outflows_plan_change_refunds_cash`). Sin caja activa → `409` con `code: "NO_ACTIVE_SESSION"`. |
+| Respuesta de ejecución | Igual que la simulación, más `excessDisposition` (`null` sin excedente), `plan_change_id` y `executed_at`. |
+
+La auditoría (`credit_plan_changes`) guarda `excess_amount`, `excess_disposition` y `refund_cash_session_id` (migración 050). Aplica a créditos LOAN y SALE.
 
 **Body crear SALE:**
 
@@ -474,19 +592,77 @@ PATCH  /api/installments/:id/waive-penalty
 PATCH  /api/installments/:id/early-pay
 ```
 
+`GET /api/installments` acepta, además de `status`, `credit_id`, `collector_id` y paginación:
+
+- `overdue=true` → cuotas vencidas **por fecha** (`due_date` anterior a hoy de la jornada), con saldo pendiente (`amount_due - amount_paid > 0`) y status distinto de `PAID`/`REFINANCED`/`PLAN_CHANGE_CANCELLED`/`WRITTEN_OFF`, aunque el cron todavía no las haya marcado `OVERDUE`.
+- `due_before=YYYY-MM-DD` → mismo criterio con fecha de corte explícita (estricta). Si llegan ambos, se usa la fecha más temprana.
+
+`PATCH /api/installments/:id/apply-penalty` acepta cuotas `OVERDUE` y también `PENDING`/`PARTIAL` con `due_date` anterior a hoy y saldo pendiente. Una cuota `PAID` responde `409` ("La cuota ya fue pagada…").
+
 ### Cobros (payments)
 
 ```
-GET    /api/payments
+GET    /api/payments?status=&collector_id=&installment_id=&date_from=&date_to=&created_from=&created_to=
 GET    /api/payments/:id
 POST   /api/payments                  → Registrar pre-carga
 PATCH  /api/payments/:id/approve      → Aprueba y aplica adelanto automático si sobra saldo
 PATCH  /api/payments/:id/reject
+POST   /api/payments/admin-direct     → Cobro directo sin pre-carga (solo ADMIN)
+POST   /api/payments/:id/reverse      → Revertir cobro aprobado (solo ADMIN)
 ```
+
+Filtros de fecha de `GET /api/payments` (YYYY-MM-DD, inclusivos, combinables con los demás filtros y la paginación):
+
+- `date_from` / `date_to`: fecha de **aprobación** (`approved_at`). Excluyen las pre-cargas `PENDING`.
+- `created_from` / `created_to`: fecha de **registro** (`created_at`). Incluyen `PENDING`. `created_to` debe ser mayor o igual a `created_from` (si no, 400).
+
+Un cobrador siempre ve solo sus propios cobros, con cualquier filtro.
+
+#### Cobro directo: `POST /api/payments/admin-direct`
+
+Es la única vía de cobro que **saltea el doble control** (pre-carga del cobrador → aprobación del Admin): el pago nace `APPROVED` y se aplica a la cuota en el acto. Por eso está restringido:
+
+- **Rol:** solo `ADMIN` (`authorize('ADMIN')` en la ruta; cualquier otro rol recibe `403`).
+- **Caja:** requiere una caja operativa activa en la jornada; si no hay → `409`. El monto se imputa a esa caja.
+- **Body:** `installment_id` (UUID, obligatorio) y los montos con el mismo formato que la pre-carga (`amount_received` + `payment_method`, o `amount_cash` / `amount_transfer`), `transfer_reference` y `notes` opcionales.
+- **Trazabilidad:** el pago queda con `admin_direct = true` y `approved_by` = el Admin que lo registró.
+- Cuota ya `PAID` o crédito `SETTLED` → `409`. El excedente se aplica como adelanto, igual que en `approve`.
+
+La reversión (`POST /api/payments/:id/reverse`, body `reason` de 5 a 500 caracteres) también es solo `ADMIN` y nunca borra el pago original: genera un contramovimiento.
 
 Soporta cobros con método mixto (efectivo + transferencia): campos `amount_cash` / `amount_transfer` opcionales.
 
-El endpoint `approve` detecta automáticamente si `amount_received` supera el saldo de la cuota actual y aplica el excedente a las siguientes cuotas en orden. Si se pagan cuotas adicionales completas, sus fechas se recorren con `shiftInstallmentDates`.
+El endpoint `approve` detecta automáticamente si `amount_received` supera el saldo de la cuota actual y aplica el excedente a las siguientes cuotas en orden. Si se pagan cuotas adicionales completas, sus fechas se recorren con `shiftInstallmentDates`. Si después de cubrir todas las cuotas pendientes todavía sobra dinero (el saldo bajó entre la pre-carga y la aprobación), la aprobación se rechaza con `409` y no se registra ningún movimiento de caja: todo lo que entra a caja queda imputado a una cuota.
+
+#### Pre-carga idempotente: `client_request_id`
+
+`POST /api/payments` acepta un campo opcional `client_request_id` en el **body** para que un doble toque o un reintento de red no cree dos pre-cargas por el mismo cobro.
+
+| Aspecto | Contrato |
+|---|---|
+| Campo | `client_request_id` en el body JSON (no header). UUID (cualquier versión; se recomienda v4). Otro formato → `400`. |
+| Quién lo genera | El cliente, **uno por intento de cobro**. Se reutiliza en los reintentos de ese mismo intento; un cobro nuevo lleva una clave nueva. |
+| Alcance de unicidad | Por cobrador: `(collector_id, client_request_id)`. Dos cobradores no colisionan. Índice UNIQUE parcial en `payments` (migración 049). |
+| Primera request | `201` con la pre-carga creada (incluye `client_request_id`). |
+| Reintento con la misma clave, misma cuota y mismo monto | `200` con la pre-carga **existente** (en su estado actual, aunque ya esté aprobada o rechazada) y `idempotent_replay: true`. No crea otra fila ni repite notificaciones. |
+| Misma clave con otra cuota u otro monto | `409` con `code: "IDEMPOTENCY_KEY_REUSED"`. No crea nada. |
+| Sin `client_request_id` | Comportamiento anterior (sin deduplicación), compatible con clientes viejos. |
+
+Además, la creación corre en una transacción que bloquea la cuota y el crédito (`SELECT ... FOR UPDATE`) antes de recalcular el saldo disponible: dos pre-cargas concurrentes que juntas superan el saldo dejan pasar una sola; la otra recibe `409`/`422`. No se bloquea la caja (el cobrador no opera caja).
+
+#### Idempotencia en operaciones admin (#73)
+
+`POST /api/payments/admin-direct`, `POST /api/credits/:id/renew` y `PATCH /api/credits/:id/early-settlement` aceptan el mismo `client_request_id` opcional, con el mismo mecanismo (columna e índice UNIQUE de la migración 049, alcance por admin):
+
+| Caso | Respuesta |
+|---|---|
+| Primera request | Igual que antes (`201` en admin-direct y renovación, `200` en cancelación anticipada). |
+| Reintento con la misma clave sobre la misma operación | `200` con el resultado original e `idempotent_replay: true`. No repite el cobro, la renovación ni los pagos de cancelación, aunque la cuota ya esté saldada. |
+| Requests concurrentes con la misma clave | Un solo efecto; la otra recibe el replay. |
+| Misma clave usada en otra operación (otra cuota, otro monto, otro crédito u otro endpoint) | `409` con `code: "IDEMPOTENCY_KEY_REUSED"`. |
+| Sin `client_request_id` | Comportamiento anterior. |
+
+En la cancelación anticipada la clave se guarda en el primer pago creado; el replay reconstruye `payment_ids` y montos desde esos pagos.
 
 ### Planillas
 
@@ -502,7 +678,7 @@ POST   /api/collections
 GET    /api/collection-attempts?collector_id=uuid&installment_id=uuid
 GET    /api/collection-attempts/:id
 POST   /api/collection-attempts
-PATCH  /api/collection-attempts/:id/void
+PATCH  /api/collection-attempts/:id/void → Solo quien lo creó (created_by) o ADMIN; si no, 403
 ```
 
 ### Comisiones
@@ -584,7 +760,19 @@ GET    /api/cash-accounts/:id/audit-balance → ADMIN
 GET    /api/cash-accounts/:id/movements?movement_type=&direction=&from=&to=&page=&page_size=  → ADMIN
 POST   /api/cash-accounts/:id/movements    → ADMIN
        movement_type: SUPPLIER_PAYMENT | EXPENSE | ADJUSTMENT | MANUAL_INCOME
+       payment_method: CASH | TRANSFER (formato simple, un solo medio)
+       amount_cash / amount_transfer (desglose, IN u OUT; excluyente con payment_method)
+       Egresos (SUPPLIER_PAYMENT, EXPENSE, ADJUSTMENT OUT): el medio es OBLIGATORIO
+       (payment_method o desglose) → 422 si falta; cada medio se valida contra
+       su saldo → 409 INSUFFICIENT_METHOD_BALANCE
 ```
+
+`GET /api/cash-accounts/:id/balance` devuelve `current_balance`, `cash_balance`
+y `transfer_balance` (`cash_balance + transfer_balance = current_balance`). Los
+saldos por medio se derivan de los movimientos y de las conversiones `COMPANY`;
+todo egreso declara su medio: liquidaciones usan su `payment_method`, gastos
+COMPANY y sus ajustes el `payment_method` del gasto, y el reverso de un drop el
+medio del drop. No hay reparto implícito de un medio al otro.
 
 ### Notificaciones
 
@@ -601,6 +789,8 @@ PUT    /api/notifications/preferences/:type       → ADMIN — actualizar prefe
 ```
 
 Tipos de notificación: `MORA`, `INSTALLMENT_DUE`, `APPROVAL_REQUEST`, `CASH_REGISTER`, `NEW_CUSTOMER`.
+
+`MORA` se emite una sola vez por cuota: cuando el job nocturno la pasa de `PENDING`/`PARTIAL` a `OVERDUE`. Las corridas siguientes siguen aplicando punitorios a cuotas ya vencidas pero no las re-notifican.
 
 ### Reportes
 
@@ -620,6 +810,10 @@ GET    /api/reports/summary
 - `overdue` — segmentado por aging buckets (1-30d, 31-60d, 61-90d, +90d)
 - `portfolio` — incluye top 10 clientes por saldo pendiente
 - `collectors` — incluye `avg_approval_hours` (tiempo promedio de aprobación)
+  - `total_payments`, `approved_count`, `rejected_count` y `approval_rate` cuentan todos los cobros del cobrador en el rango (aprobados, rechazados y pendientes; las filas de reversión no cuentan). La jornada de un cobro es la de su caja; si no tiene, la fecha de aprobación/rechazo y, para pendientes, la de creación.
+  - `total_collected` netea las reversiones igual que `collection` (la reversión resta en su propia jornada), así ambos reportes coinciden para el mismo rango.
+
+**Montos exactos:** los cálculos nuevos de dinero (cronograma de simulación, imputación de cobros, saldos de cancelación/castigo/cambio de plan) se hacen en centavos enteros (`src/utils/money.js`). En el cronograma, la suma del capital de todas las cuotas es exactamente el capital financiado (la última cuota absorbe el resto). No se recalcula ningún monto ya persistido.
 
 ### Configuración del sistema
 
@@ -630,6 +824,30 @@ PUT    /api/system-config/:key
 POST   /api/system-config/:key/reset
 ```
 
+`PUT /api/system-config/:key` valida el `value` de forma estricta: debe ser un decimal simple (`"5"`, `"0.08"`, o un número JSON). Se rechazan con `400` los valores con texto (`"12abc"`), notación científica o hexadecimal, vacíos, `NaN`/`Infinity`, tipos no escalares y cualquier negativo; además cada clave conocida tiene su rango. El valor se guarda normalizado (`" 7 "` → `"7"`).
+
+### Datos y tasas de la empresa (solo ADMIN)
+
+```
+GET    /api/company          → { company: {...}, rates: {...}, low_stock_threshold }
+PUT    /api/company          → actualiza datos y/o low_stock_threshold (parcial)
+PUT    /api/company/rates    → actualiza tasas (parcial, atómico)
+```
+
+- `company`: `system_name`, `contact_email`, `phone`, `address`, `updated_at`, `updated_by`. Fila única en `company_settings` (migración 053). En `PUT`, `null` o `""` vacían un campo opcional; `system_name` no puede quedar vacío; hay que enviar al menos un campo.
+- `rates` (todas numéricas, guardadas en `system_config`):
+
+| Campo API | Clave `system_config` | Rango |
+|---|---|---|
+| `sale_rate_monthly` | `company_sale_rate_monthly` (referencia, no reemplaza `product_rates`) | 0–1 |
+| `loan_rate_monthly` | `company_loan_rate_monthly` (referencia, no reemplaza `interest_rates`) | 0–1 |
+| `mora_rate_daily` | `penalty_rate_daily` (la que usa el cálculo de mora) | 0–0.5 |
+| `seller_commission_rate` | `commission_rate` (la que usa la comisión de ventas) | 0–1 |
+| `grace_period_days` | `penalty_grace_days` | 0–30 (entero) |
+
+  Si un valor es inválido no se guarda ninguno (`400`).
+- `low_stock_threshold` (entero 0–100000, clave `system_config` homónima, default 5, migración 056): umbral de stock bajo. `GET /api/reports/products` lo usa cuando no llega `stock_threshold`.
+
 ### Portal público
 
 ```
@@ -637,6 +855,8 @@ GET    /api/portal/me
 GET    /api/portal/credits
 GET    /api/portal/credits/:id
 ```
+
+- `GET /api/portal/credits`: cada crédito incluye `installments[]` (con `amount_paid` por cuota), `amount_paid` total y `remaining_amount` = Σ (`amount_due` − `amount_paid`) de cuotas `PENDING`/`OVERDUE`/`PARTIAL`. El detalle devuelve los mismos dos totales.
 
 ---
 
@@ -714,7 +934,25 @@ Tesorería (cash_accounts):
 | `tokenCleanup`          | `0 4 * * *`            | Elimina tokens expirados de blacklist    |
 
 Cada ejecución queda registrada en `cron_execution_log` (estado, duración, error si hubo).  
-`npm run cron:run` permite disparar un job manualmente en desarrollo.
+`pnpm run cron:run` permite disparar un job manualmente en desarrollo.
+
+Cada corrida toma un advisory lock de PostgreSQL por job (`pg_try_advisory_lock(hashtext('cron:<job>'))`):
+si otra instancia (PM2 en cluster, `cron:run` manual) ya está ejecutando ese job, la corrida se saltea
+sin registrarse en `cron_execution_log`. Si no hay conexión para tomar el lock, la corrida no se ejecuta.
+
+---
+
+## Ciclo de vida del proceso
+
+- **Health check:** `GET /api/health` ejecuta `SELECT 1` con timeout (`HEALTH_DB_TIMEOUT_MS`, default 2000 ms).
+  Responde `200 { ok: true, db: "up" }` o `503 { ok: false, db: "down" }` si la base no responde. No reinicia el proceso.
+- **Cierre ordenado:** ante `SIGTERM`/`SIGINT` (PM2 stop/reload) el servidor deja de aceptar conexiones, espera a que
+  terminen las requests en curso, detiene los cron y cierra el pool. Si no termina en `SHUTDOWN_TIMEOUT_MS`
+  (default 10000 ms) sale forzado con código 1.
+- **Errores no manejados:** `unhandledRejection`/`uncaughtException` se loguean y disparan el mismo cierre con código 1
+  (PM2 reinicia el proceso). Un error de un cliente ocioso del pool (`pool.on('error')`) se loguea sin tirar el proceso.
+- **Transacciones:** si el `ROLLBACK` falla, se loguea, se relanza el error original y la conexión se libera con
+  error para que el pool la descarte (`withTransaction` y jobs con transacción manual).
 
 ---
 
@@ -722,10 +960,33 @@ Cada ejecución queda registrada en `cron_execution_log` (estado, duración, err
 
 - **JWT doble secreto:** `sistema-interno` y `portal-cliente`. Un token no funciona en el otro sistema.
 - **Blacklist:** tokens revocados en `token_blacklist`. El cron job los limpia automáticamente.
-- **Bloqueo por intentos:** configurable en `system_config.login_max_attempts` (default 3).
-- **Rate limit:** `express-rate-limit` en los endpoints de login. Desactivable con `DISABLE_LOGIN_RATE_LIMIT=true` para entornos e2e.
-- **Contraseña temporal:** `is_temp_password = true` bloquea todos los endpoints salvo `/me/change-password`.
-- **Invalidación por rol:** `force_relogin_at` invalida tokens emitidos antes del cambio de rol.
+- **Bloqueo por intentos:** configurable en `system_config.login_max_attempts` (default 3). El incremento y la decisión de bloqueo son un solo `UPDATE ... RETURNING`: una ráfaga paralela no supera el umbral sin bloquear.
+  - No-ADMIN: bloqueo permanente (`locked_at`) hasta que un Admin lo desbloquee. Al bloquearse se cierran sus sesiones.
+  - ADMIN: bloqueo **temporal** (`users.locked_until`, migración 052) de `system_config.admin_lock_minutes` minutos (default 15). Nunca se bloquea de forma permanente. Vencido el bloqueo, el conteo reinicia.
+  - Portal: el login responde siempre el mismo mensaje genérico si el DNI no existe, el portal no está habilitado, la cuenta está inactiva o la contraseña es incorrecta. El bloqueo solo se informa con la contraseña correcta.
+- **Rate limit:** `express-rate-limit` en los endpoints de login. Desactivable con `DISABLE_LOGIN_RATE_LIMIT=true` para entornos e2e. El mensaje 429 indica los minutos que faltan para que venza la ventana real (`LOGIN_RATE_LIMIT_WINDOW_MS`).
+- **IP real del cliente (`TRUST_PROXY`):** `app.set('trust proxy', ...)` cuenta el rate limit por la IP de `X-Forwarded-For` solo si la conexión viene de un proxy confiable. Default `loopback`: producción tiene nginx en el mismo host proxyando a `127.0.0.1:3001` (un salto). Valores: `true`/`false`, un número de saltos (`1`) o una lista de subredes (`loopback, 10.0.0.0/8`). No usar `true` a ciegas: permitiría falsificar la IP con el header.
+- **Contraseña temporal:** `is_temp_password = true` bloquea todos los endpoints salvo `/me/change-password` con `403 { code: "TEMP_PASSWORD_REQUIRED" }`. En el portal, `portal_is_temp_password = true` hace que el login devuelva `must_change_password: true` y `code: "TEMP_PASSWORD_REQUIRED"`, y que `/api/portal/*` responda el mismo 403 hasta usar `/api/auth/portal/change-password` (logout también permitido).
+- **Cookies de refresh separadas:** interno usa `rt` (path `/api/auth`), portal usa `prt` (path `/api/auth/portal`); ambas sesiones conviven en el mismo navegador. El logout de una no toca la cookie ni el refresh de la otra. Un refresh con token del tipo equivocado responde `401 INVALID_TOKEN_TYPE` sin revocarlo. `/portal/refresh` acepta la cookie `rt` legada si falta `prt`.
+- **Cierre de sesiones del lado del servidor:** cambiar el rol, resetear la contraseña, desactivar o bloquear a un usuario fija `force_relogin_at` y revoca todos sus refresh tokens en la misma transacción. El middleware rechaza los access tokens emitidos antes (y los de usuarios bloqueados); `/refresh` rechaza usuarios bloqueados.
+- **Rotación atómica del refresh token:** el token usado se revoca con `UPDATE ... WHERE revoked = FALSE RETURNING`. Si dos pestañas refrescan a la vez con la misma cookie, solo una obtiene token nuevo; la otra recibe `401 REFRESH_TOKEN_ROTATED`.
+
+### Contrato de errores de autenticación (frontend)
+
+Las respuestas de login, refresh y del middleware mantienen el status **401** y la forma `{ ok: false, message }` de siempre. Se agrega un campo opcional `code` para manejo programático (y `retry_after_seconds` + header `Retry-After` en el bloqueo temporal). Un cliente que ignore `code` sigue funcionando igual.
+
+| `code`                  | Dónde                                   | Qué significa / qué hacer                                                                                   |
+| ----------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| _(sin code)_            | login                                   | Credenciales incorrectas (mensaje genérico).                                                                |
+| `ACCOUNT_LOCKED`        | login interno y portal                  | Cuenta bloqueada por seguridad; requiere desbloqueo del Admin / negocio.                                    |
+| `ACCOUNT_TEMP_LOCKED`   | login interno (solo ADMIN)              | Bloqueo temporal. `retry_after_seconds` indica cuándo reintentar.                                           |
+| `SESSION_REVOKED`       | refresh y endpoints protegidos (middleware) | La sesión fue cerrada del lado del servidor (bloqueo, desactivación, reset, cambio de rol o reuso de un refresh revocado). Descartar tokens e ir al login sin reintentar refresh. |
+| `REFRESH_TOKEN_ROTATED` | refresh                                 | Otro refresh concurrente ya rotó el token. La cookie vigente es la del ganador: reintentar el refresh una vez o ir al login. |
+| `INVALID_TOKEN_TYPE`    | refresh                                 | La cookie es de la otra audiencia (interno vs portal). No se revoca nada: ir al login de esta audiencia. |
+| `TEMP_PASSWORD_REQUIRED` | **403** en endpoints protegidos (interno y portal); login portal | Contraseña temporal: redirigir al cambio de contraseña. |
+| `TOKEN_EXPIRED`         | endpoints protegidos (en `message`, sin cambios) | Access token vencido: hacer refresh.                                                                    |
+
+Nota: `iat` del JWT tiene resolución de segundos; un token emitido en el mismo segundo que la invalidación también se rechaza.
 - **Expiración dinámica:** el tiempo de expiración del JWT se lee de `system_config` en cada login.
 
 ---

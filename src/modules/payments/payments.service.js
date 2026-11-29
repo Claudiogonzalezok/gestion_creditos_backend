@@ -8,8 +8,9 @@ const {
 } = require("../businessDays/businessDays.service");
 const collectionsQueries = require("../collections/collections.queries");
 const collectionAttemptsQueries = require("../collectionAttempts/collectionAttempts.queries");
-const { getValue } = require("../systemConfig/systemConfig.queries");
+const { getGraceDays } = require("../systemConfig/graceDays");
 const { withTransaction } = require("../../utils/transaction");
+const { round2: _round2, addMoney, subtractMoney } = require("../../utils/money");
 const notificationsService = require("../notifications/notifications.service");
 const notificationsQueries = require("../notifications/notifications.queries");
 
@@ -79,7 +80,6 @@ const _validateCajaOpen = async (date) => {
   };
 };
 
-const _round2 = (n) => Math.round(n * 100) / 100;
 
 /**
  * Normaliza los montos de un cobro a un shape único, aceptando los dos formatos
@@ -278,8 +278,8 @@ const _applyPaymentToInstallments = async (
     graceDays,
   );
 
-  const round = (n) => Math.round(n * 100) / 100;
-  let remaining = round(amountToApply - (amountDue - amountPaid));
+  // Excedente calculado en centavos para no arrastrar ruido de punto flotante.
+  let remaining = subtractMoney(amountToApply, subtractMoney(amountDue, amountPaid));
   let paidCount = 0;
 
   // Proporción efectivo/total del cobro cabecera. Las cuotas adelantadas heredan
@@ -307,9 +307,7 @@ const _applyPaymentToInstallments = async (
     for (const inst of nextInstallments) {
       if (remaining <= 0) break;
 
-      const instBalance = round(
-        parseFloat(inst.amount_due) - parseFloat(inst.amount_paid),
-      );
+      const instBalance = subtractMoney(inst.amount_due, inst.amount_paid);
       if (remaining >= instBalance) {
         await queries.markInstallmentAsPrepaid(
           client,
@@ -321,7 +319,7 @@ const _applyPaymentToInstallments = async (
           paymentId,
           cashRatio,
         );
-        remaining = round(remaining - instBalance);
+        remaining = subtractMoney(remaining, instBalance);
         paidCount++;
       } else {
         await queries.updateInstallment(
@@ -332,21 +330,53 @@ const _applyPaymentToInstallments = async (
           parseFloat(inst.amount_paid),
           graceDays,
         );
+        // El excedente parcial queda registrado como sub-pago del cobro cabecera:
+        // así la reversión sabe exactamente cuánto restarle a esta cuota (#41).
+        if (paymentId) {
+          await queries.createPartialAdvancePayment(client, {
+            installmentId: inst.id,
+            adminId,
+            amount: remaining,
+            cashRatio,
+            paymentMethod: payment.payment_method,
+            transferReference: payment.transfer_reference,
+            parentPaymentId: paymentId,
+          });
+        }
         remaining = 0;
       }
     }
   }
 
+  // Excedente sin cuota a la que imputarse (#32): el saldo del crédito bajó entre
+  // la pre-carga y la aprobación. Se rechaza para no registrar en caja dinero que
+  // no queda asignado a ninguna deuda; el throw revierte la transacción completa.
+  // Se compara en centavos: restas sucesivas en float pueden dejar residuos (p. ej. 1e-12).
+  if (Math.round(remaining * 100) > 0)
+    throw {
+      status: 409,
+      message: `El monto supera el saldo pendiente actual del crédito en $${remaining.toFixed(2)}. Corregí el monto de la pre-carga antes de aprobar.`,
+    };
+
   // Si se adelantaron cuotas completas, recorrer vencimientos de las restantes.
   // Usamos freshInst.due_date — refleja cualquier shift previo dentro de esta misma
   // transacción si lo hubo.
+  // El estado previo de las fechas corridas se guarda en el cobro cabecera para
+  // que la reversión pueda restaurarlas exactamente (#41).
   if (paidCount > 0) {
-    await queries.shiftInstallmentDates(
+    const previousDueDates = await queries.shiftInstallmentDates(
       client,
       freshInst.credit_id,
       freshInst.payment_frequency,
       freshInst.due_date,
     );
+    if (paymentId && previousDueDates && previousDueDates.length > 0) {
+      await queries.saveAdvanceDueDatesSnapshot(
+        client,
+        paymentId,
+        previousDueDates,
+      );
+    }
   }
 };
 
@@ -470,24 +500,20 @@ const getById = async (id, requestingUser) => {
 };
 
 /**
- * Registra una PRE-CARGA de renovación (nace PENDING). Recorre el mismo pipeline
+ * Inserta una PRE-CARGA de renovación (nace PENDING) dentro de la transacción de
+ * `create`, con el crédito y la cuota ya bloqueados. Recorre el mismo pipeline
  * de pre-carga que un cobro normal, pero con la lógica de negocio RENEWAL: valida
  * y calcula el cargo con _computeRenewalCharge, congela el monto y NO toca el
  * préstamo (los efectos se aplican en approve). El monto lo fija el server; el
  * enviado por el cliente debe coincidir exactamente (evita descuadres de UI).
+ * @param {object} client - Cliente de transacción pg.
  * @param {object} data - Body del POST /payments (installment_id + medio de pago).
  * @param {object} requestingUser - Quien registra (admin; a futuro, cobrador).
+ * @param {object} inst - Cuota bloqueada (lockAndGetInstallment).
  * @returns {Promise<object>} La pre-carga creada (PENDING).
  */
-const _createRenewalPrecarga = async (data, requestingUser) => {
-  const instRow = await pool.query(
-    `SELECT credit_id FROM installments WHERE id = $1`,
-    [data.installment_id],
-  );
-  if (!instRow.rows.length)
-    throw { status: 404, message: "Cuota no encontrada." };
-
-  const loan = await queries.getRenewableLoan(instRow.rows[0].credit_id);
+const _insertRenewalPrecarga = async (client, data, requestingUser, inst) => {
+  const loan = await queries.getRenewableLoan(inst.credit_id, client);
   if (!loan) throw { status: 404, message: "Crédito no encontrado." };
 
   // Núcleo compartido: valida que sea renovable y calcula interés + mora = total.
@@ -495,7 +521,10 @@ const _createRenewalPrecarga = async (data, requestingUser) => {
 
   // Guarda: una sola pre-carga pendiente por cuota. Evita dos renovaciones
   // pendientes o mezclar una renovación con un cobro normal ya pendiente.
-  const pending = await queries.getPendingCommittedAmount(loan.installment_id);
+  const pending = await queries.getPendingCommittedAmount(
+    loan.installment_id,
+    client,
+  );
   if (pending > 0)
     throw {
       status: 409,
@@ -513,68 +542,60 @@ const _createRenewalPrecarga = async (data, requestingUser) => {
 
   // Nace PENDING con generation_type=RENEWAL, SIN tocar la cuota. cash_session_id
   // queda NULL: se imputa a la caja al aprobar (como cualquier pre-carga).
-  const payment = await queries.create({
-    installment_id: loan.installment_id,
-    collector_id: requestingUser.id,
-    amount_received: amounts.amountReceived,
-    amount_cash: amounts.amountCash,
-    amount_transfer: amounts.amountTransfer,
-    payment_method: amounts.paymentMethod,
-    transfer_reference: data.transfer_reference,
-    notes: "Pago por renovación",
-    next_visit_date: null,
-    cash_session_id: null,
-    generation_type: "RENEWAL",
-  });
-
-  // Hooks best-effort (idénticos a la pre-carga normal): avisar a los admins y
-  // reflejar la gestión en la planilla del día del cobrador (VISITED).
-  await _notifyApprovalRequest(payment);
-  await collectionsQueries.updateManagementStatusForActiveTodaySheet(
-    requestingUser.id,
-    loan.installment_id,
-    "VISITED",
+  return queries.create(
+    {
+      installment_id: loan.installment_id,
+      collector_id: requestingUser.id,
+      amount_received: amounts.amountReceived,
+      amount_cash: amounts.amountCash,
+      amount_transfer: amounts.amountTransfer,
+      payment_method: amounts.paymentMethod,
+      transfer_reference: data.transfer_reference,
+      notes: "Pago por renovación",
+      next_visit_date: null,
+      cash_session_id: null,
+      generation_type: "RENEWAL",
+      client_request_id: data.client_request_id,
+    },
+    client,
   );
-
-  return payment;
 };
 
 /**
- * Registra una pre-carga de cobro validando el saldo disponible del crédito.
- * Permite montos que cubran varias cuotas siempre que no superen el saldo pendiente total.
+ * Inserta una pre-carga de cobro normal (COLLECTION) dentro de la transacción de
+ * `create`, con el crédito y la cuota ya bloqueados: el saldo disponible se
+ * recalcula viendo las pre-cargas ya confirmadas por requests concurrentes.
+ * @param {object} client - Cliente de transacción pg.
  * @param {object} data - Datos validados del cobro.
  * @param {object} requestingUser - Cobrador autenticado que registra la pre-carga.
- * @returns {Promise<object>} Pre-carga creada en estado pendiente.
+ * @param {object} inst - Cuota bloqueada (lockAndGetInstallment).
+ * @param {object} credit - Crédito bloqueado (lockAndGetCredit).
+ * @returns {Promise<object>} Pre-carga creada (PENDING).
  */
-const create = async (data, requestingUser) => {
-  // Camino pre-carga de la renovación: misma operación de negocio RENEWAL, pero
-  // por el pipeline de pre-carga (nace PENDING; los efectos van en approve).
-  if (data.generation_type === "RENEWAL")
-    return _createRenewalPrecarga(data, requestingUser);
-
-  const instCheck = await pool.query(
-    `SELECT id, status, amount_due::float8, amount_paid::float8, credit_id FROM installments WHERE id = $1`,
-    [data.installment_id],
-  );
-  if (!instCheck.rows.length)
-    throw { status: 404, message: "Cuota no encontrada." };
-  const inst = instCheck.rows[0];
+const _insertCollectionPrecarga = async (
+  client,
+  data,
+  requestingUser,
+  inst,
+  credit,
+) => {
   if (inst.status === "PAID")
     throw { status: 409, message: "Esta cuota ya fue pagada." };
 
-  const creditInfo = await queries.getCreditStatusByInstallment(
-    data.installment_id,
-  );
-  if (creditInfo && creditInfo.status !== "ACTIVE")
+  // La FK cuota → crédito hace inalcanzable un crédito ausente. Se mantiene
+  // la misma guarda que tenía create antes de P08 (`creditInfo && ...`):
+  // sin fila de crédito no se valida el estado, igual que antes.
+  if (credit && credit.status !== "ACTIVE")
     throw {
       status: 409,
-      message: `No se pueden registrar cobros en un crédito en estado ${creditInfo.status}.`,
+      message: `No se pueden registrar cobros en un crédito en estado ${credit.status}.`,
     };
 
   const amountDue = inst.amount_due;
   const amountPaid = inst.amount_paid;
   const pendingAmount = await queries.getPendingCommittedAmount(
     data.installment_id,
+    client,
   );
   const available = amountDue - amountPaid - pendingAmount;
 
@@ -601,7 +622,10 @@ const create = async (data, requestingUser) => {
     };
 
   if (amountReceived > available) {
-    const totalPending = await queries.getTotalPendingBalance(inst.credit_id);
+    const totalPending = await queries.getTotalPendingBalance(
+      inst.credit_id,
+      client,
+    );
     if (amountReceived > totalPending)
       throw {
         status: 422,
@@ -612,35 +636,146 @@ const create = async (data, requestingUser) => {
   // V4.2: la pre-carga NO requiere caja abierta. El cobrador es un actor de
   // campo, no opera caja. `cash_session_id` queda NULL hasta que el admin
   // apruebe (en `approve` se imputa a la caja activa de la jornada, V4.3).
-  // Se eliminó el wrap withTransaction de IMP-2 porque ya no hay lock de
-  // caja que proteger en este flujo — el INSERT del payment y el hook de
-  // management_status son operaciones independientes; un fallo del hook no
-  // debe revertir el payment (es un side-effect de UI, no contable).
-  const payment = await queries.create({
-    installment_id: data.installment_id,
-    collector_id: requestingUser.id,
-    amount_received: amounts.amountReceived,
-    amount_cash: amounts.amountCash,
-    amount_transfer: amounts.amountTransfer,
-    payment_method: amounts.paymentMethod,
-    transfer_reference: data.transfer_reference,
-    notes: data.notes,
-    next_visit_date: data.next_visit_date,
-    cash_session_id: null, // V4.2: se llena en approve.
-  });
+  return queries.create(
+    {
+      installment_id: data.installment_id,
+      collector_id: requestingUser.id,
+      amount_received: amounts.amountReceived,
+      amount_cash: amounts.amountCash,
+      amount_transfer: amounts.amountTransfer,
+      payment_method: amounts.paymentMethod,
+      transfer_reference: data.transfer_reference,
+      notes: data.notes,
+      next_visit_date: data.next_visit_date,
+      cash_session_id: null, // V4.2: se llena en approve.
+      client_request_id: data.client_request_id,
+    },
+    client,
+  );
+};
 
-  // Hook: notificar a los admins que hay una nueva pre-carga pendiente de
-  // aprobación. Post-creación, best-effort — nunca afecta el resultado del
-  // payment ya persistido.
+/**
+ * Resuelve un reintento idempotente: la clave ya fue usada por este cobrador.
+ * Si la request coincide (misma cuota, mismo tipo de generación y mismo monto
+ * total) devuelve la pre-carga existente marcada con `idempotent_replay`; si
+ * no, la clave se reusó para otro cobro → 409 IDEMPOTENCY_KEY_REUSED (nunca se
+ * crea un segundo pago). El desglose efectivo/transferencia no se compara a
+ * propósito: un reintento del mismo intento no debería cambiarlo, y si cambia
+ * el dinero total es el mismo — se conserva lo registrado originalmente.
+ * Los UUID se comparan sin distinguir mayúsculas (Postgres los devuelve en
+ * minúscula y el validador acepta cualquier casing).
+ * @param {object} existing - Pre-carga ya registrada con esa clave.
+ * @param {object} data - Body de la request reintentada.
+ * @returns {object} Pre-carga existente con `idempotent_replay: true`.
+ */
+const _resolveIdempotentReplay = (existing, data) => {
+  const sameInstallment =
+    String(existing.installment_id).toLowerCase() ===
+    String(data.installment_id).toLowerCase();
+  const sameGeneration =
+    existing.generation_type ===
+    (data.generation_type === "RENEWAL" ? "RENEWAL" : "COLLECTION");
+  const sameAmount =
+    _round2(existing.amount_received) ===
+    _round2(_normalizePaymentAmounts(data).amountReceived);
+  if (!sameInstallment || !sameGeneration || !sameAmount)
+    throw {
+      status: 409,
+      code: "IDEMPOTENCY_KEY_REUSED",
+      message:
+        "El client_request_id ya se usó para otro cobro. Generá una clave nueva para cada intento de cobro distinto.",
+    };
+  return { ...existing, idempotent_replay: true };
+};
+
+/**
+ * Registra una pre-carga de cobro validando el saldo disponible del crédito.
+ * Permite montos que cubran varias cuotas siempre que no superen el saldo pendiente total.
+ *
+ * P08 (issue #28) — idempotente y con lock:
+ *   · Todo ocurre en una transacción que bloquea la cuota y luego el crédito
+ *     (mismo orden que approve: cuota → crédito, sin ciclos de deadlock). Dos
+ *     requests concurrentes recalculan el disponible en serie.
+ *   · Si llega `client_request_id` y este cobrador ya registró un pago con esa
+ *     clave, se devuelve el existente (`idempotent_replay: true`) sin crear otro.
+ *     El índice UNIQUE parcial (collector_id, client_request_id) es la última
+ *     barrera: si dos requests con la misma clave no se serializan por el lock
+ *     (cuotas de créditos distintos), la segunda choca con el índice y se
+ *     resuelve como replay o 409.
+ *   · No toca caja: el cobrador no opera caja (V4.2).
+ * @param {object} data - Datos validados del cobro.
+ * @param {object} requestingUser - Cobrador autenticado que registra la pre-carga.
+ * @returns {Promise<object>} Pre-carga creada (PENDING) o la existente en un replay.
+ */
+const create = async (data, requestingUser) => {
+  const clientRequestId = data.client_request_id || null;
+
+  let payment;
+  try {
+    payment = await withTransaction(async (client) => {
+      const inst = await queries.lockAndGetInstallment(
+        client,
+        data.installment_id,
+      );
+      if (!inst) throw { status: 404, message: "Cuota no encontrada." };
+      const credit = await queries.lockAndGetCredit(client, inst.credit_id);
+
+      // Chequeo de idempotencia bajo lock: si una request concurrente con la
+      // misma clave ya confirmó, acá la vemos (READ COMMITTED, nuevo snapshot).
+      if (clientRequestId) {
+        const existing = await queries.findByClientRequestId(
+          requestingUser.id,
+          clientRequestId,
+          client,
+        );
+        if (existing) return _resolveIdempotentReplay(existing, data);
+      }
+
+      // Camino pre-carga de la renovación: misma operación de negocio RENEWAL,
+      // pero por el pipeline de pre-carga (nace PENDING; efectos en approve).
+      if (data.generation_type === "RENEWAL")
+        return _insertRenewalPrecarga(client, data, requestingUser, inst);
+      return _insertCollectionPrecarga(
+        client,
+        data,
+        requestingUser,
+        inst,
+        credit,
+      );
+    });
+  } catch (err) {
+    // Carrera que el lock no serializa (misma clave, créditos distintos): el
+    // índice UNIQUE rechaza el segundo INSERT. La otra transacción ya confirmó.
+    if (
+      clientRequestId &&
+      err.code === "23505" &&
+      err.constraint === "ux_payments_collector_client_request"
+    ) {
+      const existing = await queries.findByClientRequestId(
+        requestingUser.id,
+        clientRequestId,
+      );
+      if (existing) return _resolveIdempotentReplay(existing, data);
+    }
+    throw err;
+  }
+
+  // Un replay no repite los side-effects: ya corrieron con la request original.
+  if (payment.idempotent_replay) return payment;
+
+  // Hooks post-commit, best-effort: el INSERT del payment y el hook de
+  // management_status son operaciones independientes; un fallo del hook no
+  // revierte el payment (es un side-effect de UI, no contable).
+  // · Notificar a los admins que hay una nueva pre-carga pendiente.
   await _notifyApprovalRequest(payment);
 
-  // Hook: el cobrador estuvo en el domicilio y dejó pre-carga → VISITED.
+  // · El cobrador estuvo en el domicilio y dejó pre-carga → VISITED.
   // approve cambiará a PAID si la cuota queda saldada, o quedará VISITED
   // si fue pago parcial. Si el hook falla, el payment ya está persistido —
   // es aceptable (la planilla puede recomputarse manualmente).
   await collectionsQueries.updateManagementStatusForActiveTodaySheet(
     requestingUser.id,
-    data.installment_id,
+    payment.installment_id,
     "VISITED",
   );
 
@@ -669,7 +804,7 @@ const approve = async (id, adminId) => {
   await _validateCajaOpen(jornadaDate);
 
   // Días de gracia para el recálculo de status post-aplicación del pago
-  const graceDays = parseInt((await getValue("penalty_grace_days")) || "3");
+  const graceDays = await getGraceDays();
 
   await withTransaction(async (client) => {
     // V4: resolver la caja activa de la jornada actual bajo lock. Si no hay
@@ -816,12 +951,120 @@ const reject = async (id, rejectionReason, adminId) => {
 };
 
 /**
- * Devuelve el historial de pagos aprobados de un crédito.
+ * Devuelve el historial de pagos aprobados de un crédito. Un COLLECTOR puro
+ * solo lo ve si el crédito le corresponde (404 en caso contrario).
  * @param {string} creditId
+ * @param {{ id: string, role: string }} requestingUser
  */
-const getByCredit = async (creditId) => {
+const getByCredit = async (creditId, requestingUser) => {
+  // require diferido: credits.service ya importa este módulo (dependencia circular).
+  const { assertCreditVisible } = require("../credits/credits.service");
+  await assertCreditVisible(creditId, requestingUser);
   return queries.findPaymentsByCredit(creditId);
 };
+
+/** Error 409 estándar cuando una clave de idempotencia se reusa para otra operación. */
+const _idempotencyKeyReused = () => ({
+  status: 409,
+  code: "IDEMPOTENCY_KEY_REUSED",
+  message:
+    "El client_request_id ya se usó para otra operación. Generá una clave nueva para cada operación distinta.",
+});
+
+/**
+ * Indica si el error es la violación del índice UNIQUE parcial
+ * (collector_id, client_request_id) de payments (P08, migración 049).
+ * @param {object} err - Error de pg.
+ * @returns {boolean}
+ */
+const _isClientRequestIdConflict = (err) =>
+  !!err &&
+  err.code === "23505" &&
+  err.constraint === "ux_payments_collector_client_request";
+
+/**
+ * Ejecuta una operación admin con idempotencia opcional por `client_request_id`,
+ * reutilizando el mecanismo de P08 (columna payments.client_request_id + índice
+ * UNIQUE parcial por (collector_id, client_request_id)). Issue #73.
+ *   · Sin clave: ejecuta la operación tal cual (comportamiento anterior).
+ *   · Con clave ya usada: devuelve `resolve(existing)` sin volver a validar
+ *     (un reintento posterior al éxito chocaría con las guardas de negocio).
+ *   · Dentro de la transacción, `run` puede llamar `recheck(client)` tras tomar
+ *     sus locks para ver una request concurrente ya confirmada.
+ *   · Carrera no serializada por locks: el INSERT del segundo choca con el
+ *     índice UNIQUE → se resuelve como replay.
+ * @param {string} adminId - Usuario que registra (collector_id del payment).
+ * @param {string|null} clientRequestId - Clave de idempotencia o null.
+ * @param {Function} resolve - async (paymentConClave) => resultado del replay; lanza 409 si no coincide.
+ * @param {Function} run - async (recheck) => resultado de la operación original.
+ * @returns {Promise<object>}
+ */
+const _runIdempotentAdminOperation = async (
+  adminId,
+  clientRequestId,
+  resolve,
+  run,
+) => {
+  if (!clientRequestId) return run(async () => null);
+  const find = (db) =>
+    queries.findByClientRequestId(adminId, clientRequestId, db);
+  const existing = await find();
+  if (existing) return resolve(existing);
+  try {
+    return await run(find);
+  } catch (err) {
+    // Choque con el índice UNIQUE, o guarda de negocio que falló porque una
+    // request concurrente con la misma clave confirmó entre el chequeo inicial
+    // y las validaciones (ej. "pagos pendientes"): si la clave ya existe, el
+    // efecto ocurrió una vez → replay.
+    if (_isClientRequestIdConflict(err) || (err && err.status === 409)) {
+      const winner = await find();
+      if (winner) return resolve(winner);
+    }
+    throw err;
+  }
+};
+
+/**
+ * Valida que el payment asociado a la clave corresponda a un cobro directo
+ * admin sobre la cuota (y el monto, si se indica) pedidos.
+ * @param {object} existing - Payment con la clave (forma findByClientRequestId).
+ * @param {object} expected - { installmentId, generationType, amountReceived|null }.
+ * @returns {Promise<object>} Payment (forma findById) con `idempotent_replay: true`.
+ */
+const _resolveAdminDirectReplay = async (existing, expected) => {
+  const full = await queries.findById(existing.id);
+  const matches =
+    full &&
+    full.admin_direct === true &&
+    existing.generation_type === expected.generationType &&
+    String(existing.installment_id).toLowerCase() ===
+      String(expected.installmentId).toLowerCase() &&
+    (expected.amountReceived == null ||
+      _round2(existing.amount_received) === _round2(expected.amountReceived));
+  if (!matches) throw _idempotencyKeyReused();
+  return { ...full, idempotent_replay: true };
+};
+
+/**
+ * Registra y aprueba un cobro directo (flujo admin) con idempotencia opcional
+ * por `client_request_id` (#73).
+ * @param {object} data - Body validado.
+ * @param {string} adminId - Admin que registra.
+ * @returns {Promise<object>} Payment creado, o el existente con `idempotent_replay`.
+ */
+const adminDirect = async (data, adminId) =>
+  _runIdempotentAdminOperation(
+    adminId,
+    data.client_request_id || null,
+    (existing) =>
+      _resolveAdminDirectReplay(existing, {
+        installmentId: data.installment_id,
+        generationType: "COLLECTION",
+        amountReceived: _normalizePaymentAmounts(data).amountReceived,
+      }),
+    (recheck) => _adminDirectOnce(data, adminId, recheck),
+  );
 
 /**
  * Registra y aprueba un cobro directo sin pre-carga (flujo admin).
@@ -834,9 +1077,10 @@ const getByCredit = async (creditId) => {
  * @param {string} [data.transfer_reference]
  * @param {string} [data.notes]
  * @param {string} adminId
- * @returns {Promise<object>} Payment creado y aprobado.
+ * @param {Function} recheck - async (client) => payment con la clave o null (#73).
+ * @returns {Promise<object>} Payment creado y aprobado (o el existente en un replay).
  */
-const adminDirect = async (data, adminId) => {
+const _adminDirectOnce = async (data, adminId, recheck) => {
   const jornadaDate = await getActiveJornadaDate();
   await _validateCajaOpen(jornadaDate);
 
@@ -844,7 +1088,7 @@ const adminDirect = async (data, adminId) => {
   // lockActiveSessionForCurrentJornada (no más por owner).
 
   // Días de gracia para el recálculo de status post-aplicación del pago
-  const graceDays = parseInt((await getValue("penalty_grace_days")) || "3");
+  const graceDays = await getGraceDays();
 
   // Validar cuota
   const instCheck = await pool.query(
@@ -885,6 +1129,7 @@ const adminDirect = async (data, adminId) => {
     };
 
   let newPaymentId;
+  let replayOf = null;
   await withTransaction(async (client) => {
     // V4.3: imputar a la caja activa de la jornada (no al admin).
     const activeSession =
@@ -896,6 +1141,11 @@ const adminDirect = async (data, adminId) => {
           "No hay caja operativa abierta. Abrí una caja para registrar un cobro directo.",
         code: "NO_ACTIVE_SESSION",
       };
+
+    // #73: bajo el lock de caja, una request concurrente con la misma clave
+    // ya confirmada se ve acá → replay sin efectos.
+    replayOf = await recheck(client);
+    if (replayOf) return;
 
     // Lock sobre la cuota principal
     const lockedInst = await queries.lockAndGetInstallment(
@@ -916,6 +1166,7 @@ const adminDirect = async (data, adminId) => {
       transferReference: data.transfer_reference,
       notes: data.notes,
       cashSessionId: activeSession.id,
+      clientRequestId: data.client_request_id,
     });
     newPaymentId = created.id;
 
@@ -956,6 +1207,12 @@ const adminDirect = async (data, adminId) => {
     await _checkAndSettleCredit(client, lockedInst.credit_id);
   });
 
+  if (replayOf)
+    return _resolveAdminDirectReplay(replayOf, {
+      installmentId: data.installment_id,
+      generationType: "COLLECTION",
+      amountReceived,
+    });
   return queries.findById(newPaymentId);
 };
 
@@ -969,12 +1226,36 @@ const adminDirect = async (data, adminId) => {
  * @param {string} creditId - Préstamo a renovar.
  * @param {object} data - Medio de pago del interés (payment_method + split mixto).
  * @param {string} adminId - Admin que registra la renovación.
- * @returns {Promise<object>} El pago de renovación creado.
+ * Idempotencia opcional por `client_request_id` (#73).
+ * @returns {Promise<object>} El pago de renovación creado (o el existente con `idempotent_replay`).
  */
 const renew = async (creditId, data, adminId) => {
+  // El replay valida que la clave sea de una renovación de ESTE préstamo.
+  const resolveReplay = async (existing) => {
+    const loan = await queries.getRenewableLoan(creditId);
+    if (!loan) throw _idempotencyKeyReused();
+    return _resolveAdminDirectReplay(existing, {
+      installmentId: loan.installment_id,
+      generationType: "RENEWAL",
+      amountReceived: null, // el monto lo fija el server (interés + mora).
+    });
+  };
+  return _runIdempotentAdminOperation(
+    adminId,
+    data.client_request_id || null,
+    resolveReplay,
+    (recheck) => _renewOnce(creditId, data, adminId, recheck, resolveReplay),
+  );
+};
+
+/**
+ * Cuerpo de renew sin la capa de idempotencia.
+ * @returns {Promise<object>} Pago de renovación creado o el existente en un replay.
+ */
+const _renewOnce = async (creditId, data, adminId, recheck, resolveReplay) => {
   const jornadaDate = await getActiveJornadaDate();
   await _validateCajaOpen(jornadaDate);
-  const graceDays = parseInt((await getValue("penalty_grace_days")) || "3");
+  const graceDays = await getGraceDays();
 
   const loan = await queries.getRenewableLoan(creditId);
   if (!loan) throw { status: 404, message: "Crédito no encontrado." };
@@ -1014,6 +1295,7 @@ const renew = async (creditId, data, adminId) => {
     };
 
   let newPaymentId;
+  let replayOf = null;
   await withTransaction(async (client) => {
     const activeSession =
       await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
@@ -1024,6 +1306,10 @@ const renew = async (creditId, data, adminId) => {
           "No hay caja operativa abierta. Abrí una caja para registrar la renovación.",
         code: "NO_ACTIVE_SESSION",
       };
+
+    // #73: request concurrente con la misma clave ya confirmada → replay.
+    replayOf = await recheck(client);
+    if (replayOf) return;
 
     const lockedInst = await queries.lockAndGetInstallment(
       client,
@@ -1047,6 +1333,7 @@ const renew = async (creditId, data, adminId) => {
       notes: "Pago por renovación",
       cashSessionId: activeSession.id,
       generationType: "RENEWAL",
+      clientRequestId: data.client_request_id,
     });
     newPaymentId = created.id;
 
@@ -1071,6 +1358,7 @@ const renew = async (creditId, data, adminId) => {
     });
   });
 
+  if (replayOf) return resolveReplay(replayOf);
   return queries.findById(newPaymentId);
 };
 
@@ -1112,7 +1400,7 @@ const renewalQuote = async (creditId) => {
  */
 const reverse = async (id, reason, adminId) => {
   // Días de gracia para el recálculo de status tras restaurar amount_paid
-  const graceDays = parseInt((await getValue("penalty_grace_days")) || "3");
+  const graceDays = await getGraceDays();
 
   // V4.3: la reversión se imputa a la CAJA ACTIVA de la jornada (no a la del
   // admin que revierte, ni al cash_session_id del payment original que
@@ -1193,10 +1481,17 @@ const reverse = async (id, reason, adminId) => {
       originalPaymentId: payment.id,
     });
 
+    // A la cuota cabecera solo se le resta lo que el cobro le imputó a ELLA:
+    // el resto del amount_received fue a las cuotas hijas (adelantadas o con
+    // excedente parcial), que se restauran abajo con su propio monto (#41).
+    // Restar el total borraba los pagos parciales previos de la cabecera.
+    const childrenTotal = addMoney(...children.map((c) => c.amount_received));
+    const headerApplied = subtractMoney(payment.amount_received, childrenTotal);
+
     await queries.restoreInstallmentFromReversal(
       client,
       payment.installment_id,
-      payment.amount_received,
+      headerApplied,
       graceDays,
     );
 
@@ -1237,6 +1532,14 @@ const reverse = async (id, reason, adminId) => {
         child.amount_received,
         graceDays,
       );
+    }
+
+    // Vencimientos corridos por el adelanto: vuelven a su fecha previa (incluido
+    // original_due_date) y se recalcula el status con esa fecha. Cobros
+    // históricos sin snapshot no restauran fechas (comportamiento previo).
+    const dueDatesSnapshot = payment.advance_due_dates_snapshot;
+    if (Array.isArray(dueDatesSnapshot) && dueDatesSnapshot.length > 0) {
+      await queries.restoreAdvanceDueDates(client, dueDatesSnapshot, graceDays);
     }
 
     // Si el crédito estaba SETTLED, reabrirlo
@@ -1377,6 +1680,8 @@ module.exports = {
   reject,
   getByCredit,
   adminDirect,
+  _runIdempotentAdminOperation,
+  _idempotencyKeyReused,
   renew,
   renewalQuote,
   reverse,

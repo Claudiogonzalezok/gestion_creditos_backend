@@ -39,16 +39,31 @@ jest.mock("../businessDays/businessDays.queries", () => ({
 
 jest.mock("../cashSessions/cashSessions.queries", () => ({
   lockActiveSessionForCurrentJornada: jest.fn(),
+  computeSessionTotals: jest.fn().mockResolvedValue({
+    collections_payments_cash: 0,
+    collections_down_payments_cash: 0,
+    collections_manual_incomes_cash: 0,
+    outflows_expenses_cash: 0,
+    outflows_commissions_cash: 0,
+    outflows_loans_cash: 0,
+    conversions_cash_delta: 0,
+    drops_cash: 0,
+  }),
 }));
 
 jest.mock("../cashAccounts/cashAccounts.queries", () => ({
   findGeneralCashAccount: jest.fn(),
 }));
 
+jest.mock("../cashAccounts/cashAccounts.service", () => ({
+  assertMethodAvailable: jest.fn().mockResolvedValue({}),
+}));
+
 const queries = require("./cashRegister.queries");
 const businessDaysQueries = require("../businessDays/businessDays.queries");
 const cashSessionsQueries = require("../cashSessions/cashSessions.queries");
 const cashAccountsQueries = require("../cashAccounts/cashAccounts.queries");
+const cashAccountsService = require("../cashAccounts/cashAccounts.service");
 const { localDate } = require("../../utils/date");
 const service = require("./cashRegister.service");
 
@@ -204,6 +219,7 @@ describe("createConversion()", () => {
   it("DAILY con caja activa → imputa la conversión a cash_session_id de la caja activa", async () => {
     cashSessionsQueries.lockActiveSessionForCurrentJornada.mockResolvedValue({
       id: "session-001",
+      opening_amount: 100,
     });
     queries.createConversion.mockResolvedValue({
       id: "conv-001",
@@ -281,5 +297,30 @@ describe("createConversion()", () => {
       expect.anything(),
       expect.objectContaining({ cashSessionId: null }),
     );
+    expect(cashAccountsService.assertMethodAvailable).toHaveBeenCalledWith(
+      expect.anything(),
+      "acc-general",
+      "CASH",
+      50,
+    );
+  });
+
+  it("COMPANY sin saldo en el medio de origen → propaga 409 y no crea la conversión (#93)", async () => {
+    cashAccountsQueries.findGeneralCashAccount.mockResolvedValue({
+      id: "acc-general",
+      current_balance: 1500,
+    });
+    cashAccountsService.assertMethodAvailable.mockRejectedValueOnce({
+      status: 409,
+      code: "INSUFFICIENT_METHOD_BALANCE",
+    });
+
+    await expect(
+      service.createConversion(
+        { criteria: "COMPANY", source_method: "CASH", amount: 1200 },
+        "admin-001",
+      ),
+    ).rejects.toMatchObject({ status: 409, code: "INSUFFICIENT_METHOD_BALANCE" });
+    expect(queries.createConversion).not.toHaveBeenCalled();
   });
 });

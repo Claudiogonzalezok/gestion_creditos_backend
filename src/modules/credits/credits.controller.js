@@ -18,7 +18,7 @@ const getAll = async (req, res) => {
 
 const getById = async (req, res) => {
   try {
-    return response.success(res, await service.getById(req.params.id));
+    return response.success(res, await service.getById(req.params.id, req.user));
   } catch (err) {
     if (err.status === 404) return response.notFound(res, err.message);
     return response.serverError(res, err);
@@ -156,7 +156,7 @@ const getSimulateProducts = async (req, res) => {
     const search = String(req.query.search || "")
       .trim()
       .slice(0, 100);
-    const limit = parseInt(req.query.limit) || 10;
+    const limit = Math.min(parseInt(req.query.limit, 10) || 10, 50);
     return response.success(
       res,
       await prQueries.findProductsWithActiveRates({ search, limit }),
@@ -192,6 +192,13 @@ const renew = async (req, res) => {
       req.body,
       req.user.id,
     );
+    // #73: reintento con el mismo client_request_id → 200 con la renovación existente.
+    if (payment.idempotent_replay)
+      return response.success(
+        res,
+        payment,
+        "Renovación ya registrada (reintento idempotente).",
+      );
     return response.created(
       res,
       payment,
@@ -257,7 +264,8 @@ const earlySettlement = async (req, res) => {
     );
   } catch (err) {
     if (err.status === 404) return response.notFound(res, err.message);
-    if (err.status === 409) return response.conflict(res, err.message);
+    if (err.status === 409)
+      return response.conflict(res, err.message, null, err.code || null);
     return response.serverError(res, err);
   }
 };
@@ -304,13 +312,23 @@ const planChangeExecute = async (req, res) => {
   try {
     const result = await service.changePlan(
       req.params.id,
-      { reason: req.body.reason },
+      {
+        reason: req.body.reason,
+        excess_disposition: req.body.excess_disposition,
+      },
       req.user.id,
     );
     return response.success(res, result, result.message);
   } catch (err) {
     if (err.status === 404) return response.notFound(res, err.message);
-    if (err.status === 409) return response.conflict(res, err.message);
+    if (err.status === 409)
+      return response.conflict(res, err.message, null, err.code);
+    // 422 con código (ej: EXCESS_DISPOSITION_REQUIRED) para que el frontend
+    // pueda pedirle al cliente el destino del excedente.
+    if (err.status === 422 && err.code)
+      return res
+        .status(422)
+        .json({ ok: false, message: err.message, code: err.code });
     if (err.status === 422)
       return response.unprocessableEntity(res, err.message);
     return response.serverError(res, err);

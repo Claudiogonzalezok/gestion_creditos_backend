@@ -2,6 +2,22 @@ const queries = require('./productVariants.queries');
 const unitQueries = require('../productUnits/productUnits.queries');
 const { withTransaction } = require('../../utils/transaction');
 
+// Tope de unidades iniciales por request (#38): evita transacciones con
+// millones de inserts. Se valida también en el middleware.
+const MAX_INITIAL_UNITS = 10000;
+
+// Si initial_units no llega como entero, la variante nace con una unidad
+// disponible (comportamiento histórico del alta individual y por lote).
+const DEFAULT_INITIAL_UNITS = 1;
+
+/**
+ * Normaliza initial_units: entero → máx(0, n); cualquier otro valor → default.
+ * @param {*} raw - Valor recibido en el body.
+ * @returns {number} Cantidad de unidades iniciales a crear.
+ */
+const parseInitialUnits = (raw) =>
+  Number.isInteger(Number(raw)) ? Math.max(0, Number(raw)) : DEFAULT_INITIAL_UNITS;
+
 /**
  * Genera un unit_code automático válido para stock inicial.
  * @returns {string} Código de unidad único.
@@ -54,9 +70,10 @@ const create = async ({ product_id, color, size, capacity, current_price, initia
   if (await queries.findDuplicate(product_id, c, s, cap))
     throw { status: 409, message: 'Ya existe una variante con los mismos atributos para este producto.' };
 
-  const initialUnits = Number.isInteger(Number(initial_units))
-    ? Math.max(0, Number(initial_units))
-    : 1;
+  const initialUnits = parseInitialUnits(initial_units);
+
+  if (initialUnits > MAX_INITIAL_UNITS)
+    throw { status: 400, message: `initial_units no puede superar ${MAX_INITIAL_UNITS}.` };
 
   return withTransaction(async (client) => {
     const variant = await queries.createWithClient(client, {
@@ -130,10 +147,7 @@ const createBulk = async ({ product_id, rows }) => {
     }
 
     if (!errors.some((e) => e.row === index)) {
-      const initialUnitsRaw = row.initial_units;
-      const initialUnits = Number.isInteger(Number(initialUnitsRaw))
-        ? Math.max(0, Number(initialUnitsRaw))
-        : 1;
+      const initialUnits = parseInitialUnits(row.initial_units);
       validRows.push({ color, size, capacity, currentPrice, initialUnits });
     }
   }
@@ -154,8 +168,14 @@ const createBulk = async ({ product_id, rows }) => {
     };
   }
 
-  for (const row of validRows) {
-    const variant = await withTransaction(async (client) => {
+  const totalUnits = validRows.reduce((acc, r) => acc + r.initialUnits, 0);
+  if (totalUnits > MAX_INITIAL_UNITS)
+    throw { status: 400, message: `La suma de initial_units no puede superar ${MAX_INITIAL_UNITS}.` };
+
+  // Todo o nada: una sola transacción para el lote completo, así un fallo en
+  // la fila k no deja k-1 variantes creadas que bloqueen el reintento.
+  await withTransaction(async (client) => {
+    for (const row of validRows) {
       const createdVariant = await queries.createWithClient(client, {
         productId: product_id,
         color: row.color,
@@ -168,10 +188,9 @@ const createBulk = async ({ product_id, rows }) => {
         await createInitialUnits(client, createdVariant.id, row.initialUnits);
       }
 
-      return createdVariant;
-    });
-    created.push(variant);
-  }
+      created.push(createdVariant);
+    }
+  });
 
   return { created, rejected: [] };
 };
@@ -212,4 +231,4 @@ const activate = async (id) => {
   await queries.activate(id);
 };
 
-module.exports = { getAll, getById, create, createBulk, update, deactivate, activate };
+module.exports = { MAX_INITIAL_UNITS, getAll, getById, create, createBulk, update, deactivate, activate };

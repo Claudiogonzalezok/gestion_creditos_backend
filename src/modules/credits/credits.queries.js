@@ -124,7 +124,7 @@ const findById = async (id) => {
             lp.approved_at  AS paid_at,
             lp.generation_type,
             lp.payment_method AS paid_method,
-            cu.full_name AS paid_by_name,
+            col.full_name AS paid_by_name,
             to_char(lnv.next_visit_date, 'YYYY-MM-DD') AS next_visit_date,
             sched.full_name AS next_visit_scheduled_by_name
      FROM installments i
@@ -138,7 +138,7 @@ const findById = async (id) => {
        ORDER BY p.approved_at DESC
        LIMIT 1
      ) lp ON TRUE
-     LEFT JOIN users cu ON cu.id = lp.collector_id
+     LEFT JOIN users col ON col.id = lp.collector_id
      LEFT JOIN latest_next_visit lnv ON lnv.installment_id = i.id
      LEFT JOIN users sched ON sched.id = lnv.scheduled_by_user_id
      WHERE i.credit_id = $1
@@ -287,25 +287,39 @@ const approve = async (
   installmentsCount,
   disbursementCashSessionId,
 ) => {
-  await client.query(
+  // UPDATE condicional (#48): la transición PENDING_APPROVAL → ACTIVE es
+  // atómica. Una aprobación concurrente queda bloqueada por el lock de fila y,
+  // al liberarse, no encuentra el crédito pendiente → 409 y ROLLBACK de todo
+  // lo hecho en su transacción (cuotas, egresos, enganche, comisión).
+  const r = await client.query(
     `UPDATE credits
      SET status = 'ACTIVE', approved_by = $1, approved_at = NOW(),
          interest_rate = $2, installments_count = $3,
          disbursement_cash_session_id = $5,
          updated_at = NOW()
-     WHERE id = $4`,
+     WHERE id = $4 AND status = 'PENDING_APPROVAL'`,
     [adminId, interestRate ?? null, installmentsCount, id, disbursementCashSessionId ?? null],
   );
+  if (r.rowCount === 0)
+    throw {
+      status: 409,
+      message:
+        "Solo se pueden aprobar créditos en estado PENDIENTE DE APROBACIÓN.",
+      code: "CREDIT_NOT_PENDING",
+    };
 };
 
 /**
  * Genera el cronograma de cuotas de un crédito con monto fijo y fechas precalculadas.
- * Guarda due_date como original_amount para soporte de corrimiento por pagos adelantados.
+ * Inserta una cuota por fecha (numeradas desde 1) con amount_due y
+ * original_amount iguales a installmentAmount: original_amount congela el monto
+ * pactado al aprobar, aunque luego se sume mora a amount_due.
  * @param {object} client - Cliente de transacción.
  * @param {string} creditId
  * @param {number} installmentAmount - Monto por cuota (uniforme para todas).
  * @param {Date[]} dueDates - Fechas de vencimiento en orden.
  * @param {string} paymentFrequency - DAILY | WEEKLY | BIWEEKLY | MONTHLY.
+ * @returns {Promise<Array<{id: string, installment_number: number, amount_due: number}>>} Cuotas creadas.
  */
 const generateInstallments = async (
   client,
@@ -791,15 +805,18 @@ const cancelInstallmentsForPlanChange = async (client, installmentIds) => {
  * Liquida un crédito por cambio de plan cuando el saldo recalculado es <= 0.
  * @param {object} client
  * @param {string} creditId
+ * @param {number} [creditBalance=0] - Sobrepago que el cliente eligió dejar
+ *   como saldo a favor (se suma a credits.credit_balance).
  */
-const settleCreditByPlanChange = async (client, creditId) => {
+const settleCreditByPlanChange = async (client, creditId, creditBalance = 0) => {
   await client.query(
     `UPDATE credits
        SET status = 'SETTLED', settled_at = NOW(),
            settlement_type = 'PLAN_CHANGE', settlement_amount = 0,
+           credit_balance = credit_balance + $2,
            updated_at = NOW()
      WHERE id = $1`,
-    [creditId],
+    [creditId, creditBalance],
   );
 };
 
@@ -888,6 +905,9 @@ const createPlanChangeRecord = async (
     surviving_installment_id,
     cancelled_installment_ids,
     credit_cancelled,
+    excess_amount = 0,
+    excess_disposition = null,
+    refund_cash_session_id = null,
     reason,
     executed_by,
   },
@@ -897,8 +917,9 @@ const createPlanChangeRecord = async (
        (credit_id, original_installments_count, original_rate, original_total,
         paid_so_far, pending_before, new_installments_count, new_rate, new_total,
         new_balance, surviving_installment_id, cancelled_installment_ids,
-        credit_cancelled, reason, executed_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        credit_cancelled, reason, executed_by,
+        excess_amount, excess_disposition, refund_cash_session_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
      RETURNING id, executed_at`,
     [
       credit_id,
@@ -916,6 +937,9 @@ const createPlanChangeRecord = async (
       credit_cancelled,
       reason || null,
       executed_by,
+      excess_amount,
+      excess_disposition,
+      refund_cash_session_id,
     ],
   );
   return r.rows[0];
@@ -986,7 +1010,67 @@ const createWriteOffRecord = async (
   return r.rows[0];
 };
 
+/**
+ * Indica si un COLLECTOR puede ver un crédito: el cliente le está asignado
+ * (misma regla que el listado de clientes) o el crédito figura en una planilla
+ * suya (snapshot inmutable que sobrevive a una reasignación del cliente).
+ * Devuelve false también si el crédito no existe, para no revelar su existencia.
+ * @param {string} creditId
+ * @param {string} collectorId
+ * @returns {Promise<boolean>}
+ */
+const isVisibleToCollector = async (creditId, collectorId) => {
+  const r = await pool.query(
+    `SELECT 1
+       FROM credits c
+       JOIN customers cu ON cu.id = c.customer_id
+      WHERE c.id = $1
+        AND (
+          cu.assigned_collector_id = $2
+          OR EXISTS (
+            SELECT 1
+              FROM collection_sheet_details d
+              JOIN collection_sheets s ON s.id = d.sheet_id
+              JOIN installments i      ON i.id = d.installment_id
+             WHERE i.credit_id = c.id
+               AND s.collector_id = $2
+          )
+        )`,
+    [creditId, collectorId],
+  );
+  return r.rows.length > 0;
+};
+
+/**
+ * Devuelve los payments de una cancelación anticipada a partir del payment que
+ * guarda la clave de idempotencia (#73). Los payments de una misma cancelación
+ * comparten crédito, admin, nota y created_at (NOW() de la transacción).
+ * @param {string} creditId - Crédito cancelado.
+ * @param {string} paymentId - Payment con el client_request_id.
+ * @returns {Promise<object[]>} Payments ordenados por número de cuota (vacío si no corresponde).
+ */
+const findEarlySettlementPaymentsByAnchor = async (creditId, paymentId) => {
+  const r = await pool.query(
+    `SELECT p.id, p.payment_method, p.amount_received::float8,
+            p.amount_cash::float8, p.amount_transfer::float8
+     FROM payments anchor
+     JOIN installments ai ON ai.id = anchor.installment_id AND ai.credit_id = $1
+     JOIN payments p ON p.collector_id = anchor.collector_id
+                    AND p.created_at = anchor.created_at
+                    AND p.notes = 'Cancelación anticipada'
+     JOIN installments i ON i.id = p.installment_id AND i.credit_id = $1
+     WHERE anchor.id = $2
+       AND anchor.notes = 'Cancelación anticipada'
+       AND anchor.admin_direct IS NOT TRUE
+     ORDER BY i.installment_number`,
+    [creditId, paymentId],
+  );
+  return r.rows;
+};
+
 module.exports = {
+  findEarlySettlementPaymentsByAnchor,
+  isVisibleToCollector,
   findAll,
   findById,
   findCreditUnits,

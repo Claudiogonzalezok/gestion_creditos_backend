@@ -1,3 +1,4 @@
+const { paginationRules } = require('../../utils/pagination');
 const router          = require('express').Router();
 const controller      = require('./commissions.controller');
 const { body, param, query } = require('express-validator');
@@ -11,6 +12,7 @@ router.use(authenticate);
 router.get('/',
   authorize('ADMIN','SELLER','COLLECTOR','SELLER_COLLECTOR'),
   [
+    ...paginationRules(),
     query('status').optional()
       .isIn(['PENDING','PAID','REVERSED'])
       .withMessage('status debe ser PENDING, PAID o REVERSED.'),
@@ -56,7 +58,8 @@ router.put('/salary/:userId',
     body('weekly_amount')
       .custom(val => {
         const n = parseFloat(val);
-        if (isNaN(n) || n < 0) throw new Error('El sueldo semanal debe ser un número mayor o igual a 0.');
+        // Debe coincidir con el CHECK salaries_weekly_amount_check (> 0) de la DB.
+        if (isNaN(n) || n <= 0) throw new Error('El sueldo semanal debe ser un número mayor a 0.');
         return true;
       }),
   ],

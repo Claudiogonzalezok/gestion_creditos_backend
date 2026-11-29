@@ -10,7 +10,7 @@ ssh creditos '~/apps/backend/scripts/deploy/deploy-backend.sh --ref X'  # otra r
 ```
 
 Hace, en orden: backup de la base (`~/bin/backup-db.sh`) → `git merge --ff-only origin/<ref>` →
-`npm ci --omit=dev` (solo si cambió `package.json`/`package-lock.json`) → `npm run migration:run` →
+`pnpm install --frozen-lockfile --prod` (solo si cambió `package.json`, `pnpm-lock.yaml` o `pnpm-workspace.yaml`) → `pnpm run migration:run` →
 `pm2 restart finflow-backend` → health check en `/api/health` (30 s).
 
 - Si falla después de mover el código, vuelve solo al commit anterior y reinicia.
@@ -31,7 +31,7 @@ powershell -ExecutionPolicy Bypass -File scripts/deploy/deploy-front.ps1
 
 (Con barras `/`: funciona igual en PowerShell y en el `!` de Claude Code, que corre en bash y se come las `\`.)
 
-Buildea `D:\gestion-creditos-f` en modo producción (`npm run build`, `/api` relativa), sube el
+Buildea `D:\gestion-creditos-f` en modo producción (`pnpm run build`, con `API_BASE_URL` = `https://cg-service.online/api` inyectada por `scripts/set-api-url.mjs` del front, que después se restaura; si `environment.ts` tiene cambios sin commitear, el deploy se corta antes de buildear; si el bundle queda apuntando a `localhost:3000`, el deploy se corta antes de subir), sube el
 contenido de `dist/gestion-creditos-f/browser` y lo publica con `publish-front.sh` como release
 nuevo en `/var/www/creditos-app/releases/<fecha>`, activado con el symlink `current` (cambio atómico).
 Al final verifica que el sitio sirva el `main-*.js` recién buildeado. Conserva los últimos 5 releases.

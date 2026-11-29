@@ -6,10 +6,28 @@ const helmet = require("helmet");
 const morgan = require("morgan");
 const rateLimit = require("express-rate-limit");
 const cookieParser = require("cookie-parser");
+const {
+  parseTrustProxy,
+  rateLimitMessage,
+} = require("./middlewares/rateLimit.helpers");
 const swaggerUi = require("swagger-ui-express");
 const swaggerSpec = require("./config/swagger");
+const {
+  validateSecureConfig,
+  isDocsEnabled,
+  areTestRoutesEnabled,
+} = require("./config/secureConfig");
+
+// Falla el arranque en producción con flags inseguros o sin credenciales de BD.
+validateSecureConfig();
 
 const app = express();
+
+// ── Proxy inverso ─────────────────────────────────────────────
+// Detrás de Nginx la IP real del cliente llega en X-Forwarded-For; sin esto el
+// rate limit cuenta a todos como uno solo (#35). Default loopback: nginx en el
+// mismo host. Formatos de TRUST_PROXY en rateLimit.helpers.parseTrustProxy.
+app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || "http://localhost:4200")
   .split(",")
@@ -32,33 +50,26 @@ const envFlag = (value) => {
   );
 };
 
-// ── Proxy inverso ─────────────────────────────────────────────
-// Detrás de Nginx la IP real del cliente llega en X-Forwarded-For. Sin esto,
-// req.ip es siempre la del proxy y el rate limit cuenta a todos los usuarios
-// como uno solo. TRUST_PROXY = cantidad de proxies delante (ej. 1); sin definir
-// no se confía en ningún encabezado (desarrollo local).
-if (process.env.TRUST_PROXY) {
-  const hops = parseInt(process.env.TRUST_PROXY, 10);
-  app.set("trust proxy", Number.isNaN(hops) ? process.env.TRUST_PROXY : hops);
-}
-
 // ── Documentación API ─────────────────────────────────────────
-// CSP permisiva solo para esta ruta (swagger-ui necesita inline scripts/styles)
-app.use(
-  "/api/docs",
-  (req, res, next) => {
-    res.setHeader(
-      "Content-Security-Policy",
-      "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:;",
-    );
-    next();
-  },
-  swaggerUi.serve,
-  swaggerUi.setup(swaggerSpec, {
-    customSiteTitle: "API Gestión Créditos",
-    swaggerOptions: { persistAuthorization: true },
-  }),
-);
+// Solo fuera de producción (#34). CSP permisiva solo para esta ruta
+// (swagger-ui necesita inline scripts/styles).
+if (isDocsEnabled()) {
+  app.use(
+    "/api/docs",
+    (req, res, next) => {
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:;",
+      );
+      next();
+    },
+    swaggerUi.serve,
+    swaggerUi.setup(swaggerSpec, {
+      customSiteTitle: "API Gestión Créditos",
+      swaggerOptions: { persistAuthorization: true },
+    }),
+  );
+}
 
 // ── Seguridad y CORS ──────────────────────────────────────────
 app.use(helmet());
@@ -82,16 +93,11 @@ if (process.env.NODE_ENV !== "test") {
 }
 
 // ── Health check ──────────────────────────────────────────────
-app.get("/api/health", (req, res) => {
-  res.json({
-    ok: true,
-    message: "API funcionando correctamente.",
-    version: "1.0.0",
-    env: process.env.NODE_ENV,
-  });
-});
+// Verifica la base (SELECT 1 con timeout): 503 si no responde.
+app.use("/api/health", require("./modules/health/health.routes"));
 
-// ── Rate limiting — endpoints de login ───────────────────────
+// ── Rate limiting — endpoints de login y refresh ─────────────
+// DISABLE_LOGIN_RATE_LIMIT apaga ambos límites (solo para E2E locales, #120).
 const disableLoginRateLimit = envFlag(process.env.DISABLE_LOGIN_RATE_LIMIT);
 
 if (!disableLoginRateLimit) {
@@ -103,33 +109,25 @@ if (!disableLoginRateLimit) {
     max: parseInt(process.env.LOGIN_RATE_LIMIT_MAX || "20", 10),
     standardHeaders: true,
     legacyHeaders: false,
-    message: {
-      ok: false,
-      message:
-        "Demasiados intentos de acceso. Intentá nuevamente en 15 minutos.",
-    },
+    message: rateLimitMessage("Demasiados intentos de acceso."),
   });
   app.use("/api/auth/login", loginLimiter);
   app.use("/api/auth/portal/login", loginLimiter);
+
+  const refreshLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitMessage("Demasiadas solicitudes de renovación de sesión."),
+  });
+  app.use("/api/auth/refresh", refreshLimiter);
+  app.use("/api/auth/portal/refresh", refreshLimiter);
 } else {
   console.warn(
-    "⚠️  Rate limit de login deshabilitado por DISABLE_LOGIN_RATE_LIMIT=true",
+    "⚠️  Rate limit de login y refresh deshabilitado por DISABLE_LOGIN_RATE_LIMIT=true",
   );
 }
-
-const refreshLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    ok: false,
-    message:
-      "Demasiadas solicitudes de renovación de sesión. Intentá nuevamente en 15 minutos.",
-  },
-});
-app.use("/api/auth/refresh", refreshLimiter);
-app.use("/api/auth/portal/refresh", refreshLimiter);
 
 // ── Rutas ─────────────────────────────────────────────────────
 app.use("/api/auth", require("./modules/auth/auth.routes"));
@@ -152,6 +150,7 @@ app.use(
   "/api/system-config",
   require("./modules/systemConfig/systemConfig.routes"),
 );
+app.use("/api/company", require("./modules/company/company.routes"));
 app.use("/api/holidays", require("./modules/holidays/holidays.routes"));
 app.use(
   "/api/interest-rates",
@@ -210,14 +209,11 @@ app.use(
 );
 app.use("/api/reports", require("./modules/reports/reports.routes"));
 app.use("/api/portal", require("./modules/portal/portal.routes"));
-app.use(
-  "/api/notifications",
-  require("./modules/notifications/notifications.routes"),
-);
 app.use("/api/admin/cron-logs", require("./modules/cronLogs/cronLogs.routes"));
 
 // ── Rutas de testing (solo E2E, ver guarda en test.routes.js) ──
-if (process.env.ENABLE_TEST_ROUTES === "true") {
+// Nunca en producción: validateSecureConfig ya aborta el arranque si el flag está.
+if (areTestRoutesEnabled()) {
   app.use("/api/test", require("./modules/test/test.routes"));
 }
 
@@ -232,7 +228,7 @@ app.use((req, res) => {
 });
 
 // ── Error handler global ──────────────────────────────────────
-app.use((err, req, res, next) => {
+app.use((err, req, res, _next) => {
   // JSON mal formado enviado por el cliente
   if (err.type === "entity.parse.failed") {
     return res
@@ -254,22 +250,9 @@ app.use((err, req, res, next) => {
   res.status(500).json({ ok: false, message: "Error interno del servidor." });
 });
 
+// Arranque + cron + cierre ordenado (SIGTERM/SIGINT, errores no manejados).
 if (require.main === module) {
-  const PORT = process.env.PORT || 3000;
-  app.listen(PORT, () => {
-    console.log(`🚀  Servidor corriendo en http://localhost:${PORT}`);
-    console.log(`📋  Ambiente: ${process.env.NODE_ENV || "development"}`);
-
-    // Iniciar cron jobs solo fuera del entorno de tests
-    if (process.env.NODE_ENV !== "test") {
-      require("./jobs/overdueInstallments.job").start();
-      require("./jobs/creditExpiry.job").start();
-      require("./jobs/weeklyCommissionCycle.job").start();
-      require("./jobs/tokenCleanup.job").start();
-      require("./jobs/installmentDueSoon.job").start();
-      require("./jobs/cashRegisterReminder.job").start();
-    }
-  });
+  require("./utils/lifecycle").startServer(app);
 }
 
 module.exports = app;

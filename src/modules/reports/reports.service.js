@@ -1,18 +1,11 @@
 const queries = require("./reports.queries");
+const { getGraceDays } = require("../systemConfig/graceDays");
 const { getValue } = require("../systemConfig/systemConfig.queries");
 const {
   getActiveJornadaDate,
 } = require("../businessDays/businessDays.service");
 const bdQueries = require("../businessDays/businessDays.queries");
 const csQueries = require("../cashSessions/cashSessions.queries");
-
-/**
- * Devuelve los días de gracia para considerar una cuota vencida en queries
- * que usan la condición derivada (IS_OVERDUE_DERIVED).
- * @returns {Promise<number>}
- */
-const getGraceDays = async () =>
-  parseInt((await getValue("penalty_grace_days")) || "3");
 
 const getCollectionReport = async (dateFrom, dateTo) =>
   queries.getCollectionReport(dateFrom, dateTo);
@@ -29,8 +22,18 @@ const getCollectorsReport = async (dateFrom, dateTo) =>
 const getSellersReport = async (dateFrom, dateTo) =>
   queries.getSellersReport(dateFrom, dateTo);
 
-const getProductsReport = (stockThreshold) =>
-  queries.getProductsReport(stockThreshold);
+/**
+ * Reporte de productos. Si no llega umbral, usa low_stock_threshold de
+ * system_config (#106).
+ * @param {number} [stockThreshold]
+ * @returns {Promise<object[]>}
+ */
+const getProductsReport = async (stockThreshold) => {
+  const threshold = stockThreshold !== undefined
+    ? stockThreshold
+    : Number(await getValue("low_stock_threshold"));
+  return queries.getProductsReport(threshold);
+};
 
 const getUpcomingReport = (days) => queries.getUpcomingReport(days);
 

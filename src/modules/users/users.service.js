@@ -1,9 +1,46 @@
 const bcrypt  = require('bcryptjs');
 const pool    = require('../../config/db');
 const queries = require('./users.queries');
+const { withTransaction } = require('../../utils/transaction');
 const { generateTempPassword } = require('../../utils/tempPassword');
 
 const SALT_ROUNDS = parseInt(process.env.BCRYPT_SALT_ROUNDS || '10');
+
+// Roles que pueden tener clientes asignados como cobrador.
+const COLLECTOR_ROLES = ['COLLECTOR', 'SELLER_COLLECTOR'];
+
+/**
+ * Indica si el usuario tiene clientes ACTIVOS asignados como cobrador.
+ * @param {string} userId
+ * @returns {Promise<boolean>}
+ */
+const hasActiveAssignedCustomers = async (userId) => {
+  const { rows } = await pool.query(
+    `SELECT COUNT(*) FROM customers WHERE assigned_collector_id = $1 AND status = 'ACTIVE'`,
+    [userId]
+  );
+  return parseInt(rows[0].count) > 0;
+};
+
+/**
+ * Ejecuta fn dentro de una transacción con un client dedicado.
+ * @param {Function} fn - recibe el client
+ * @returns {Promise<*>} lo que devuelva fn
+ */
+const _withTransaction = async (fn) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+};
 
 const getAll = async (filters) => {
   return queries.findAll(filters);
@@ -32,7 +69,16 @@ const create = async ({ full_name, dni, email = null, address = null, role }) =>
 
   const tempPassword  = generateTempPassword();
   const password_hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-  const user          = await queries.create({ full_name, dni, email, address, password_hash, role });
+  let user;
+  try {
+    user = await queries.create({ full_name, dni, email, address, password_hash, role });
+  } catch (err) {
+    // Alta concurrente con el mismo DNI: el chequeo previo pasó en ambas, la
+    // unique constraint frena la segunda (#49) → 409, no 500.
+    if (err.code === '23505')
+      throw { status: 409, message: 'Ya existe un usuario registrado con ese DNI.' };
+    throw err;
+  }
 
   return { user, tempPassword };
 };
@@ -62,25 +108,20 @@ const update = async (id, data) => {
   }
 
   // Un cobrador con clientes asignados no puede cambiar de rol
-  if (roleCambia && ['COLLECTOR','SELLER_COLLECTOR'].includes(existing.role)) {
-    const { rows } = await pool.query(
-      `SELECT COUNT(*) FROM customers WHERE assigned_collector_id = $1 AND status = 'ACTIVE'`,
-      [id]
-    );
-    if (parseInt(rows[0].count) > 0)
+  if (roleCambia && COLLECTOR_ROLES.includes(existing.role)) {
+    if (await hasActiveAssignedCustomers(id))
       throw { status: 409, message: 'No es posible cambiar el rol porque el usuario tiene clientes asignados. Reasignelos primero.' };
   }
 
-  const updated = await queries.update(id, data);
+  if (!roleCambia) return queries.update(id, data);
 
-  // Invalidar sesión activa del usuario si cambió su rol (CU02)
-  // Actualiza force_relogin_at para que cualquier token emitido antes quede inválido.
-  // Requiere columna: ALTER TABLE users ADD COLUMN force_relogin_at TIMESTAMPTZ;
-  if (roleCambia) {
-    await queries.setForceReloginAt(id);
-  }
-
-  return updated;
+  // Cambio de rol (CU02): el UPDATE y el cierre de sesiones van en la misma
+  // transacción, para que el rol nunca quede aplicado con sesiones vivas (#42).
+  return _withTransaction(async (client) => {
+    const updated = await queries.update(id, data, client);
+    await queries.invalidateSessions(id, client);
+    return updated;
+  });
 };
 
 const updateOwnProfile = async (id, data) => {
@@ -96,27 +137,34 @@ const updateOwnProfile = async (id, data) => {
   return queries.updateOwnProfile(id, data);
 };
 
+/**
+ * Desactiva un usuario. La guarda del último admin corre en una transacción
+ * con lock sobre los admins activos (#49): dos desactivaciones cruzadas en
+ * paralelo se serializan y nunca dejan el sistema con 0 admins activos.
+ * @param {string} id
+ */
 const deactivate = async (id) => {
   const user = await queries.findById(id);
   if (!user) throw { status: 404, message: 'Usuario no encontrado.' };
   if (user.status === 'INACTIVE') throw { status: 409, message: 'El usuario ya está inactivo.' };
 
-  if (user.role === 'ADMIN') {
-    const admins = await queries.countActiveAdmins();
-    if (admins <= 1)
-      throw { status: 409, message: 'No es posible desactivar el único administrador activo del sistema.' };
-  }
-
-  if (['COLLECTOR','SELLER_COLLECTOR'].includes(user.role)) {
-    const { rows } = await pool.query(
-      `SELECT COUNT(*) FROM customers WHERE assigned_collector_id = $1 AND status = 'ACTIVE'`,
-      [id]
-    );
-    if (parseInt(rows[0].count) > 0)
+  if (COLLECTOR_ROLES.includes(user.role)) {
+    if (await hasActiveAssignedCustomers(id))
       throw { status: 409, message: 'No es posible desactivar el usuario porque tiene clientes asignados. Reasignelos primero.' };
   }
 
-  await queries.deactivate(id);
+  await withTransaction(async (client) => {
+    if (user.role === 'ADMIN') {
+      await queries.lockActiveAdmins(client);
+      const admins = await queries.countActiveAdmins(client);
+      if (admins <= 1)
+        throw { status: 409, message: 'No es posible desactivar el único administrador activo del sistema.' };
+    }
+    const done = await queries.deactivate(id, client);
+    if (!done) throw { status: 409, message: 'El usuario ya está inactivo.' };
+    // Desactivar cierra todas las sesiones del usuario (#42).
+    await queries.invalidateSessions(id, client);
+  });
 };
 
 const activate = async (id) => {
@@ -132,7 +180,11 @@ const resetPassword = async (id) => {
 
   const tempPassword  = generateTempPassword();
   const password_hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-  await queries.resetPassword(id, password_hash);
+  // Resetear la contraseña cierra todas las sesiones previas (#42).
+  await _withTransaction(async (client) => {
+    await queries.resetPassword(id, password_hash, client);
+    await queries.invalidateSessions(id, client);
+  });
 
   return { tempPassword };
 };

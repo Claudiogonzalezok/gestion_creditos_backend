@@ -60,19 +60,24 @@
 const cron = require("node-cron");
 const pool = require("../config/db");
 const { getValue } = require("../modules/systemConfig/systemConfig.queries");
+const { getGraceDays } = require("../modules/systemConfig/graceDays");
 const { runWithLogging, ts } = require("../utils/cronLogger");
+const { rollbackSafely, releaseClient } = require("../utils/transaction");
 const notificationsService = require("../modules/notifications/notifications.service");
 const notificationsQueries = require("../modules/notifications/notifications.queries");
 
 /**
- * Hook: notifica a los admins activos sobre las cuotas que entraron/siguen en
- * mora en esta corrida. Se ejecuta DESPUÉS del COMMIT del UPDATE de mora —
- * fuera de la transacción de negocio — y es best-effort: un fallo de notify()
- * nunca debe afectar el resultado ya persistido del job.
- * @param {Array<{id: string, days_applied: number}>} updatedRows
+ * Hook: notifica a los admins activos SOLO sobre las cuotas que entraron en
+ * mora en esta corrida (estado previo PENDING/PARTIAL → OVERDUE). Las cuotas
+ * que ya estaban OVERDUE siguen acumulando punitorios pero no se re-notifican
+ * (issue #44). Se ejecuta DESPUÉS del COMMIT del UPDATE de mora — fuera de la
+ * transacción de negocio — y es best-effort: un fallo de notify() nunca debe
+ * afectar el resultado ya persistido del job.
+ * @param {Array<{id: string, days_applied: number, previous_status: string}>} updatedRows
  */
 const _notifyOverdueInstallments = async (updatedRows) => {
-  if (!updatedRows.length) return;
+  const newlyOverdue = updatedRows.filter((r) => r.previous_status !== "OVERDUE");
+  if (!newlyOverdue.length) return;
   try {
     const adminIds = await notificationsQueries.getActiveAdminUserIds();
     const details = await pool.query(
@@ -81,7 +86,7 @@ const _notifyOverdueInstallments = async (updatedRows) => {
        JOIN credits c    ON c.id  = i.credit_id
        JOIN customers cu ON cu.id = c.customer_id
        WHERE i.id = ANY($1::uuid[])`,
-      [updatedRows.map((r) => r.id)],
+      [newlyOverdue.map((r) => r.id)],
     );
     for (const row of details.rows) {
       await notificationsService.notify({
@@ -118,10 +123,11 @@ const getLastSuccessfulRunDate = async (client) => {
 const markOverdueAndApplyPenalty = () =>
   runWithLogging("overdueInstallments", async () => {
     const client = await pool.connect();
+    let connectionErr = null;
     try {
       await client.query("BEGIN");
 
-      const graceDays = parseInt((await getValue("penalty_grace_days")) || "3");
+      const graceDays = await getGraceDays();
       const maxRate = parseFloat(
         (await getValue("penalty_max_rate")) || "0.50",
       );
@@ -221,7 +227,8 @@ const markOverdueAndApplyPenalty = () =>
        WHERE i.id = t.id
          AND t.days_to_apply             > 0
          AND t.pending_adjusted_balance  > 0
-       RETURNING i.id, t.days_to_apply::int AS days_applied`,
+       RETURNING i.id, t.days_to_apply::int AS days_applied,
+                 t.status AS previous_status`,
         [effectiveToday, graceDays, dailyRate, maxRate, isFirstRun],
       );
 
@@ -249,10 +256,11 @@ const markOverdueAndApplyPenalty = () =>
         },
       };
     } catch (err) {
-      await client.query("ROLLBACK");
+      // Un ROLLBACK fallido no tapa el error original; la conexión rota se descarta.
+      connectionErr = await rollbackSafely(client);
       throw err;
     } finally {
-      client.release();
+      releaseClient(client, connectionErr);
     }
   });
 

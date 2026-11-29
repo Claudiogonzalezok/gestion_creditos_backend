@@ -1,6 +1,6 @@
-const pool = require("../../config/db");
-const { IS_OVERDUE_DERIVED } = require("../../utils/installmentSql");
-const { movementConceptCase } = require("../../utils/movementConcept");
+const pool = require('../../config/db');
+const { IS_OVERDUE_DERIVED } = require('../../utils/installmentSql');
+const { movementConceptCase } = require('../../utils/movementConcept');
 
 // ── 1. Reporte de recaudación ─────────────────────────────────
 
@@ -88,10 +88,8 @@ const getCollectionReport = async (dateFrom, dateTo) => {
   );
 
   const rows = result.rows;
-  const daily = rows
-    .filter((r) => r.result_type === "daily")
-    .map((r) => r.data);
-  const summary = rows.find((r) => r.result_type === "summary")?.data || {};
+  const daily = rows.filter((r) => r.result_type === 'daily').map((r) => r.data);
+  const summary = rows.find((r) => r.result_type === 'summary')?.data || {};
 
   return { summary, daily };
 };
@@ -125,7 +123,7 @@ const getPortfolioReport = async (graceDays) => {
        u.full_name                                                        AS assigned_collector,
        COUNT(DISTINCT c.id)::int                                          AS active_credits,
        COALESCE(SUM(i.amount_due - i.amount_paid), 0)::float8            AS pending_balance,
-       COUNT(i.id) FILTER (WHERE ${IS_OVERDUE_DERIVED("i", "$1")})::int   AS overdue_installments
+       COUNT(i.id) FILTER (WHERE ${IS_OVERDUE_DERIVED('i', '$1')})::int   AS overdue_installments
      FROM customers cu
      JOIN credits c      ON c.customer_id = cu.id AND c.status = 'ACTIVE'
      JOIN installments i ON i.credit_id   = c.id  AND i.status NOT IN ('PAID','REFINANCED','PLAN_CHANGE_CANCELLED','WRITTEN_OFF')
@@ -165,7 +163,7 @@ const getOverdueReport = async (graceDays) => {
        COALESCE(SUM(i.amount_due - i.amount_paid)
                       FILTER (WHERE (CURRENT_DATE - i.due_date) > 90), 0)::float8      AS bucket_90plus_amount
      FROM installments i
-     WHERE ${IS_OVERDUE_DERIVED("i", "$1")}`,
+     WHERE ${IS_OVERDUE_DERIVED('i', '$1')}`,
     [graceDays],
   );
 
@@ -189,7 +187,7 @@ const getOverdueReport = async (graceDays) => {
      JOIN credits c    ON c.id  = i.credit_id
      JOIN customers cu ON cu.id = c.customer_id
      LEFT JOIN users u ON u.id  = cu.assigned_collector_id
-     WHERE ${IS_OVERDUE_DERIVED("i", "$1")}
+     WHERE ${IS_OVERDUE_DERIVED('i', '$1')}
      GROUP BY cu.id, cu.full_name, cu.phone, u.full_name
      ORDER BY total_overdue DESC`,
     [graceDays],
@@ -205,7 +203,9 @@ const getCollectorsReport = async (dateFrom, dateTo) => {
     `WITH collector_payments AS (
        SELECT
          p.*,
-         COALESCE(bd.business_date, p.approved_at::date) AS jornada_date
+         -- Las pre-cargas PENDING no tienen approved_at ni caja: caen a created_at
+         -- para contar en total_payments y en la tasa de aprobación.
+         COALESCE(bd.business_date, p.approved_at::date, p.created_at::date) AS jornada_date
        FROM payments p
        LEFT JOIN cash_sessions cs ON cs.id = p.cash_session_id
        LEFT JOIN business_days bd ON bd.id = cs.business_day_id
@@ -214,26 +214,25 @@ const getCollectorsReport = async (dateFrom, dateTo) => {
        u.id                                                                      AS collector_id,
        u.full_name                                                               AS collector_name,
        u.role,
-       COUNT(p.id)::int                                                          AS total_payments,
-       COUNT(p.id) FILTER (WHERE p.status = 'APPROVED')::int                    AS approved_count,
-       COUNT(p.id) FILTER (WHERE p.status = 'REJECTED')::int                    AS rejected_count,
-       COALESCE(SUM(p.amount_received) FILTER (
-         WHERE p.status = 'APPROVED'
-           AND NOT p.is_reversal
-           AND NOT EXISTS (SELECT 1 FROM payments rev WHERE rev.reversed_by_payment_id = p.id)
-       ), 0)::float8 AS total_collected,
+       -- Las filas is_reversal no son cobros del cobrador: no cuentan en los conteos.
+       COUNT(p.id) FILTER (WHERE NOT p.is_reversal)::int                        AS total_payments,
+       COUNT(p.id) FILTER (WHERE p.status = 'APPROVED' AND NOT p.is_reversal)::int AS approved_count,
+       COUNT(p.id) FILTER (WHERE p.status = 'REJECTED' AND NOT p.is_reversal)::int AS rejected_count,
+       -- Neteo de reversiones igual que getCollectionReport: la reversión RESTA
+       -- en su propia jornada, así ambos reportes coinciden para el mismo rango.
+       COALESCE(SUM(CASE WHEN p.is_reversal THEN -p.amount_received ELSE p.amount_received END)
+         FILTER (WHERE p.status = 'APPROVED'), 0)::float8                      AS total_collected,
        COALESCE(ROUND(
-         COUNT(p.id) FILTER (WHERE p.status = 'APPROVED')::numeric /
-         NULLIF(COUNT(p.id), 0) * 100, 2
+         COUNT(p.id) FILTER (WHERE p.status = 'APPROVED' AND NOT p.is_reversal)::numeric /
+         NULLIF(COUNT(p.id) FILTER (WHERE NOT p.is_reversal), 0) * 100, 2
        ), 0)::float8                                                             AS approval_rate,
        COALESCE(ROUND(
          AVG(EXTRACT(EPOCH FROM (p.approved_at - p.created_at)) / 3600)
-         FILTER (WHERE p.status = 'APPROVED')::numeric, 2
+         FILTER (WHERE p.status = 'APPROVED' AND NOT p.is_reversal)::numeric, 2
        ), 0)::float8                                                             AS avg_approval_hours
      FROM users u
      LEFT JOIN collector_payments p
        ON p.collector_id = u.id
-       AND p.status = 'APPROVED'
        AND p.jornada_date BETWEEN $1 AND $2
      WHERE u.role IN ('COLLECTOR','SELLER_COLLECTOR','ADMIN') AND u.status = 'ACTIVE'
      GROUP BY u.id, u.full_name, u.role
@@ -245,6 +244,13 @@ const getCollectorsReport = async (dateFrom, dateTo) => {
 
 // ── 5. Reporte de productos ───────────────────────────────────
 
+/**
+ * Reporte de productos: precios, stock, ventas, ingresos y tasas por producto.
+ * Cada dimensión se agrega por separado (una subconsulta por producto) para que
+ * los joins no se multipliquen entre sí: unidades × tasas, ventas × tasas, etc. (#113).
+ * @param {number} stockThreshold - umbral de stock bajo (disponibles <= umbral)
+ * @returns {Promise<object[]>}
+ */
 const getProductsReport = async (stockThreshold = 5) => {
   const r = await pool.query(
     `SELECT
@@ -252,23 +258,49 @@ const getProductsReport = async (stockThreshold = 5) => {
        p.description,
        p.title,
        p.status,
-       COALESCE(MIN(pv.current_price), 0)::float8                      AS min_price,
-       COALESCE(MAX(pv.current_price), 0)::float8                      AS max_price,
-       COUNT(pu.id) FILTER (WHERE pu.status = 'AVAILABLE')::int        AS available_count,
-       COUNT(pu.id) FILTER (WHERE pu.status = 'SOLD')::int             AS total_units_sold,
-       COUNT(pu.id) FILTER (WHERE pu.status = 'AVAILABLE') <= $1       AS low_stock,
-       COUNT(DISTINCT cp.id) FILTER (WHERE c.status IN ('ACTIVE','SETTLED'))::int AS times_sold,
-       COALESCE(SUM(cp.historical_price) FILTER (WHERE c.status IN ('ACTIVE','SETTLED')), 0)::float8 AS total_revenue,
-       COALESCE(ROUND(AVG(cp.historical_price) FILTER (WHERE c.status IN ('ACTIVE','SETTLED')), 2), 0)::float8 AS avg_selling_price,
-       COUNT(pr.id) FILTER (WHERE pr.active = TRUE)::int               AS active_rates_count,
-       COUNT(pr.id)::int                                                AS total_rates_count
+       COALESCE(pv.min_price, 0)::float8                 AS min_price,
+       COALESCE(pv.max_price, 0)::float8                 AS max_price,
+       COALESCE(un.available_count, 0)::int              AS available_count,
+       COALESCE(un.sold_count, 0)::int                   AS total_units_sold,
+       COALESCE(un.available_count, 0) <= $1             AS low_stock,
+       COALESCE(sa.times_sold, 0)::int                   AS times_sold,
+       COALESCE(sa.total_revenue, 0)::float8             AS total_revenue,
+       COALESCE(ROUND(sa.avg_selling_price, 2), 0)::float8 AS avg_selling_price,
+       COALESCE(ra.active_count, 0)::int                 AS active_rates_count,
+       COALESCE(ra.total_count, 0)::int                  AS total_rates_count
      FROM products p
-     LEFT JOIN product_variants pv ON pv.product_id = p.id
-     LEFT JOIN product_units    pu ON pu.variant_id  = pv.id
-     LEFT JOIN credit_products  cp ON cp.product_unit_id = pu.id
-     LEFT JOIN credits          c  ON c.id = cp.credit_id
-     LEFT JOIN product_rates    pr ON pr.product_id = p.id
-     GROUP BY p.id, p.description, p.title, p.status
+     LEFT JOIN (
+       SELECT product_id, MIN(current_price) AS min_price, MAX(current_price) AS max_price
+       FROM product_variants
+       GROUP BY product_id
+     ) pv ON pv.product_id = p.id
+     LEFT JOIN (
+       SELECT v.product_id,
+              COUNT(*) FILTER (WHERE u.status = 'AVAILABLE') AS available_count,
+              COUNT(*) FILTER (WHERE u.status = 'SOLD')      AS sold_count
+       FROM product_units u
+       JOIN product_variants v ON v.id = u.variant_id
+       GROUP BY v.product_id
+     ) un ON un.product_id = p.id
+     LEFT JOIN (
+       SELECT v.product_id,
+              COUNT(*)                AS times_sold,
+              SUM(cp.historical_price) AS total_revenue,
+              AVG(cp.historical_price) AS avg_selling_price
+       FROM credit_products cp
+       JOIN credits          c ON c.id = cp.credit_id
+       JOIN product_units    u ON u.id = cp.product_unit_id
+       JOIN product_variants v ON v.id = u.variant_id
+       WHERE c.status IN ('ACTIVE','SETTLED')
+       GROUP BY v.product_id
+     ) sa ON sa.product_id = p.id
+     LEFT JOIN (
+       SELECT product_id,
+              COUNT(*) FILTER (WHERE active = TRUE) AS active_count,
+              COUNT(*)                              AS total_count
+       FROM product_rates
+       GROUP BY product_id
+     ) ra ON ra.product_id = p.id
      ORDER BY times_sold DESC`,
     [stockThreshold],
   );
@@ -396,7 +428,7 @@ const getSummaryReport = async (graceDays, jornadaDate) => {
          COUNT(*)::int                                         AS count,
          COALESCE(SUM(i.amount_due - i.amount_paid), 0)::float8 AS amount
        FROM installments i
-       WHERE ${IS_OVERDUE_DERIVED("i", "$1")}
+       WHERE ${IS_OVERDUE_DERIVED('i', '$1')}
      ),
      upcoming AS (
        SELECT
@@ -560,7 +592,8 @@ const getCashConversionsReport = async (dateFrom, dateTo) => {
 
 /**
  * Obtiene el reporte de movimientos de caja (cobros, enganches, gastos,
- * drops y conversiones) imputados a una caja operativa puntual.
+ * drops, conversiones, desembolsos de préstamos y devoluciones por cambio de
+ * plan) imputados a una caja operativa puntual.
  * @param {string} cashSessionId - ID de la caja operativa (cash_sessions.id).
  * @returns {Promise<object>} Resumen agregado y detalle de movimientos.
  */
@@ -570,7 +603,7 @@ const getCashMovementsReport = async (cashSessionId) => {
        SELECT p.id, 'COBRO' AS type, p.approved_at AS occurred_at,
                p.cash_session_id, p.amount_received::float8 AS amount,
                p.payment_method,
-               ${movementConceptCase("p", "cr")} AS description,
+               ${movementConceptCase('p', 'cr')} AS description,
                u.full_name AS performed_by_name,
                p.transfer_reference,
                c.id AS customer_id, c.full_name AS customer_name, c.dni AS customer_dni,
@@ -691,6 +724,55 @@ const getCashMovementsReport = async (cashSessionId) => {
           FROM cash_conversions cv
           LEFT JOIN users u ON u.id = cv.created_by
          WHERE cv.cash_session_id IS NOT NULL
+
+       UNION ALL
+
+        -- Desembolso de préstamos (LOAN) desde la caja: egreso en efectivo (#127).
+        SELECT cr.id, 'PRESTAMO' AS type, cr.approved_at AS occurred_at,
+               cr.disbursement_cash_session_id AS cash_session_id,
+               cr.total_amount::float8 AS amount,
+               'CASH' AS payment_method,
+               'Desembolso préstamo · ' || c.full_name AS description,
+               u.full_name AS performed_by_name,
+               NULL::text AS transfer_reference,
+               c.id AS customer_id, c.full_name AS customer_name, c.dni AS customer_dni,
+               cr.id AS credit_id, cr.type::text AS credit_type, NULL::uuid AS installment_id,
+               NULL::int AS installment_number, NULL::uuid AS expense_category_id,
+               NULL::text AS expense_category_name, NULL::text AS expense_source,
+               NULL::text AS drop_destination, NULL::text AS drop_reason,
+               NULL::text AS drop_status, NULL::text AS receipt_reference,
+               NULL::text AS conversion_source_method, NULL::text AS conversion_target_method,
+               NULL::text AS conversion_criteria,
+               NULL::text AS product_summary
+          FROM credits cr
+          JOIN customers c ON c.id = cr.customer_id
+          LEFT JOIN users u ON u.id = cr.approved_by
+         WHERE cr.type = 'LOAN' AND cr.disbursement_cash_session_id IS NOT NULL
+
+       UNION ALL
+
+        -- Devolución en efectivo del sobrepago por cambio de plan (#127).
+        SELECT pc.id, 'REINTEGRO' AS type, pc.executed_at AS occurred_at,
+               pc.refund_cash_session_id AS cash_session_id,
+               pc.excess_amount::float8 AS amount,
+               'CASH' AS payment_method,
+               'Devolución por cambio de plan · ' || c.full_name AS description,
+               u.full_name AS performed_by_name,
+               NULL::text AS transfer_reference,
+               c.id AS customer_id, c.full_name AS customer_name, c.dni AS customer_dni,
+               cr.id AS credit_id, cr.type::text AS credit_type, NULL::uuid AS installment_id,
+               NULL::int AS installment_number, NULL::uuid AS expense_category_id,
+               NULL::text AS expense_category_name, NULL::text AS expense_source,
+               NULL::text AS drop_destination, NULL::text AS drop_reason,
+               NULL::text AS drop_status, NULL::text AS receipt_reference,
+               NULL::text AS conversion_source_method, NULL::text AS conversion_target_method,
+               NULL::text AS conversion_criteria,
+               NULL::text AS product_summary
+          FROM credit_plan_changes pc
+          JOIN credits cr ON cr.id = pc.credit_id
+          JOIN customers c ON c.id = cr.customer_id
+          LEFT JOIN users u ON u.id = pc.executed_by
+         WHERE pc.excess_disposition = 'REFUND' AND pc.refund_cash_session_id IS NOT NULL
      )
      SELECT m.id, m.type, m.occurred_at, m.cash_session_id,
             bd.business_date::text AS business_date, b.name AS branch_name,
@@ -718,10 +800,12 @@ const getCashMovementsReport = async (cashSessionId) => {
   return {
     summary: {
       total_movements: rows.length,
-      total_collections: sumByType("COBRO"),
-      total_down_payments: sumByType("ENGANCHE"),
-      total_expenses: sumByType("GASTO"),
-      total_drops: sumByType("DROP"),
+      total_collections: sumByType('COBRO'),
+      total_down_payments: sumByType('ENGANCHE'),
+      total_expenses: sumByType('GASTO'),
+      total_drops: sumByType('DROP'),
+      total_loans: sumByType('PRESTAMO'),
+      total_refunds: sumByType('REINTEGRO'),
     },
     rows,
   };

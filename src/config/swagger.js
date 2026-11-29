@@ -207,7 +207,42 @@ const swaggerSpec = {
           },
         },
         responses: {
-          200: { description: 'Login exitoso — retorna token de portal' },
+          200: {
+            description: 'Login exitoso — retorna token de portal y setea la cookie HttpOnly `prt` (path `/api/auth/portal`). ' +
+              'Si la contraseña es temporal, `data.must_change_password = true` y `data.code = "TEMP_PASSWORD_REQUIRED"`: ' +
+              'todas las rutas del portal salvo change-password y logout responden 403 con ese code hasta cambiarla.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ok: { type: 'boolean' },
+                    data: {
+                      type: 'object',
+                      properties: {
+                        token:                { type: 'string' },
+                        customer:             { type: 'object' },
+                        must_change_password: { type: 'boolean' },
+                        code:                 { type: 'string', enum: ['TEMP_PASSWORD_REQUIRED'], description: 'Solo si must_change_password' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          401: { $ref: '#/components/responses/Unauthorized' },
+        },
+      },
+    },
+
+    '/auth/portal/refresh': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Renovar access token del portal (cookie `prt`)',
+        description: 'Lee la cookie `prt` (o la `rt` legada). Un refresh token interno responde 401 `INVALID_TOKEN_TYPE` sin revocarlo ni borrar cookies.',
+        responses: {
+          200: { description: 'Token renovado; rota la cookie `prt`' },
           401: { $ref: '#/components/responses/Unauthorized' },
         },
       },
@@ -573,6 +608,7 @@ const swaggerSpec = {
       put: {
         tags: ['Customers'],
         summary: 'Actualizar cliente',
+        description: 'Campo omitido: no cambia. En phone, email, address y assigned_collector_id, null o "" lo deja en NULL (assigned_collector_id: null desasigna el cobrador).',
         security: [{ internalAuth: [] }],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } }],
         requestBody: {
@@ -582,10 +618,10 @@ const swaggerSpec = {
                 type: 'object',
                 properties: {
                   full_name:            { type: 'string', minLength: 3, maxLength: 150 },
-                  phone:                { type: 'string' },
-                  email:                { type: 'string', format: 'email' },
-                  address:              { type: 'string', maxLength: 255 },
-                  assigned_collector_id:{ $ref: '#/components/schemas/UUID' },
+                  phone:                { type: 'string', nullable: true },
+                  email:                { type: 'string', format: 'email', nullable: true },
+                  address:              { type: 'string', maxLength: 255, nullable: true },
+                  assigned_collector_id:{ allOf: [{ $ref: '#/components/schemas/UUID' }], nullable: true },
                 },
               },
             },
@@ -994,6 +1030,8 @@ const swaggerSpec = {
                   unit_ids:                              { type: 'array', items: { $ref: '#/components/schemas/UUID' }, description: 'Requerido para SALE' },
                   down_payment:                          { type: 'number', minimum: 0 },
                   down_payment_method:                   { $ref: '#/components/schemas/PaymentMethod' },
+                  down_payment_cash:                     { type: 'number', minimum: 0, description: 'Split del enganche: parte en efectivo (alternativa a down_payment + down_payment_method)' },
+                  down_payment_transfer:                 { type: 'number', minimum: 0, description: 'Split del enganche: parte por transferencia. Con ambos > 0 se persiste MIXED' },
                   down_payment_transfer_reference:       { type: 'string', maxLength: 100 },
                   prepaid_installments:                  { type: 'integer', minimum: 1, maximum: 120, description: 'Solo SALE' },
                   prepaid_installments_method:           { $ref: '#/components/schemas/PaymentMethod' },
@@ -1044,12 +1082,35 @@ const swaggerSpec = {
                 properties: {
                   payment_method:      { $ref: '#/components/schemas/PaymentMethod' },
                   transfer_reference:  { type: 'string', maxLength: 100 },
+                  client_request_id:   { $ref: '#/components/schemas/UUID', description: 'Clave de idempotencia opcional (#73). Reintento con la misma clave → 200 con el resultado original e idempotent_replay: true.' },
                 },
               },
             },
           },
         },
-        responses: { 200: { description: 'Crédito cancelado — estado SETTLED' } },
+        responses: {
+          200: { description: 'Crédito cancelado — estado SETTLED (o replay idempotente)' },
+          409: { description: 'Estado inválido, pagos pendientes o IDEMPOTENCY_KEY_REUSED' },
+        },
+      },
+    },
+
+    '/credits/{id}/renew': {
+      post: {
+        tags: ['Credits'], summary: 'Renovar préstamo de una cuota (solo ADMIN)', security: [{ internalAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['payment_method'], properties: {
+          payment_method:     { type: 'string', enum: ['CASH', 'TRANSFER', 'MIXED'] },
+          amount_cash:        { type: 'number' },
+          amount_transfer:    { type: 'number' },
+          transfer_reference: { type: 'string', maxLength: 100 },
+          client_request_id:  { $ref: '#/components/schemas/UUID', description: 'Clave de idempotencia opcional (#73).' },
+        } } } } },
+        responses: {
+          200: { description: 'Replay idempotente: renovación existente con idempotent_replay: true' },
+          201: { description: 'Renovación registrada' },
+          409: { description: 'No renovable, sin caja activa o IDEMPOTENCY_KEY_REUSED' },
+        },
       },
     },
 
@@ -1063,6 +1124,8 @@ const swaggerSpec = {
           { name: 'status',       in: 'query', schema: { type: 'string', enum: ['PENDING','OVERDUE','PAID','PARTIAL'] } },
           { name: 'collector_id', in: 'query', schema: { $ref: '#/components/schemas/UUID' } },
           { name: 'credit_id',    in: 'query', schema: { $ref: '#/components/schemas/UUID' } },
+          { name: 'overdue',      in: 'query', schema: { type: 'string', enum: ['true','false'] }, description: 'true: vencidas por fecha (due_date < hoy de la jornada), con saldo pendiente y status abierto, sin depender del status OVERDUE persistido.' },
+          { name: 'due_before',   in: 'query', schema: { type: 'string', format: 'date' }, description: 'Vencidas con due_date estrictamente anterior a esta fecha, con saldo pendiente y status abierto. Con overdue=true se usa la fecha más temprana.' },
         ],
         responses: { 200: { description: 'Lista de cuotas' } },
       },
@@ -1122,8 +1185,12 @@ const swaggerSpec = {
           { name: 'status',         in: 'query', schema: { type: 'string', enum: ['PENDING','APPROVED','REJECTED'] } },
           { name: 'collector_id',   in: 'query', schema: { $ref: '#/components/schemas/UUID' } },
           { name: 'installment_id', in: 'query', schema: { $ref: '#/components/schemas/UUID' } },
+          { name: 'date_from',      in: 'query', description: 'Fecha de aprobación desde (approved_at, excluye PENDING)', schema: { $ref: '#/components/schemas/Date' } },
+          { name: 'date_to',        in: 'query', description: 'Fecha de aprobación hasta (approved_at, excluye PENDING)', schema: { $ref: '#/components/schemas/Date' } },
+          { name: 'created_from',   in: 'query', description: 'Fecha de registro desde (created_at, incluye PENDING)', schema: { $ref: '#/components/schemas/Date' } },
+          { name: 'created_to',     in: 'query', description: 'Fecha de registro hasta (created_at, incluye PENDING). Debe ser >= created_from', schema: { $ref: '#/components/schemas/Date' } },
         ],
-        responses: { 200: { description: 'Lista de cobros' } },
+        responses: { 200: { description: 'Lista de cobros' }, 400: { description: 'Parámetros inválidos' } },
       },
       post: {
         tags: ['Payments'], summary: 'Registrar pre-carga de cobro', security: [{ internalAuth: [] }],
@@ -1168,6 +1235,39 @@ const swaggerSpec = {
         parameters: [{ name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } }],
         requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['rejection_reason'], properties: { rejection_reason: { type: 'string', minLength: 5, maxLength: 500 } } } } } },
         responses: { 200: { description: 'Cobro rechazado' } },
+      },
+    },
+
+    '/payments/admin-direct': {
+      post: {
+        tags: ['Payments'], summary: 'Cobro directo sin pre-carga (solo ADMIN)', security: [{ internalAuth: [] }],
+        description: 'Saltea el doble control: el pago nace APPROVED (admin_direct = true) y se imputa a la caja activa de la jornada. Solo rol ADMIN.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['installment_id'], properties: {
+          installment_id:     { $ref: '#/components/schemas/UUID' },
+          amount_received:    { type: 'number', description: 'Formato simple, junto con payment_method' },
+          payment_method:     { type: 'string', enum: ['CASH', 'TRANSFER'] },
+          amount_cash:        { type: 'number', description: 'Formato mixto' },
+          amount_transfer:    { type: 'number', description: 'Formato mixto' },
+          transfer_reference: { type: 'string', maxLength: 100 },
+          notes:              { type: 'string', maxLength: 500 },
+          client_request_id:  { $ref: '#/components/schemas/UUID', description: 'Clave de idempotencia opcional (#73).' },
+        } } } } },
+        responses: {
+          200: { description: 'Replay idempotente: cobro existente con idempotent_replay: true' },
+          201: { description: 'Cobro registrado y aprobado' },
+          403: { $ref: '#/components/responses/Forbidden' },
+          404: { $ref: '#/components/responses/NotFound' },
+          409: { description: 'Sin caja activa, cuota ya pagada, crédito liquidado o IDEMPOTENCY_KEY_REUSED' },
+        },
+      },
+    },
+
+    '/payments/{id}/reverse': {
+      post: {
+        tags: ['Payments'], summary: 'Revertir cobro aprobado (solo ADMIN)', security: [{ internalAuth: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } } } } } },
+        responses: { 200: { description: 'Cobro revertido' }, 403: { $ref: '#/components/responses/Forbidden' }, 409: { $ref: '#/components/responses/Conflict' } },
       },
     },
 
@@ -1422,7 +1522,7 @@ const swaggerSpec = {
     '/reports/products': {
       get: {
         tags: ['Reports'], summary: 'Reporte de productos vendidos y stock', security: [{ internalAuth: [] }],
-        parameters: [{ name: 'stock_threshold', in: 'query', schema: { type: 'integer', minimum: 0 }, description: 'Alertar productos con stock menor a este valor' }],
+        parameters: [{ name: 'stock_threshold', in: 'query', schema: { type: 'integer', minimum: 0 }, description: 'low_stock = unidades disponibles <= este valor. Si se omite, usa low_stock_threshold de system_config (default 5).' }],
         responses: { 200: { description: 'Ranking de ventas y estado de stock' } },
       },
     },
@@ -1461,6 +1561,34 @@ const swaggerSpec = {
     },
 
     // ════════════════════════════════════════════════════════════
+    // EMPRESA (#88)
+    // ════════════════════════════════════════════════════════════
+    '/company': {
+      get: { tags: ['Company'], summary: 'Datos y tasas de la empresa (ADMIN)', security: [{ internalAuth: [] }], responses: { 200: { description: '{ company: { system_name, contact_email, phone, address, updated_at, updated_by }, rates: { sale_rate_monthly, loan_rate_monthly, mora_rate_daily, seller_commission_rate, grace_period_days }, low_stock_threshold }' }, 403: { description: 'Solo ADMIN' } } },
+      put: {
+        tags: ['Company'], summary: 'Actualizar datos de la empresa (parcial, ADMIN)', security: [{ internalAuth: [] }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: {
+          system_name: { type: 'string', maxLength: 150 }, contact_email: { type: 'string', format: 'email', nullable: true },
+          phone: { type: 'string', maxLength: 30, nullable: true }, address: { type: 'string', maxLength: 255, nullable: true },
+          low_stock_threshold: { type: 'integer', minimum: 0, maximum: 100000, description: 'Umbral de stock bajo (system_config)' },
+        } } } } },
+        responses: { 200: { description: 'Datos actualizados' }, 400: { description: 'Validación' }, 403: { description: 'Solo ADMIN' } },
+      },
+    },
+
+    '/company/rates': {
+      put: {
+        tags: ['Company'], summary: 'Actualizar tasas de la empresa (parcial y atómico, ADMIN)', security: [{ internalAuth: [] }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: {
+          sale_rate_monthly: { type: 'number', minimum: 0, maximum: 1 }, loan_rate_monthly: { type: 'number', minimum: 0, maximum: 1 },
+          mora_rate_daily: { type: 'number', minimum: 0, maximum: 0.5 }, seller_commission_rate: { type: 'number', minimum: 0, maximum: 1 },
+          grace_period_days: { type: 'integer', minimum: 0, maximum: 30 },
+        } } } } },
+        responses: { 200: { description: 'Tasas actualizadas' }, 400: { description: 'Validación (no se guarda ninguna)' }, 403: { description: 'Solo ADMIN' } },
+      },
+    },
+
+    // ════════════════════════════════════════════════════════════
     // PORTAL PÚBLICO
     // ════════════════════════════════════════════════════════════
     '/portal/me': {
@@ -1468,11 +1596,11 @@ const swaggerSpec = {
     },
 
     '/portal/credits': {
-      get: { tags: ['Portal'], summary: 'Créditos activos del cliente', security: [{ portalAuth: [] }], responses: { 200: { description: 'Lista de créditos con estado' } } },
+      get: { tags: ['Portal'], summary: 'Créditos activos del cliente', security: [{ portalAuth: [] }], responses: { 200: { description: 'Lista de créditos con estado. Cada crédito incluye amount_paid, remaining_amount (Σ amount_due - amount_paid de cuotas PENDING/OVERDUE/PARTIAL) e installments[] { id, installment_number, due_date, amount_due, amount_paid, penalty_amount, status }' } } },
     },
 
     '/portal/credits/{id}': {
-      get: { tags: ['Portal'], summary: 'Detalle de crédito con cronograma de cuotas', security: [{ portalAuth: [] }], parameters: [{ name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } }], responses: { 200: { description: 'Crédito con todas las cuotas' } } },
+      get: { tags: ['Portal'], summary: 'Detalle de crédito con cronograma de cuotas', security: [{ portalAuth: [] }], parameters: [{ name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } }], responses: { 200: { description: 'Crédito con todas las cuotas, amount_paid y remaining_amount (mismo cálculo que el listado)' } } },
     },
   },
 };

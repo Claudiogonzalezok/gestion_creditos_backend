@@ -84,6 +84,23 @@ const close = async (data, adminId) => {
   try {
     await client.query("BEGIN");
 
+    // Guarda de concurrencia (#48, legacy): cash_registers no tiene índice
+    // único por fecha. Se serializa por fecha con un advisory lock
+    // transaccional y se re-verifica dentro de la transacción.
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext('cash_registers.close'), hashtext($1::text))",
+      [registerDate],
+    );
+    const dup = await client.query(
+      "SELECT 1 FROM cash_registers WHERE register_date = $1 LIMIT 1",
+      [registerDate],
+    );
+    if (dup.rowCount > 0)
+      throw {
+        status: 409,
+        message: `Ya existe un cierre de caja para el ${registerDate}.`,
+      };
+
     const register = await queries.create(client, {
       registerDate,
       cashAmount,
@@ -168,7 +185,9 @@ const getSessionMovements = async (cashSessionId) =>
  * @returns {Promise<object>} Conversión creada.
  */
 const createConversion = async (data, adminId) => {
-  const registerDate = data.register_date || (await getActiveJornadaDate());
+  // #119: la conversión se imputa a la jornada activa; se ignora register_date
+  // para no guardar una fecha distinta de la caja a la que se asocia.
+  const registerDate = await getActiveJornadaDate();
 
   const cashSessionsQueries = require("../cashSessions/cashSessions.queries");
   const cashAccountsQueries = require("../cashAccounts/cashAccounts.queries");
@@ -212,6 +231,14 @@ const createConversion = async (data, adminId) => {
           code: "INSUFFICIENT_BALANCE",
         };
       }
+      // Valida también el saldo del medio de origen (#93), bajo el mismo lock de la cuenta.
+      const cashAccountsService = require("../cashAccounts/cashAccounts.service");
+      try {
+        await cashAccountsService.assertMethodAvailable(client, account.id, sourceMethod, amount);
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      }
     } else {
       // DAILY: V4.3, la conversión se imputa a la caja activa de la jornada.
       // El chequeo de caja legacy cerrada solo aplica a esta rama — COMPANY
@@ -237,6 +264,28 @@ const createConversion = async (data, adminId) => {
         };
       }
       cashSessionId = activeSession.id;
+
+      // #117: el medio de origen tiene que tener saldo suficiente en la caja.
+      const {
+        computeAvailableCash,
+        computeExpectedTransfer,
+      } = require("../cashSessions/cashSessions.calculations");
+      const totals = await cashSessionsQueries.computeSessionTotals(
+        activeSession.id,
+        client,
+      );
+      const available =
+        sourceMethod === "CASH"
+          ? computeAvailableCash(activeSession, totals)
+          : computeExpectedTransfer(totals);
+      if (amount > available) {
+        await client.query("ROLLBACK");
+        throw {
+          status: 409,
+          message: `El monto supera el saldo disponible en ${sourceMethod === "CASH" ? "efectivo" : "transferencia"} de la caja (${available.toFixed(2)}).`,
+          code: sourceMethod === "CASH" ? "INSUFFICIENT_CASH" : "INSUFFICIENT_TRANSFER",
+        };
+      }
     }
 
     const conversion = await queries.createConversion(client, {
