@@ -111,6 +111,7 @@ const run = async () => {
   );
 
   let ran = 0;
+  let failed = false;
 
   for (const file of files) {
     if (applied.has(file)) {
@@ -130,14 +131,20 @@ const run = async () => {
       console.log(`  ✅  ${file} aplicada correctamente.`);
       ran++;
     } catch (err) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {});
       console.error(`  ❌  Error en ${file}:`, err.message);
-      lockClient.release(true);
-      await pool.end();
-      process.exit(1);
+      failed = true;
     } finally {
+      // Liberar antes de pool.end(): end() espera a que vuelvan todos los clientes.
       client.release();
     }
+    if (failed) break;
+  }
+
+  if (failed) {
+    lockClient.release(true);
+    await pool.end();
+    process.exit(1);
   }
 
   console.log('');
