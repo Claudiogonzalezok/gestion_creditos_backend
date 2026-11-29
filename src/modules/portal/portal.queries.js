@@ -1,9 +1,10 @@
-const pool = require("../../config/db");
-const { IS_OVERDUE_DERIVED } = require("../../utils/installmentSql");
+const pool = require('../../config/db');
+const { IS_OVERDUE_DERIVED } = require('../../utils/installmentSql');
 
 /**
  * Resumen de cuenta del cliente:
  * - deuda total vigente
+ * - total pagado (todo lo pagado en las cuotas de créditos ACTIVE/SETTLED)
  * - conteo de cuotas por estado
  * - próximos vencimientos (30 días)
  * - resumen de créditos (activos, liquidados, total cuotas)
@@ -17,7 +18,9 @@ const getAccountSummary = async (customerId, graceDays = 0) => {
          COUNT(*) FILTER (WHERE i.status = 'PAID')                       AS paid_count,
          COUNT(*) FILTER (WHERE i.status IN ('PENDING','PARTIAL'))        AS pending_count,
          COUNT(*) FILTER (WHERE ${IS_OVERDUE_DERIVED('i', '$2')})         AS overdue_count,
-         COALESCE(SUM(i.amount_paid) FILTER (WHERE i.status = 'PAID'), 0) AS total_paid_amount,
+         -- Todo lo pagado, incluidos los pagos a cuenta de cuotas PARTIAL/OVERDUE y de
+         -- cuotas anuladas por cambio de plan (esa plata no pasa a otra cuota) (#125).
+         COALESCE(SUM(i.amount_paid), 0)                                 AS total_paid_amount,
          COALESCE(SUM(i.penalty_amount) FILTER (WHERE ${IS_OVERDUE_DERIVED('i', '$2')}), 0) AS pending_penalty_amount
        FROM installments i
        JOIN credits c ON c.id = i.credit_id

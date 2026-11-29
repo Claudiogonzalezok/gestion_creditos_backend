@@ -617,6 +617,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
        FROM credit_down_payments cdp
        LEFT JOIN users u ON u.id = cdp.approved_by
        WHERE cdp.cash_session_id = $1
+         AND cdp.payment_type IN ('DOWN_PAYMENT', 'PREPAID_INSTALLMENT')
 
        UNION ALL
 
@@ -640,6 +641,28 @@ const findMovementsBySessionId = async (cashSessionId) => {
        FROM cash_conversions cc
        LEFT JOIN users u ON u.id = cc.created_by
        WHERE cc.cash_session_id = $1
+
+       UNION ALL
+
+       -- Drops activos: salen de la caja hacia Caja General (mismo criterio
+       -- que computeSessionTotals: los revertidos no cuentan).
+       SELECT
+         d.id,
+         'Drop a ' || d.destination || COALESCE(' · ' || d.reason, '') AS concepto,
+         d.performed_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'EGRESO' AS tipo,
+         d.amount::float8 AS monto,
+         CASE d.payment_method
+           WHEN 'CASH' THEN 'EFECTIVO'
+           WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
+           ELSE d.payment_method
+         END AS metodo_pago,
+         NULL::uuid AS credit_id
+       FROM cash_session_drops d
+       LEFT JOIN users u ON u.id = d.performed_by
+       WHERE d.cash_session_id = $1
+         AND d.status = 'ACTIVE'
 
        UNION ALL
 
