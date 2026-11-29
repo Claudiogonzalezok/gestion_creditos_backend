@@ -319,7 +319,7 @@ const getUpcomingReport = async (days = 30) => {
      FROM installments i
      JOIN credits c ON c.id = i.credit_id
      WHERE c.status = 'ACTIVE'
-       AND i.status  = 'PENDING'
+       AND i.status IN ('PENDING', 'PARTIAL')
        AND i.due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + ($1 - 1)`,
     [n],
   );
@@ -332,7 +332,7 @@ const getUpcomingReport = async (days = 30) => {
      FROM installments i
      JOIN credits c ON c.id = i.credit_id
      WHERE c.status = 'ACTIVE'
-       AND i.status  = 'PENDING'
+       AND i.status IN ('PENDING', 'PARTIAL')
        AND i.due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + ($1 - 1)
      GROUP BY i.due_date
      ORDER BY i.due_date`,
@@ -353,7 +353,7 @@ const getUpcomingReport = async (days = 30) => {
      JOIN customers cu ON cu.id = c.customer_id
      LEFT JOIN users u ON u.id  = cu.assigned_collector_id
      WHERE c.status = 'ACTIVE'
-       AND i.status  = 'PENDING'
+       AND i.status IN ('PENDING', 'PARTIAL')
        AND i.due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + ($1 - 1)
      GROUP BY cu.id, cu.full_name, cu.phone, u.full_name
      ORDER BY next_due_date, expected_amount DESC`,
@@ -437,7 +437,7 @@ const getSummaryReport = async (graceDays, jornadaDate) => {
        FROM installments i
        JOIN credits c ON c.id = i.credit_id
        WHERE c.status = 'ACTIVE'
-         AND i.status = 'PENDING'
+         AND i.status IN ('PENDING', 'PARTIAL')
          AND i.due_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 6
      ),
      active_credits AS (
@@ -601,6 +601,7 @@ const getCashMovementsReport = async (cashSessionId) => {
   const result = await pool.query(
     `WITH movements AS (
        SELECT p.id, 'COBRO' AS type, p.approved_at AS occurred_at,
+               (CASE WHEN COALESCE(p.is_reversal, FALSE) THEN -1 ELSE 1 END * p.amount_cash)::float8 AS amount_cash, (CASE WHEN COALESCE(p.is_reversal, FALSE) THEN -1 ELSE 1 END * p.amount_transfer)::float8 AS amount_transfer,
                p.cash_session_id,
                -- Las reversiones restan, igual que en computeSessionTotals.
                (CASE WHEN COALESCE(p.is_reversal, FALSE) THEN -p.amount_received
@@ -636,6 +637,7 @@ const getCashMovementsReport = async (cashSessionId) => {
        UNION ALL
 
         SELECT dp.id, 'ENGANCHE' AS type, dp.created_at AS occurred_at,
+               dp.amount_cash::float8 AS amount_cash, dp.amount_transfer::float8 AS amount_transfer,
                dp.cash_session_id, dp.amount::float8 AS amount,
                dp.payment_method,
                'Enganche · ' || c.full_name AS description,
@@ -668,6 +670,7 @@ const getCashMovementsReport = async (cashSessionId) => {
        UNION ALL
 
         SELECT e.id, 'GASTO' AS type, e.created_at AS occurred_at,
+               (CASE WHEN e.payment_method = 'CASH' THEN e.amount ELSE 0 END)::float8 AS amount_cash, (CASE WHEN e.payment_method = 'TRANSFER' THEN e.amount ELSE 0 END)::float8 AS amount_transfer,
                e.cash_session_id, e.amount::float8 AS amount,
                e.payment_method, e.description,
                u.full_name AS performed_by_name,
@@ -689,6 +692,7 @@ const getCashMovementsReport = async (cashSessionId) => {
        UNION ALL
 
         SELECT d.id, 'DROP' AS type, d.performed_at AS occurred_at,
+               (CASE WHEN d.payment_method = 'CASH' THEN d.amount ELSE 0 END)::float8 AS amount_cash, (CASE WHEN d.payment_method = 'TRANSFER' THEN d.amount ELSE 0 END)::float8 AS amount_transfer,
                d.cash_session_id, d.amount::float8 AS amount,
                d.payment_method,
                'Drop a ' || d.destination
@@ -714,6 +718,7 @@ const getCashMovementsReport = async (cashSessionId) => {
 
         -- Ingresos manuales a la caja: suman al esperado (computeSessionTotals).
         SELECT mi.id, 'INGRESO_MANUAL' AS type, mi.created_at AS occurred_at,
+               mi.amount_cash::float8 AS amount_cash, mi.amount_transfer::float8 AS amount_transfer,
                mi.cash_session_id, mi.amount::float8 AS amount,
                mi.payment_method, mi.description,
                u.full_name AS performed_by_name,
@@ -733,6 +738,7 @@ const getCashMovementsReport = async (cashSessionId) => {
        UNION ALL
 
         SELECT cv.id, 'CONVERSION' AS type, cv.created_at AS occurred_at,
+               (CASE WHEN cv.source_method = 'CASH' THEN -cv.amount WHEN cv.target_method = 'CASH' THEN cv.amount ELSE 0 END)::float8 AS amount_cash, (CASE WHEN cv.source_method = 'TRANSFER' THEN -cv.amount WHEN cv.target_method = 'TRANSFER' THEN cv.amount ELSE 0 END)::float8 AS amount_transfer,
                cv.cash_session_id, cv.amount::float8 AS amount,
                cv.source_method || '_' || cv.target_method AS payment_method,
                COALESCE(cv.notes, 'Conversión ' || cv.source_method || ' → ' || cv.target_method) AS description,
@@ -755,6 +761,7 @@ const getCashMovementsReport = async (cashSessionId) => {
 
         -- Desembolso de préstamos (LOAN) desde la caja: egreso en efectivo (#127).
         SELECT cr.id, 'PRESTAMO' AS type, cr.approved_at AS occurred_at,
+               cr.total_amount::float8 AS amount_cash, 0::float8 AS amount_transfer,
                cr.disbursement_cash_session_id AS cash_session_id,
                cr.total_amount::float8 AS amount,
                'CASH' AS payment_method,
@@ -779,6 +786,7 @@ const getCashMovementsReport = async (cashSessionId) => {
 
         -- Devolución en efectivo del sobrepago por cambio de plan (#127).
         SELECT pc.id, 'REINTEGRO' AS type, pc.executed_at AS occurred_at,
+               pc.excess_amount::float8 AS amount_cash, 0::float8 AS amount_transfer,
                pc.refund_cash_session_id AS cash_session_id,
                pc.excess_amount::float8 AS amount,
                'CASH' AS payment_method,
@@ -800,7 +808,7 @@ const getCashMovementsReport = async (cashSessionId) => {
           LEFT JOIN users u ON u.id = pc.executed_by
          WHERE pc.excess_disposition = 'REFUND' AND pc.refund_cash_session_id IS NOT NULL
      )
-     SELECT m.id, m.type, m.occurred_at, m.cash_session_id,
+     SELECT m.id, m.type, m.occurred_at, m.amount_cash, m.amount_transfer, m.cash_session_id,
             bd.business_date::text AS business_date, b.name AS branch_name,
              cs.shift_label, m.amount, m.payment_method, m.description,
              m.performed_by_name, m.transfer_reference, m.customer_id,
@@ -876,9 +884,28 @@ const getGeneralCashMovementsReport = async (dateFrom, dateTo) => {
     [dateFrom, dateTo],
   );
 
+  // Las conversiones COMPANY no generan movimiento pero mueven el saldo por
+  // método (computeTransferBalance): se listan aparte con el delta con signo.
+  const conversionsResult = await pool.query(
+    `SELECT
+       c.id, c.source_method, c.target_method,
+       c.amount::float8 AS amount,
+       (CASE WHEN c.source_method = 'CASH' THEN -c.amount ELSE c.amount END)::float8 AS amount_cash,
+       (CASE WHEN c.source_method = 'TRANSFER' THEN -c.amount ELSE c.amount END)::float8 AS amount_transfer,
+       c.notes, c.created_at,
+       u.full_name AS performed_by_name
+     FROM cash_conversions c
+     LEFT JOIN users u ON u.id = c.created_by
+     WHERE c.criteria = 'COMPANY'
+       AND c.created_at::date BETWEEN $1::date AND $2::date
+     ORDER BY c.created_at DESC`,
+    [dateFrom, dateTo],
+  );
+
   return {
     summary: summaryResult.rows[0],
     rows: detailResult.rows,
+    conversions: conversionsResult.rows,
   };
 };
 

@@ -1,5 +1,5 @@
-const pool = require("../../config/db");
-const { runListQuery } = require("../../utils/pagination");
+const pool = require('../../config/db');
+const { runListQuery } = require('../../utils/pagination');
 
 // ── Comisiones ────────────────────────────────────────────────
 
@@ -57,10 +57,7 @@ const getPendingIds = async (client, userId) => {
 
 const markCommissionsPaid = async (client, ids) => {
   if (!ids.length) return;
-  await client.query(
-    `UPDATE commissions SET status = 'PAID' WHERE id = ANY($1::uuid[])`,
-    [ids],
-  );
+  await client.query(`UPDATE commissions SET status = 'PAID' WHERE id = ANY($1::uuid[])`, [ids]);
 };
 
 // Sueldo fijo activo del usuario
@@ -151,7 +148,8 @@ const findLiquidations = async ({ userId } = {}) => {
   return (await pool.query(q, params)).rows;
 };
 
-// Resumen de lo pendiente de liquidar para cada usuario activo.
+// Resumen de lo pendiente de liquidar: todo usuario con comisiones PENDING y
+// los usuarios activos con sueldo sin liquidar en la semana.
 // Muestra todas las comisiones PENDING (puede abarcar varios ciclos si no se liquidó el lunes anterior).
 const getWeeklySummary = async () => {
   const r = await pool.query(
@@ -166,12 +164,15 @@ const getWeeklySummary = async () => {
      FROM users u
      LEFT JOIN commissions cm ON cm.user_id = u.id AND cm.status = 'PENDING'
      LEFT JOIN salaries s     ON s.user_id  = u.id AND s.active = true
-     WHERE u.status = 'ACTIVE'
-       AND u.role IN ('SELLER','COLLECTOR','SELLER_COLLECTOR')
-       AND (
+     -- Comisiones PENDING: se muestran siempre (igual que en findCommissions),
+     -- aunque el usuario esté inactivo o haya cambiado de rol. La fila de solo
+     -- sueldo sigue limitada a usuarios activos con rol de venta/cobranza.
+     WHERE (
          cm.id IS NOT NULL
          OR (
-           s.id IS NOT NULL
+           u.status = 'ACTIVE'
+           AND u.role IN ('SELLER','COLLECTOR','SELLER_COLLECTOR')
+           AND s.id IS NOT NULL
            AND NOT EXISTS (
              SELECT 1 FROM commission_liquidations cl
              WHERE cl.user_id = u.id

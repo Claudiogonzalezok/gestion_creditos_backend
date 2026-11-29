@@ -88,7 +88,11 @@ const findCredits = async (customerId, graceDays = 0) => {
        (SELECT i2.amount_due::float8 FROM installments i2
         WHERE i2.credit_id = c.id AND i2.status IN ('PENDING','OVERDUE','PARTIAL')
         ORDER BY i2.due_date ASC LIMIT 1)                           AS next_due_amount,
-       COALESCE(SUM(i.amount_due), 0)::float8               AS total_to_return,
+       -- Cuotas vigentes: excluye anuladas por cambio de plan y castigadas, igual que
+       -- la vista del vendedor (credit-detail.component.ts totalToReturn).
+       COALESCE(SUM(i.amount_due)
+                FILTER (WHERE i.status NOT IN ('PLAN_CHANGE_CANCELLED','WRITTEN_OFF')), 0)::float8
+                                                            AS total_to_return,
        -- Mismo cálculo que total_owed del resumen y que el detalle (#98).
        COALESCE(SUM(i.amount_paid), 0)::float8              AS amount_paid,
        COALESCE(SUM(i.amount_due - i.amount_paid)
