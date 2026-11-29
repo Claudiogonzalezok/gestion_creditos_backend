@@ -20,8 +20,8 @@
 //   "Bloque D — IMP-1 + IMP-8") y reporte final tras este commit.
 // ═══════════════════════════════════════════════════════════════════════════
 
-const pool = require("../../config/db");
-const { movementConceptCase } = require("../../utils/movementConcept");
+const pool = require('../../config/db');
+const { movementConceptCase } = require('../../utils/movementConcept');
 
 // ── Dashboard del día — única query con CTEs ──────────────────
 /**
@@ -314,10 +314,9 @@ const findUnclosedJornadaDate = async (today) => {
 
 // ── Verifica si ya existe un cierre para la fecha ─────────────
 const findByDate = async (date) => {
-  const r = await pool.query(
-    `SELECT id FROM cash_registers WHERE register_date = $1::date`,
-    [date],
-  );
+  const r = await pool.query(`SELECT id FROM cash_registers WHERE register_date = $1::date`, [
+    date,
+  ]);
   return r.rows[0] || null;
 };
 
@@ -368,14 +367,10 @@ const findById = async (id) => {
   const register = registerResult.rows[0];
   if (!register) return null;
 
-  const [
-    paymentsResult,
-    downPaymentsResult,
-    liquidationsResult,
-    expensesResult,
-  ] = await Promise.all([
-    pool.query(
-      `SELECT p.id, p.amount_received::float8, p.payment_method,
+  const [paymentsResult, downPaymentsResult, liquidationsResult, expensesResult] =
+    await Promise.all([
+      pool.query(
+        `SELECT p.id, p.amount_received::float8, p.payment_method,
               p.transfer_reference, p.approved_at,
               cu.full_name          AS customer_name,
               u.full_name           AS collector_name,
@@ -388,10 +383,10 @@ const findById = async (id) => {
        WHERE p.status = 'APPROVED'
          AND p.approved_at::date = $1::date
        ORDER BY p.approved_at`,
-      [register.register_date],
-    ),
-    pool.query(
-      `SELECT cdp.id, cdp.amount::float8, cdp.payment_method,
+        [register.register_date],
+      ),
+      pool.query(
+        `SELECT cdp.id, cdp.amount::float8, cdp.payment_method,
               cdp.transfer_reference, cdp.payment_type, cdp.created_at,
               cu.full_name AS customer_name,
               u.full_name  AS approved_by_name
@@ -402,10 +397,10 @@ const findById = async (id) => {
         WHERE cdp.register_date = $1::date
           AND cdp.payment_type = 'DOWN_PAYMENT'
         ORDER BY cdp.created_at`,
-      [register.register_date],
-    ),
-    pool.query(
-      `SELECT cl.id, cl.total_paid::float8, cl.commissions_total::float8,
+        [register.register_date],
+      ),
+      pool.query(
+        `SELECT cl.id, cl.total_paid::float8, cl.commissions_total::float8,
               cl.salary_amount::float8, cl.payment_method,
               cl.transfer_reference, cl.paid_at,
               u.full_name AS employee_name
@@ -413,19 +408,19 @@ const findById = async (id) => {
        JOIN users u ON u.id = cl.user_id
        WHERE cl.cash_register_id = $1
        ORDER BY cl.paid_at`,
-      [id],
-    ),
-    pool.query(
-      `SELECT e.id, e.amount::float8, e.description, e.payment_method,
+        [id],
+      ),
+      pool.query(
+        `SELECT e.id, e.amount::float8, e.description, e.payment_method,
               e.transfer_reference, e.created_at,
               u.full_name AS created_by_name
        FROM expenses e
        JOIN users u ON u.id = e.created_by
        WHERE e.register_date = $1::date
        ORDER BY e.created_at`,
-      [register.register_date],
-    ),
-  ]);
+        [register.register_date],
+      ),
+    ]);
 
   return {
     ...register,
@@ -501,16 +496,7 @@ const linkLiquidations = async (/* client, cashRegisterId, date */) => {
  */
 const createConversion = async (
   client,
-  {
-    registerDate,
-    criteria,
-    sourceMethod,
-    targetMethod,
-    amount,
-    notes,
-    createdBy,
-    cashSessionId,
-  },
+  { registerDate, criteria, sourceMethod, targetMethod, amount, notes, createdBy, cashSessionId },
 ) => {
   const r = await client.query(
     `INSERT INTO cash_conversions
@@ -551,7 +537,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
      FROM (
        SELECT
          p.id,
-         ${movementConceptCase("p", "cr")} AS concepto,
+         ${movementConceptCase('p', 'cr')} AS concepto,
          p.approved_at AS fecha_hora,
          COALESCE(approver.full_name, collector.full_name, 'Sistema') AS responsable,
          CASE WHEN COALESCE(p.is_reversal, FALSE) THEN 'EGRESO' ELSE 'INGRESO' END AS tipo,
