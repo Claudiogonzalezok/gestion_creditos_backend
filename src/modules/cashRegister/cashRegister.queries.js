@@ -92,7 +92,9 @@ const getJornadaTotals = async (date) => {
   );
 
   const grossCash =
-    t.collections_payments_cash + t.collections_down_payments_cash + t.collections_manual_incomes_cash;
+    t.collections_payments_cash +
+    t.collections_down_payments_cash +
+    t.collections_manual_incomes_cash;
   const grossTransfer =
     t.collections_payments_transfer +
     t.collections_down_payments_transfer +
@@ -210,42 +212,6 @@ const getPreClose = async (date) => {
   };
 };
 
-// ── Jornada comercial activa ──────────────────────────────────
-/**
- * Busca la fecha más reciente con actividad financiera que no tiene cierre de caja.
- * Permite determinar la jornada comercial activa cuando se trabaja pasada la medianoche.
- * Busca hasta 14 días atrás desde la fecha de referencia.
- * @param {string} today - Fecha de referencia YYYY-MM-DD.
- * @returns {Promise<string|null>} Fecha YYYY-MM-DD de la jornada activa, o null si no hay actividad abierta.
- */
-const findUnclosedJornadaDate = async (today) => {
-  const r = await pool.query(
-    `SELECT MAX(activity_date)::text AS jornada_date
-     FROM (
-       SELECT created_at::date AS activity_date
-       FROM payments
-       WHERE status != 'REJECTED'
-         AND created_at::date BETWEEN ($1::date - INTERVAL '14 days') AND $1::date
-       UNION ALL
-       SELECT register_date
-       FROM credit_down_payments
-       WHERE payment_type = 'DOWN_PAYMENT'
-         AND register_date BETWEEN ($1::date - INTERVAL '14 days') AND $1::date
-       UNION ALL
-       SELECT register_date
-       FROM expenses
-       WHERE register_date BETWEEN ($1::date - INTERVAL '14 days') AND $1::date
-     ) t
-     WHERE activity_date NOT IN (
-       SELECT register_date::date
-       FROM cash_registers
-       WHERE register_date >= ($1::date - INTERVAL '14 days')
-     )`,
-    [today],
-  );
-  return r.rows[0]?.jornada_date || null;
-};
-
 // ── Verifica si ya existe un cierre para la fecha ─────────────
 const findByDate = async (date) => {
   const r = await pool.query(`SELECT id FROM cash_registers WHERE register_date = $1::date`, [
@@ -305,10 +271,15 @@ const findById = async (id) => {
   // que los totales. Las reversiones se listan en negativo.
   const sessionIds = await findSessionIdsByDate(register.register_date);
 
-  const [paymentsResult, downPaymentsResult, expensesResult, manualIncomesResult, conversionsResult] =
-    await Promise.all([
-      pool.query(
-        `SELECT p.id,
+  const [
+    paymentsResult,
+    downPaymentsResult,
+    expensesResult,
+    manualIncomesResult,
+    conversionsResult,
+  ] = await Promise.all([
+    pool.query(
+      `SELECT p.id,
               (CASE WHEN p.is_reversal THEN -p.amount_received ELSE p.amount_received END)::float8 AS amount_received,
               (CASE WHEN p.is_reversal THEN -p.amount_cash ELSE p.amount_cash END)::float8 AS amount_cash,
               (CASE WHEN p.is_reversal THEN -p.amount_transfer ELSE p.amount_transfer END)::float8 AS amount_transfer,
@@ -325,10 +296,10 @@ const findById = async (id) => {
        WHERE p.status = 'APPROVED'
          AND p.cash_session_id = ANY($1::uuid[])
        ORDER BY p.approved_at`,
-        [sessionIds],
-      ),
-      pool.query(
-        `SELECT cdp.id, cdp.amount::float8, cdp.payment_method,
+      [sessionIds],
+    ),
+    pool.query(
+      `SELECT cdp.id, cdp.amount::float8, cdp.payment_method,
               cdp.transfer_reference, cdp.payment_type, cdp.created_at,
               cu.full_name AS customer_name,
               u.full_name  AS approved_by_name
@@ -339,39 +310,39 @@ const findById = async (id) => {
         WHERE cdp.cash_session_id = ANY($1::uuid[])
           AND cdp.payment_type IN ('DOWN_PAYMENT', 'PREPAID_INSTALLMENT')
         ORDER BY cdp.created_at`,
-        [sessionIds],
-      ),
-      pool.query(
-        `SELECT e.id, e.amount::float8, e.description, e.payment_method,
+      [sessionIds],
+    ),
+    pool.query(
+      `SELECT e.id, e.amount::float8, e.description, e.payment_method,
               e.transfer_reference, e.created_at,
               u.full_name AS created_by_name
        FROM expenses e
        JOIN users u ON u.id = e.created_by
        WHERE e.cash_session_id = ANY($1::uuid[])
        ORDER BY e.created_at`,
-        [sessionIds],
-      ),
-      pool.query(
-        `SELECT mi.id, mi.amount::float8, mi.amount_cash::float8, mi.amount_transfer::float8,
+      [sessionIds],
+    ),
+    pool.query(
+      `SELECT mi.id, mi.amount::float8, mi.amount_cash::float8, mi.amount_transfer::float8,
               mi.payment_method, mi.description, mi.created_at,
               u.full_name AS created_by_name
        FROM cash_session_manual_incomes mi
        LEFT JOIN users u ON u.id = mi.created_by
        WHERE mi.cash_session_id = ANY($1::uuid[])
        ORDER BY mi.created_at`,
-        [sessionIds],
-      ),
-      pool.query(
-        `SELECT cc.id, cc.amount::float8, cc.source_method, cc.target_method,
+      [sessionIds],
+    ),
+    pool.query(
+      `SELECT cc.id, cc.amount::float8, cc.source_method, cc.target_method,
               cc.notes, cc.created_at,
               u.full_name AS created_by_name
        FROM cash_conversions cc
        LEFT JOIN users u ON u.id = cc.created_by
        WHERE cc.cash_session_id = ANY($1::uuid[])
        ORDER BY cc.created_at`,
-        [sessionIds],
-      ),
-    ]);
+      [sessionIds],
+    ),
+  ]);
 
   return {
     ...register,
@@ -689,7 +660,6 @@ module.exports = {
   getJornadaTotals,
   findSessionIdsByDate,
   findByDate,
-  findUnclosedJornadaDate,
   findAll,
   findById,
   create,
