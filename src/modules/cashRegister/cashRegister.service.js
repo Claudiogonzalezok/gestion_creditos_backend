@@ -9,12 +9,10 @@
 // Eliminación prevista en feat/cash-system-cleanup.
 // ═══════════════════════════════════════════════════════════════════════════
 
-const pool = require("../../config/db");
-const queries = require("./cashRegister.queries");
-const { localDate } = require("../../utils/date");
-const {
-  getActiveJornadaDate,
-} = require("../businessDays/businessDays.service");
+const pool = require('../../config/db');
+const queries = require('./cashRegister.queries');
+const { localDate } = require('../../utils/date');
+const { getActiveJornadaDate } = require('../businessDays/businessDays.service');
 
 const getDashboard = async (date) => {
   const target = date || (await getActiveJornadaDate());
@@ -45,7 +43,7 @@ const close = async (data, adminId) => {
   if (registerDate > today)
     throw {
       status: 422,
-      message: "No se puede cerrar una caja de fecha futura.",
+      message: 'No se puede cerrar una caja de fecha futura.',
     };
 
   const existing = await queries.findByDate(registerDate);
@@ -75,14 +73,14 @@ const close = async (data, adminId) => {
   const declaredCash = parseFloat(data.declared_cash);
   const difference = declaredCash - cashAmount; // arqueo real sobre efectivo neto
 
-  let differenceStatus = "EXACT";
-  if (difference > 0) differenceStatus = "SURPLUS";
-  if (difference < 0) differenceStatus = "SHORTAGE";
+  let differenceStatus = 'EXACT';
+  if (difference > 0) differenceStatus = 'SURPLUS';
+  if (difference < 0) differenceStatus = 'SHORTAGE';
 
   // Transacción: crear cierre y vincular liquidaciones de la fecha
   const client = await pool.connect();
   try {
-    await client.query("BEGIN");
+    await client.query('BEGIN');
 
     // Guarda de concurrencia (#48, legacy): cash_registers no tiene índice
     // único por fecha. Se serializa por fecha con un advisory lock
@@ -92,7 +90,7 @@ const close = async (data, adminId) => {
       [registerDate],
     );
     const dup = await client.query(
-      "SELECT 1 FROM cash_registers WHERE register_date = $1 LIMIT 1",
+      'SELECT 1 FROM cash_registers WHERE register_date = $1 LIMIT 1',
       [registerDate],
     );
     if (dup.rowCount > 0)
@@ -119,10 +117,10 @@ const close = async (data, adminId) => {
     // enlazadas al cierre legacy de cash_registers — eso producía un cierre
     // "apropiado" de movimientos que ya estaban imputados a cash_account_movements.
 
-    await client.query("COMMIT");
+    await client.query('COMMIT');
     return register;
   } catch (err) {
-    await client.query("ROLLBACK");
+    await client.query('ROLLBACK');
     throw err;
   } finally {
     client.release();
@@ -165,148 +163,29 @@ const getAll = async (filters) => queries.findAll(filters);
 
 const getById = async (id) => {
   const register = await queries.findById(id);
-  if (!register)
-    throw { status: 404, message: "Cierre de caja no encontrado." };
+  if (!register) throw { status: 404, message: 'Cierre de caja no encontrado.' };
   return register;
 };
 
+// #150: la lógica vive en cashSessions.service (modelo V4). Estos wrappers
+// mantienen vivas las rutas legacy hasta que el frontend migre.
+
 /**
- * Obtiene los movimientos normalizados de una caja operativa.
+ * @deprecated Usar cashSessions.service.getSessionMovements.
  * @param {string} cashSessionId - ID de cash_sessions.
  * @returns {Promise<object[]>} Movimientos unificados de la sesión.
  */
-const getSessionMovements = async (cashSessionId) =>
-  queries.findMovementsBySessionId(cashSessionId);
+const getSessionMovements = (cashSessionId) =>
+  require('../cashSessions/cashSessions.service').getSessionMovements(cashSessionId);
 
 /**
- * Registra una conversión interna entre efectivo y transferencia para la jornada activa.
+ * @deprecated Usar cashSessions.service.createConversion.
  * @param {object} data - Datos de conversión enviados por el cliente.
  * @param {string} adminId - Usuario ADMIN que ejecuta la conversión.
  * @returns {Promise<object>} Conversión creada.
  */
-const createConversion = async (data, adminId) => {
-  // #119: la conversión se imputa a la jornada activa; se ignora register_date
-  // para no guardar una fecha distinta de la caja a la que se asocia.
-  const registerDate = await getActiveJornadaDate();
-
-  const cashSessionsQueries = require("../cashSessions/cashSessions.queries");
-  const cashAccountsQueries = require("../cashAccounts/cashAccounts.queries");
-
-  const amount = parseFloat(data.amount);
-  if (!Number.isFinite(amount) || amount <= 0)
-    throw {
-      status: 422,
-      message: "El monto de conversión debe ser mayor a 0.",
-    };
-
-  const sourceMethod = data.source_method;
-  const targetMethod = sourceMethod === "CASH" ? "TRANSFER" : "CASH";
-  const criteria = data.criteria;
-
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-
-    let cashSessionId = null;
-    if (criteria === "COMPANY") {
-      // COMPANY: la conversión es plata de Caja General, no de la caja activa.
-      // current_balance es un pool único (no separa efectivo/transferencia),
-      // así que una conversión CASH<->TRANSFER tiene delta neto 0 sobre él —
-      // no se inserta movimiento en cash_account_movements, solo se valida
-      // que el monto no supere el saldo disponible.
-      const account = await cashAccountsQueries.findGeneralCashAccount(client);
-      if (!account) {
-        await client.query("ROLLBACK");
-        throw {
-          status: 409,
-          message: "No existe una Caja General activa.",
-          code: "NO_GENERAL_CASH_ACCOUNT",
-        };
-      }
-      if (amount > account.current_balance) {
-        await client.query("ROLLBACK");
-        throw {
-          status: 409,
-          message: `Saldo insuficiente en Caja General. Saldo actual: ${account.current_balance}. Monto requerido: ${amount}.`,
-          code: "INSUFFICIENT_BALANCE",
-        };
-      }
-      // Valida también el saldo del medio de origen (#93), bajo el mismo lock de la cuenta.
-      const cashAccountsService = require("../cashAccounts/cashAccounts.service");
-      try {
-        await cashAccountsService.assertMethodAvailable(client, account.id, sourceMethod, amount);
-      } catch (e) {
-        await client.query("ROLLBACK");
-        throw e;
-      }
-    } else {
-      // DAILY: V4.3, la conversión se imputa a la caja activa de la jornada.
-      // El chequeo de caja legacy cerrada solo aplica a esta rama — COMPANY
-      // no depende de la jornada en absoluto (mismo patrón que expenses.service.create).
-      const existing = await queries.findByDate(registerDate);
-      if (existing) {
-        await client.query("ROLLBACK");
-        throw {
-          status: 409,
-          message: `La caja del ${registerDate} ya está cerrada. No se pueden registrar conversiones.`,
-        };
-      }
-
-      const activeSession =
-        await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
-      if (!activeSession) {
-        await client.query("ROLLBACK");
-        throw {
-          status: 409,
-          message:
-            "No hay caja operativa abierta. Abrí una caja para registrar conversiones.",
-          code: "NO_ACTIVE_SESSION",
-        };
-      }
-      cashSessionId = activeSession.id;
-
-      // #117: el medio de origen tiene que tener saldo suficiente en la caja.
-      const {
-        computeAvailableCash,
-        computeExpectedTransfer,
-      } = require("../cashSessions/cashSessions.calculations");
-      const totals = await cashSessionsQueries.computeSessionTotals(
-        activeSession.id,
-        client,
-      );
-      const available =
-        sourceMethod === "CASH"
-          ? computeAvailableCash(activeSession, totals)
-          : computeExpectedTransfer(totals);
-      if (amount > available) {
-        await client.query("ROLLBACK");
-        throw {
-          status: 409,
-          message: `El monto supera el saldo disponible en ${sourceMethod === "CASH" ? "efectivo" : "transferencia"} de la caja (${available.toFixed(2)}).`,
-          code: sourceMethod === "CASH" ? "INSUFFICIENT_CASH" : "INSUFFICIENT_TRANSFER",
-        };
-      }
-    }
-
-    const conversion = await queries.createConversion(client, {
-      registerDate,
-      criteria,
-      sourceMethod,
-      targetMethod,
-      amount,
-      notes: data.notes,
-      cashSessionId,
-      createdBy: adminId,
-    });
-    await client.query("COMMIT");
-    return conversion;
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
-  }
-};
+const createConversion = (data, adminId) =>
+  require('../cashSessions/cashSessions.service').createConversion(data, adminId);
 
 module.exports = {
   getDashboard,
