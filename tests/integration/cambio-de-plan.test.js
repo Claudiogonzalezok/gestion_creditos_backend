@@ -4,29 +4,29 @@
 // y —crítico— que las cuotas PLAN_CHANGE_CANCELLED queden EXCLUIDAS del saldo
 // pendiente (getTotalPendingBalance), que es el riesgo principal de la feature.
 
-const { pool, setupTestSuite, preserveTable } = require("./helpers/db");
+const { pool, setupTestSuite, preserveTable } = require('./helpers/db');
 const {
   createUserFixture,
   createCreditFixture,
   createInstallmentFixture,
-} = require("./helpers/fixtures");
-const creditsService = require("../../src/modules/credits/credits.service");
-const paymentsQueries = require("../../src/modules/payments/payments.queries");
-const { today } = require("./helpers/dates");
+} = require('./helpers/fixtures');
+const creditsService = require('../../src/modules/credits/credits.service');
+const paymentsQueries = require('../../src/modules/payments/payments.queries');
+const { today } = require('./helpers/dates');
 
-preserveTable("interest_rates");
+preserveTable('interest_rates');
 setupTestSuite();
 
 // Crea un crédito LOAN ACTIVE de 6 cuotas (100000 capital, 20%) con `paid`
 // cuotas pagadas (20000 c/u). Inserta la tasa del plan destino (3 cuotas, 10%).
 const setupCredit = async ({ paid = 2 } = {}) => {
   const credit = await createCreditFixture({
-    type: "LOAN",
+    type: 'LOAN',
     total_amount: 100000,
     installments_count: 6,
-    payment_frequency: "MONTHLY",
+    payment_frequency: 'MONTHLY',
     interest_rate: 0.2,
-    status: "ACTIVE",
+    status: 'ACTIVE',
   });
   const installments = [];
   for (let n = 1; n <= 6; n++) {
@@ -35,10 +35,10 @@ const setupCredit = async ({ paid = 2 } = {}) => {
         credit_id: credit.id,
         installment_number: n,
         due_date: today(),
-        payment_frequency: "MONTHLY",
+        payment_frequency: 'MONTHLY',
         original_amount: 20000,
         amount_paid: n <= paid ? 20000 : 0,
-        status: n <= paid ? "PAID" : "PENDING",
+        status: n <= paid ? 'PAID' : 'PENDING',
       }),
     );
   }
@@ -56,14 +56,14 @@ const setupCredit = async ({ paid = 2 } = {}) => {
   return { credit, installments };
 };
 
-describe("changePlan — ejecución contra DB", () => {
-  it("deja una cuota viva con el saldo recalculado y anula las futuras", async () => {
-    const admin = await createUserFixture({ role: "ADMIN" });
+describe('changePlan — ejecución contra DB', () => {
+  it('deja una cuota viva con el saldo recalculado y anula las futuras', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
     const { credit, installments } = await setupCredit({ paid: 2 });
 
     const r = await creditsService.changePlan(
       credit.id,
-      { reason: "Cliente pidió plan más corto" },
+      { reason: 'Cliente pidió plan más corto' },
       admin.id,
     );
 
@@ -87,21 +87,21 @@ describe("changePlan — ejecución contra DB", () => {
       `SELECT status FROM installments WHERE credit_id = $1 AND installment_number > 3`,
       [credit.id],
     );
-    expect(cancelled.rows.every((x) => x.status === "PLAN_CHANGE_CANCELLED")).toBe(true);
+    expect(cancelled.rows.every((x) => x.status === 'PLAN_CHANGE_CANCELLED')).toBe(true);
 
     // Cuotas pagadas intactas.
     const paid = await pool.query(
       `SELECT status, amount_paid::float8 FROM installments WHERE credit_id = $1 AND installment_number <= 2`,
       [credit.id],
     );
-    expect(paid.rows.every((x) => x.status === "PAID" && x.amount_paid === 20000)).toBe(true);
+    expect(paid.rows.every((x) => x.status === 'PAID' && x.amount_paid === 20000)).toBe(true);
 
     // Crédito sigue ACTIVE y su plan vigente refleja el nuevo (3 cuotas, 10%).
     const c = await pool.query(
       `SELECT status, installments_count, interest_rate::float8 FROM credits WHERE id = $1`,
       [credit.id],
     );
-    expect(c.rows[0].status).toBe("ACTIVE");
+    expect(c.rows[0].status).toBe('ACTIVE');
     expect(c.rows[0].installments_count).toBe(3);
     expect(c.rows[0].interest_rate).toBe(0.1);
     const audit = await pool.query(
@@ -113,27 +113,27 @@ describe("changePlan — ejecución contra DB", () => {
     expect(audit.rows[0].credit_cancelled).toBe(false);
   });
 
-  it("saldo ≤ 0: cancela el crédito y deja saldo pendiente en 0", async () => {
-    const admin = await createUserFixture({ role: "ADMIN" });
+  it('saldo ≤ 0: cancela el crédito y deja saldo pendiente en 0', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
     // 5 pagadas (100000) de 6; plan destino 6 no es más corto → usamos otro caso:
     // forzamos tasa 0% en el plan destino para que el saldo dé 0.
     const credit = await createCreditFixture({
-      type: "LOAN",
+      type: 'LOAN',
       total_amount: 100000,
       installments_count: 6,
-      payment_frequency: "MONTHLY",
+      payment_frequency: 'MONTHLY',
       interest_rate: 0.2,
-      status: "ACTIVE",
+      status: 'ACTIVE',
     });
     for (let n = 1; n <= 6; n++) {
       await createInstallmentFixture({
         credit_id: credit.id,
         installment_number: n,
         due_date: today(),
-        payment_frequency: "MONTHLY",
+        payment_frequency: 'MONTHLY',
         original_amount: 30000,
         amount_paid: n <= 4 ? 30000 : 0, // pagó 120000 en 4 cuotas
-        status: n <= 4 ? "PAID" : "PENDING",
+        status: n <= 4 ? 'PAID' : 'PENDING',
       });
     }
     // plan destino = 5 cuotas, tasa 10% → nuevo_total 110000 − pagado 120000 = -10000 (≤ 0)
@@ -148,19 +148,18 @@ describe("changePlan — ejecución contra DB", () => {
     // Saldo −10000: el cliente debe elegir el destino del excedente (#45).
     const r = await creditsService.changePlan(
       credit.id,
-      { excess_disposition: "CREDIT_BALANCE" },
+      { excess_disposition: 'CREDIT_BALANCE' },
       admin.id,
     );
 
     expect(r.creditWillBeSettled).toBe(true);
     expect(r.newBalance).toBe(-10000);
 
-    const c = await pool.query(
-      `SELECT status, settlement_type FROM credits WHERE id = $1`,
-      [credit.id],
-    );
-    expect(c.rows[0].status).toBe("SETTLED");
-    expect(c.rows[0].settlement_type).toBe("PLAN_CHANGE");
+    const c = await pool.query(`SELECT status, settlement_type FROM credits WHERE id = $1`, [
+      credit.id,
+    ]);
+    expect(c.rows[0].status).toBe('SETTLED');
+    expect(c.rows[0].settlement_type).toBe('PLAN_CHANGE');
 
     const pending = await paymentsQueries.getTotalPendingBalance(credit.id);
     expect(pending).toBe(0);
