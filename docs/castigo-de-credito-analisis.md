@@ -103,7 +103,7 @@ Se apoya casi entero en el patrón existente de refinanciación:
 ## 6. Riesgos y decisiones de negocio (a validar)
 1. **¿Reversible?** Si el cliente reaparece y paga (recovery), ¿se puede "des-castigar"? Recomiendo **no en V1** (recovery = 2da etapa); diseñar como **definitivo** pero dejando la puerta abierta (la auditoría permite reconstruir).
 2. **¿Se bloquean pagos sobre un crédito WRITTEN_OFF?** Recomiendo **sí** (está retirado de cobranza). Recovery sería la excepción de la 2da etapa.
-3. **Comisión del vendedor (SALE):** ¿castigar revierte la comisión ya devengada? Hoy la mora SALE genera comisión negativa (REVERSED). El castigo podría hacer algo análogo. **Decisión de negocio**; por defecto no se toca en V1.
+3. **Comisión del vendedor (SALE):** ¿castigar revierte la comisión ya devengada? **Decidido (#149):** no. La falta de pago (mora o castigo) no afecta comisiones; la venta genera la comisión y se liquida. Si el cliente pide otra regla, se implementa aparte.
 4. **Elegibilidad:** solo `ACTIVE`. ¿Se exige un mínimo (ej. X días de mora) o el admin puede castigar cualquier ACTIVE? Recomiendo dejar criterio al admin + motivo obligatorio.
 5. **Estado de cuota nuevo `WRITTEN_OFF`:** igual que con `PLAN_CHANGE_CANCELLED`, hay que propagarlo a todos los enumeradores de estado (los `NOT IN`). Es el principal foco de QA.
 6. **¿Quién puede castigar?** Solo ADMIN (operación sensible, irreversible).
