@@ -1,20 +1,30 @@
 name: Front E2E
 
-# Runs the frontend's Cypress suite (dantegambarte/gestion-creditos-f, main)
-# against this PR's backend, so a contract break fails here instead of in the
-# front's nightly. The full suite takes ~13 min, so on PRs it only runs when
-# backend runtime code changes or the PR carries the `ci:e2e` label.
+# Runs the frontend's Cypress suite (dantegambarte/gestion-creditos-f) against
+# this PR's backend, so a contract break fails here instead of in the front's
+# nightly. The full suite takes ~13 min, so on PRs it only runs when backend
+# runtime code (or this workflow) changes or the PR carries the `ci:e2e` label.
+# Front ref: the front branch named like this PR's branch if it exists
+# (coordinated contract changes), else main; `front_ref` overrides it on
+# manual runs (#164).
 # Mirrors the front's own .github/workflows/e2e.yml with roles swapped.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      front_ref:
+        description: 'Front branch, tag or SHA to test against (default: main)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
+# Adding a label other than ci:e2e gets a group of its own, so that no-op run
+# never cancels a suite already in progress for the PR (#164).
 concurrency:
-  group: front-e2e-${{ github.event.pull_request.number || github.ref }}
+  group: front-e2e-${{ github.event.pull_request.number || github.ref }}${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:e2e') && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -27,6 +37,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ steps.decide.outputs.run }}
+      front_ref: ${{ steps.front-ref.outputs.ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,20 +50,49 @@ jobs:
         id: decide
         env:
           EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          ADDED_LABEL: ${{ github.event.label.name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:e2e') }}
         run: |
+          # Adding any other label changes nothing the suite tests.
+          if [ "$ACTION" = "labeled" ] && [ "$ADDED_LABEL" != "ci:e2e" ]; then
+            echo "Label '$ADDED_LABEL' is not ci:e2e; skipping the front E2E suite."
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           if [ "$EVENT" != "pull_request" ] || [ "$HAS_LABEL" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           # Fail loudly if the diff can't be computed instead of skipping the suite.
           CHANGED=$(git diff --name-only --no-renames "$BASE_SHA"...HEAD)
-          if printf '%s\n' "$CHANGED" | grep -qE '^(src/|package\.json$|pnpm-lock\.yaml$)'; then
+          if printf '%s\n' "$CHANGED" | grep -qE '^(src/|package\.json$|pnpm-lock\.yaml$|\.github/workflows/front-e2e\.yml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "No backend runtime changes; skipping the front E2E suite."
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # Coordinated contract changes: use the front branch named like this PR's
+      # branch when it exists. Values go through env, never inline in the
+      # script: branch names are user-controlled.
+      - name: Resolve front ref
+        id: front-ref
+        if: steps.decide.outputs.run == 'true'
+        env:
+          INPUT_REF: ${{ inputs.front_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          FRONT_REPO: https://github.com/dantegambarte/gestion-creditos-f
+        run: |
+          if [ -n "$INPUT_REF" ]; then
+            REF="$INPUT_REF"; WHY="workflow_dispatch input"
+          elif [ -n "$HEAD_REF" ] && git ls-remote --exit-code --heads "$FRONT_REPO" "refs/heads/$HEAD_REF" >/dev/null; then
+            REF="$HEAD_REF"; WHY="front branch named like this PR's branch"
+          else
+            REF="main"; WHY="default"
+          fi
+          echo "Front ref: $REF ($WHY)"
+          echo "Front E2E against front ref \`$REF\` ($WHY)" >> "$GITHUB_STEP_SUMMARY"
+          printf 'ref=%s\n' "$REF" >> "$GITHUB_OUTPUT"
 
   cypress:
     name: Front Cypress vs PR backend
@@ -111,7 +151,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: dantegambarte/gestion-creditos-f
-          ref: main
+          ref: ${{ needs.changes.outputs.front_ref }}
           persist-credentials: false
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
