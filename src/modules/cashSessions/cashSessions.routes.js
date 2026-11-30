@@ -11,7 +11,14 @@ router.use(authorize('ADMIN'));
 const idParam = [param('id').isUUID().withMessage('El id debe ser un UUID válido.')];
 const declaredArray = body('declared')
   .isArray({ min: 1 })
-  .withMessage('declared debe ser un array con al menos un método.');
+  .withMessage('declared debe ser un array con al menos un método.')
+  .bail()
+  // Fix E: un método repetido rompía el índice único de closure_details (500).
+  .custom((declared) => {
+    const methods = declared.map((d) => d && d.payment_method);
+    return new Set(methods).size === methods.length;
+  })
+  .withMessage('declared no puede repetir payment_method.');
 // Solo se concilian efectivo y transferencia; otros métodos se rechazan (#137).
 const methodValid = body('declared.*.payment_method')
   .isIn(['CASH', 'TRANSFER'])
