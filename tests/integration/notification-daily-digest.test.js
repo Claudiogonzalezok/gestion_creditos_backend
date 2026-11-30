@@ -363,3 +363,35 @@ describe('migración 057 sobre preferencias existentes', () => {
     );
   });
 });
+
+describe('reloj del corte', () => {
+  it('con el reloj de Node atrasado respecto de la base, lo recién encolado igual se entrega', async () => {
+    await notifyMora([admin.id], 1);
+    await notifyMora([admin.id], 2);
+
+    // Solo se falsea Date (1 minuto atrás); timers y I/O siguen reales para pg.
+    jest.useFakeTimers({
+      now: Date.now() - 60000,
+      doNotFake: [
+        'nextTick',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+        'queueMicrotask',
+        'hrtime',
+        'performance',
+      ],
+    });
+    try {
+      await flushDailyDigest();
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(await notificationsOf(admin.id)).toHaveLength(1);
+    expect(await queueCount()).toBe(0);
+  });
+});

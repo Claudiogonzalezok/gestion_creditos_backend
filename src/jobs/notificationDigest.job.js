@@ -58,10 +58,10 @@ const buildDigest = (items) => {
 
 /**
  * Vacía la cola y entrega los resúmenes. Lanza si falla (la cola no cambia).
- * @param {{now?: Date}} [options] - corte; por defecto, el momento de la corrida.
+ * @param {{now?: Date|null}} [options] - corte; por defecto, la hora de la base al vaciar.
  * @returns {Promise<{affected_rows: number, metadata: {queued: number, discarded: number}}>}
  */
-const flushDailyDigest = async ({ now = new Date() } = {}) =>
+const flushDailyDigest = async ({ now = null } = {}) =>
   withTransaction(async (client) => {
     const rows = await queries.takeDigestQueueWithClient(client, now);
     if (rows.length === 0) {

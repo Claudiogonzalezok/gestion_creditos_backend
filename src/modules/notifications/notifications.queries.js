@@ -125,14 +125,17 @@ const enqueueDigest = async ({ userId, type, title, message, entityType, entityI
  * DELETE ... RETURNING bloquea las filas: una corrida concurrente espera y, al
  * confirmar esta, ya no las ve. Así cada fila se entrega una sola vez.
  * @param {object} client - cliente transaccional.
- * @param {Date} now - corte: lo encolado después queda para la próxima corrida.
+ * @param {Date|null} now - corte: lo encolado después queda para la próxima corrida.
+ *   null usa el reloj de la base (statement_timestamp()), el mismo que llena
+ *   created_at: con el reloj de Node, un desfase de milisegundos posterga un día
+ *   lo recién encolado.
  * @returns {Promise<object[]>} filas en orden de llegada.
  */
 const takeDigestQueueWithClient = async (client, now) => {
   const r = await client.query(
     `WITH taken AS (
        DELETE FROM notification_digest_queue
-        WHERE created_at <= $1
+        WHERE created_at <= COALESCE($1::timestamptz, statement_timestamp())
         RETURNING user_id, type, title, message, entity_type, entity_id, created_at, id
      )
      SELECT * FROM taken ORDER BY created_at, id`,
