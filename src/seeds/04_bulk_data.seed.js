@@ -1284,57 +1284,7 @@ const seed = async () => {
 
     console.log('   ✅  40 créditos, cuotas y pagos creados.');
 
-    // ── 7. Cierres de caja (últimos 3 días) ─────────────────────────────
-    console.log('  Creando cierres de caja...');
-
-    for (const offset of [-3, -2, -1]) {
-      const regDate = dateStr(addDays(TODAY, offset));
-
-      const already = await client.query(`SELECT id FROM cash_registers WHERE register_date = $1`, [
-        regDate,
-      ]);
-      if (already.rows.length > 0) continue;
-
-      const totals = await client.query(
-        `SELECT
-           COALESCE(SUM(amount_received) FILTER (WHERE payment_method='CASH'),     0)::float8 AS cash_amt,
-           COALESCE(SUM(amount_received) FILTER (WHERE payment_method='TRANSFER'), 0)::float8 AS transfer_amt,
-           COALESCE(SUM(amount_received), 0)::float8 AS total
-         FROM payments
-         WHERE status='APPROVED' AND approved_at::date = $1`,
-        [regDate],
-      );
-
-      const cashAmt = totals.rows[0].cash_amt;
-      const transferAmt = totals.rows[0].transfer_amt;
-      const total = totals.rows[0].total;
-      // Pequeña diferencia aleatoria para simular declaración manual
-      const variance = (Math.random() > 0.5 ? 1 : -1) * Math.floor(Math.random() * 1500);
-      const declared = Math.max(0, cashAmt + variance);
-      const diff = declared - cashAmt;
-      const diffStatus = Math.abs(diff) < 200 ? 'EXACT' : diff > 0 ? 'SURPLUS' : 'SHORTAGE';
-
-      await client.query(
-        `INSERT INTO cash_registers
-           (register_date, cash_amount, transfer_amount, total_collected,
-            total_outflows, declared_cash, difference, difference_status, observations, closed_by)
-         VALUES ($1,$2,$3,$4,0,$5,$6,$7,$8,$9)`,
-        [
-          regDate,
-          cashAmt,
-          transferAmt,
-          total,
-          declared,
-          diff,
-          diffStatus,
-          'Cierre diario — datos de prueba',
-          adminId,
-        ],
-      );
-    }
-
     await client.query('COMMIT');
-    console.log('   ✅  3 cierres de caja creados.');
     console.log('');
     console.log('   ┌──────────────────────────────────────────────┐');
     console.log('   │  Usuarios (contraseña: 123456 para todos)    │');

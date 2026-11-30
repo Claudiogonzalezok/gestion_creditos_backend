@@ -19,11 +19,7 @@ jest.mock('./payments.queries', () => ({
   getTotalPendingBalance: jest.fn(),
   create: jest.fn(),
   findById: jest.fn(),
-}));
-
-jest.mock('./cash_movements.queries', () => ({
-  create: jest.fn(),
-  findPaymentMovement: jest.fn(),
+  findPaymentJornadaDate: jest.fn(),
 }));
 
 jest.mock('../businessDays/businessDays.service', () => ({
@@ -59,7 +55,6 @@ jest.mock('../notifications/notifications.queries', () => ({
 jest.mock('../../utils/transaction', () => ({ withTransaction: jest.fn() }));
 
 const queries = require('./payments.queries');
-const cashMovementsQueries = require('./cash_movements.queries');
 const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
 const collectionsQueries = require('../collections/collections.queries');
 const notificationsService = require('../notifications/notifications.service');
@@ -121,7 +116,7 @@ describe('payments.service.reverse — cobro con cuotas adelantadas (P06)', () =
     withTransaction.mockImplementation(async (cb) => cb(client));
     cashSessionsQueries.lockActiveSessionForCurrentJornada.mockResolvedValue({ id: 'sess-1' });
     queries.lockAndGetPayment.mockResolvedValue(header());
-    cashMovementsQueries.findPaymentMovement.mockResolvedValue({ register_date: '2026-11-25' });
+    queries.findPaymentJornadaDate.mockResolvedValue('2026-11-25');
     queries.findChildPayments.mockResolvedValue(children);
     queries.createReversal.mockImplementation(async (_c, p) => ({
       id: `rev-${p.originalPaymentId}`,
@@ -173,17 +168,6 @@ describe('payments.service.reverse — cobro con cuotas adelantadas (P06)', () =
       originalPaymentId: 'pay-3',
       cashSessionId: null,
     });
-    // Un único movimiento de caja REVERSAL por el total de la cabecera.
-    expect(cashMovementsQueries.create).toHaveBeenCalledTimes(1);
-    expect(cashMovementsQueries.create).toHaveBeenCalledWith(
-      client,
-      expect.objectContaining({
-        paymentId: 'rev-pay-1',
-        amount: 3000,
-        movementType: 'REVERSAL',
-        paymentMethod: 'CASH',
-      }),
-    );
     expect(collectionsQueries.updateManagementStatusForActiveTodaySheet).toHaveBeenCalledWith(
       'col-1',
       'inst-1',
@@ -242,11 +226,6 @@ describe('payments.service.reverse — cobro con cuotas adelantadas (P06)', () =
     [
       'ya revertido',
       () => queries.lockAndGetPayment.mockResolvedValue(header({ reversal_payment_id: 'rev-x' })),
-      { status: 409 },
-    ],
-    [
-      'sin movimiento de caja',
-      () => cashMovementsQueries.findPaymentMovement.mockResolvedValue(null),
       { status: 409 },
     ],
   ])('rechaza: %s y no crea reversiones', async (_name, arrange, expected) => {

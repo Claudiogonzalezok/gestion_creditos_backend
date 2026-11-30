@@ -15,8 +15,6 @@ jest.mock('./payments.queries', () => ({
   findById: jest.fn(),
 }));
 
-jest.mock('./cash_movements.queries', () => ({ create: jest.fn() }));
-
 jest.mock('../businessDays/businessDays.service', () => ({
   getActiveJornadaDate: jest.fn().mockResolvedValue('2026-09-05'),
 }));
@@ -46,7 +44,6 @@ jest.mock('../systemConfig/systemConfig.queries', () => ({
 jest.mock('../../utils/transaction', () => ({ withTransaction: jest.fn() }));
 
 const queries = require('./payments.queries');
-const cashMovementsQueries = require('./cash_movements.queries');
 const collectionAttemptsQueries = require('../collectionAttempts/collectionAttempts.queries');
 const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
 const { withTransaction } = require('../../utils/transaction');
@@ -110,11 +107,6 @@ describe('payments.service.renew — renovación de préstamo de una sola cuota'
         generationType: 'RENEWAL',
         cashSessionId: 'sess-1',
       }),
-    );
-    // Impacta caja como cualquier cobro.
-    expect(cashMovementsQueries.create).toHaveBeenCalledWith(
-      client,
-      expect.objectContaining({ amount: 2000, paymentMethod: 'CASH', movementType: 'PAYMENT' }),
     );
   });
 

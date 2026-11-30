@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Clasificación del CONCEPTO de un movimiento de cobro.
 //
-// Fuente única compartida por Caja (cashRegister.findMovementsBySessionId),
+// Fuente única compartida por Caja (cashSessions.findMovementsBySessionId),
 // Reportes (reports.getCashMovementsReport) y Cobros (payments.findAll) para que
 // todas muestren SIEMPRE el mismo concepto y no vuelvan a divergir.
 //

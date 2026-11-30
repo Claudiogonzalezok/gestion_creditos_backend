@@ -23,8 +23,6 @@ jest.mock('./payments.queries', () => ({
   findById: jest.fn(),
 }));
 
-jest.mock('./cash_movements.queries', () => ({ create: jest.fn() }));
-
 jest.mock('../businessDays/businessDays.service', () => ({
   getActiveJornadaDate: jest.fn().mockResolvedValue('2026-09-05'),
 }));
@@ -58,7 +56,6 @@ jest.mock('../notifications/notifications.queries', () => ({
 jest.mock('../../utils/transaction', () => ({ withTransaction: jest.fn() }));
 
 const queries = require('./payments.queries');
-const cashMovementsQueries = require('./cash_movements.queries');
 const collectionAttemptsQueries = require('../collectionAttempts/collectionAttempts.queries');
 const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
 const { withTransaction } = require('../../utils/transaction');
@@ -263,7 +260,7 @@ describe('payments.service.approve — aprobación de una PRE-CARGA de renovaci�
     queries.findById.mockResolvedValue({ id: 'pay-1', status: 'APPROVED' });
   });
 
-  it('marca APPROVED, corre los efectos de renovación e impacta caja', async () => {
+  it('marca APPROVED en la caja activa y corre los efectos de renovación', async () => {
     await service.approve('pay-1', 'admin-1');
 
     expect(queries.approve).toHaveBeenCalledWith(client, 'pay-1', 'admin-1', 'sess-1');
@@ -272,10 +269,6 @@ describe('payments.service.approve — aprobación de una PRE-CARGA de renovaci�
       client,
       'inst-1',
       'admin-1',
-    );
-    expect(cashMovementsQueries.create).toHaveBeenCalledWith(
-      client,
-      expect.objectContaining({ amount: 2000, movementType: 'PAYMENT' }),
     );
   });
 
@@ -302,7 +295,6 @@ describe('payments.service.approve — aprobación de una PRE-CARGA de renovaci�
       });
       expect(queries.approve).not.toHaveBeenCalled();
       expect(queries.renewInstallment).not.toHaveBeenCalled();
-      expect(cashMovementsQueries.create).not.toHaveBeenCalled();
     },
   );
 

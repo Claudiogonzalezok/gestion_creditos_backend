@@ -39,10 +39,19 @@ const findAll = async ({ dateFrom, dateTo, categoryId, page = 1, limit = 20 } = 
   return { rows: dataResult.rows, total: countResult.rows[0].total };
 };
 
-const hasCashRegister = async (date) => {
-  const r = await pool.query(`SELECT id FROM cash_registers WHERE register_date = $1::date`, [
-    date,
-  ]);
+/**
+ * true si la jornada de esa fecha está cerrada (CLOSED o AUDITED). Reemplaza al
+ * chequeo legacy sobre cash_registers (#150).
+ * @param {string|Date} date
+ * @returns {Promise<boolean>}
+ */
+const isBusinessDayClosed = async (date) => {
+  const r = await pool.query(
+    `SELECT 1 FROM business_days
+      WHERE business_date = $1::date AND status IN ('CLOSED','AUDITED')
+      LIMIT 1`,
+    [date],
+  );
   return r.rows.length > 0;
 };
 
@@ -201,7 +210,7 @@ module.exports = {
   findById,
   findActiveCategoryById,
   findCompanyExpenseAccountId,
-  hasCashRegister,
+  isBusinessDayClosed,
   findRecentDuplicate,
   lockDuplicateGuard,
   create,

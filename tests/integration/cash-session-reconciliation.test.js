@@ -18,9 +18,7 @@ const paymentsService = require('../../src/modules/payments/payments.service');
 const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
 const expensesService = require('../../src/modules/expenses/expenses.service');
 const creditsService = require('../../src/modules/credits/credits.service');
-const cashRegisterService = require('../../src/modules/cashRegister/cashRegister.service');
 const cashSessionsQueries = require('../../src/modules/cashSessions/cashSessions.queries');
-const cashRegisterQueries = require('../../src/modules/cashRegister/cashRegister.queries');
 const reportsQueries = require('../../src/modules/reports/reports.queries');
 
 preserveTable('interest_rates');
@@ -104,7 +102,7 @@ const seedSessionWithEveryMovement = async () => {
     user,
   );
 
-  await cashRegisterService.createConversion(
+  await cashSessionsService.createConversion(
     { amount: 1200, source_method: 'CASH', criteria: 'DAILY' },
     admin.id,
   );
@@ -140,7 +138,7 @@ describe('Conciliación de la caja del día', () => {
   it('el listado de movimientos de la sesión explica el esperado', async () => {
     const { session, expected } = await seedSessionWithEveryMovement();
 
-    const rows = await cashRegisterQueries.findMovementsBySessionId(session.id);
+    const rows = await cashSessionsQueries.findMovementsBySessionId(session.id);
     const listed = rows.reduce((acc, r) => {
       if (r.tipo === 'INGRESO') return acc + r.monto;
       if (r.tipo === 'EGRESO') return acc - r.monto;
@@ -153,7 +151,7 @@ describe('Conciliación de la caja del día', () => {
   it('el listado de la sesión explica el esperado por método de pago', async () => {
     const { session, expected } = await seedSessionWithEveryMovement();
 
-    const rows = await cashRegisterQueries.findMovementsBySessionId(session.id);
+    const rows = await cashSessionsQueries.findMovementsBySessionId(session.id);
     const byMethod = (col) =>
       rows.reduce((acc, r) => {
         if (r.tipo === 'INGRESO') return acc + r[col];

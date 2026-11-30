@@ -5,8 +5,6 @@
 //   · getActiveJornadaDate consulta business_days y devuelve la jornada activa
 //     más reciente (OPEN o READY_TO_CLOSE).
 //   · _validateCajaOpen bloquea cuando la jornada está CLOSED/AUDITED.
-//   · _validateCajaOpen NO bloquea cuando solo existe un cash_register legacy
-//     cerrado (legacy ya no es autoridad).
 
 const { pool, setupTestSuite } = require('./helpers/db');
 const { createUserFixture } = require('./helpers/fixtures');
@@ -93,21 +91,5 @@ describe('U — IMP-1: autoridad business_days reemplaza cash_registers', () => 
       status: 409,
       message: expect.stringMatching(/CLOSED/),
     });
-  });
-
-  it('_validateCajaOpen NO bloquea cuando solo existe cash_register legacy cerrado', async () => {
-    // Simulamos un cash_register cerrado para la fecha (legacy puro, sin jornada moderna).
-    const admin = await createUserFixture({ role: 'ADMIN' });
-
-    // Crear cash_register legacy (mediante INSERT directo — el path de service requiere mucho setup)
-    await pool.query(
-      `INSERT INTO cash_registers (register_date, cash_amount, transfer_amount, total_collected,
-                                   total_outflows, declared_cash, difference, difference_status, closed_by)
-       VALUES ($1, 0, 0, 0, 0, 0, 0, 'EXACT', $2)`,
-      [today(), admin.id],
-    );
-
-    // Sin jornada moderna en CLOSED → la validación nueva NO bloquea.
-    await expect(paymentsService._validateCajaOpen(today())).resolves.toBeUndefined();
   });
 });

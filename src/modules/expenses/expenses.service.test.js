@@ -5,7 +5,7 @@ jest.mock('./expenses.queries', () => ({
   create: jest.fn(),
   findById: jest.fn(),
   findCompanyExpenseAccountId: jest.fn(),
-  hasCashRegister: jest.fn(),
+  isBusinessDayClosed: jest.fn(),
   update: jest.fn(),
   remove: jest.fn(),
 }));
@@ -111,7 +111,7 @@ describe('expenses.service', () => {
       await service.update('e1', data, user);
 
       expect(queries.findById).toHaveBeenCalledWith('e1', client, { forUpdate: true });
-      expect(queries.hasCashRegister).not.toHaveBeenCalled();
+      expect(queries.isBusinessDayClosed).not.toHaveBeenCalled();
       expect(cashAccountsService.insertMovementWithBalance).toHaveBeenCalledWith(
         client,
         expect.objectContaining({
@@ -159,14 +159,14 @@ describe('expenses.service', () => {
       });
     });
 
-    it('DAILY legacy sin caja: aplica el chequeo de cash_registers y no toca Caja General', async () => {
+    it('DAILY legacy sin caja: aplica el chequeo de jornada cerrada y no toca Caja General', async () => {
       queries.findById.mockResolvedValue({
         id: 'e2',
         amount: 100,
         source: 'DAILY',
         expense_date: '2026-01-01',
       });
-      queries.hasCashRegister.mockResolvedValue(true);
+      queries.isBusinessDayClosed.mockResolvedValue(true);
 
       await expect(service.update('e2', data, user)).rejects.toMatchObject({ status: 409 });
       expect(cashAccountsService.insertMovementWithBalance).not.toHaveBeenCalled();

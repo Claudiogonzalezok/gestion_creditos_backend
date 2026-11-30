@@ -15,14 +15,10 @@ jest.mock('./payments.queries', () => ({
   countPendingInstallments: jest.fn(),
   settleCredit: jest.fn(),
   findById: jest.fn(),
+  findPaymentJornadaDate: jest.fn(),
   findChildPayments: jest.fn(),
   createReversal: jest.fn(),
   restoreInstallmentFromReversal: jest.fn(),
-}));
-
-jest.mock('./cash_movements.queries', () => ({
-  create: jest.fn(),
-  findPaymentMovement: jest.fn(),
 }));
 
 jest.mock('../businessDays/businessDays.queries', () => ({
@@ -49,7 +45,6 @@ jest.mock('../systemConfig/systemConfig.queries', () => ({
 jest.mock('../../utils/transaction', () => ({ withTransaction: jest.fn() }));
 
 const queries = require('./payments.queries');
-const cashMovementsQueries = require('./cash_movements.queries');
 const businessDaysQueries = require('../businessDays/businessDays.queries');
 const { getActiveJornadaDate } = require('../businessDays/businessDays.service');
 const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
@@ -129,7 +124,7 @@ describe('pago mixto — split de caja al aprobar', () => {
     queries.findById.mockResolvedValue({ id: 'payment-1', status: 'APPROVED' });
   });
 
-  it('genera DOS movimientos de caja (CASH + TRANSFER) para un cobro mixto', async () => {
+  it('imputa el cobro mixto a la caja activa (el desglose vive en el payment, #150)', async () => {
     queries.lockAndGetPayment.mockResolvedValue({
       id: 'payment-1',
       installment_id: 'inst-1',
@@ -163,14 +158,7 @@ describe('pago mixto — split de caja al aprobar', () => {
 
     await service.approve('payment-1', 'admin-1');
 
-    expect(cashMovementsQueries.create).toHaveBeenCalledTimes(2);
-    const calls = cashMovementsQueries.create.mock.calls.map((c) => c[1]);
-    expect(calls).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ paymentMethod: 'CASH', amount: 50000 }),
-        expect.objectContaining({ paymentMethod: 'TRANSFER', amount: 30000 }),
-      ]),
-    );
+    expect(queries.approve).toHaveBeenCalledWith(client, 'payment-1', 'admin-1', 'cs-1');
   });
 });
 
@@ -187,9 +175,7 @@ describe('reverse — fix #1: solo la cabecera impacta caja', () => {
       id: 'cs-1',
       status: 'OPEN',
     });
-    cashMovementsQueries.findPaymentMovement.mockResolvedValue({
-      register_date: '2026-05-01',
-    });
+    queries.findPaymentJornadaDate.mockResolvedValue('2026-05-01');
     queries.lockAndGetInstallment.mockResolvedValue({ id: 'inst-1' });
     queries.lockAndGetCredit.mockResolvedValue({
       id: 'credit-1',
@@ -245,15 +231,6 @@ describe('reverse — fix #1: solo la cabecera impacta caja', () => {
     expect(queries.createReversal.mock.calls[1][1]).toMatchObject({
       originalPaymentId: 'child-1',
       cashSessionId: null,
-    });
-
-    // Caja: un único movimiento de reversión, por la cabecera ($2000 efectivo).
-    // Antes del fix se generaban 2 (cabecera + hijo) → descuadre.
-    expect(cashMovementsQueries.create).toHaveBeenCalledTimes(1);
-    expect(cashMovementsQueries.create.mock.calls[0][1]).toMatchObject({
-      movementType: 'REVERSAL',
-      paymentMethod: 'CASH',
-      amount: 2000,
     });
 
     // Ambas cuotas se restauran (cabecera + hijo).

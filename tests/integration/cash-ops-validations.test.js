@@ -59,7 +59,7 @@ const expense = (overrides = {}) =>
   });
 
 const conversion = (overrides = {}) =>
-  post('/api/cash-register/conversions', {
+  post('/api/cash-sessions/conversions', {
     criteria: 'DAILY',
     source_method: 'CASH',
     amount: 100,

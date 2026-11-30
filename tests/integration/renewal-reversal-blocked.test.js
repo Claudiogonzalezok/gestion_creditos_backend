@@ -80,8 +80,8 @@ const state = async (instId) => {
   ).rows;
   const movements = (
     await pool.query(
-      `SELECT COUNT(*)::int AS n FROM cash_movements cm
-         JOIN payments p ON p.id = cm.payment_id WHERE p.installment_id = $1`,
+      `SELECT COUNT(*)::int AS n FROM payments
+        WHERE installment_id = $1 AND status = 'APPROVED' AND cash_session_id IS NOT NULL`,
       [instId],
     )
   ).rows[0].n;

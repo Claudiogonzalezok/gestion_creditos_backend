@@ -7,7 +7,6 @@ const paymentsService = require('../payments/payments.service');
 const { withTransaction } = require('../../utils/transaction');
 const { localDate } = require('../../utils/date');
 const pool = require('../../config/db');
-const cashRegisterQueries = require('../cashRegister/cashRegister.queries');
 const { getActiveJornadaDate } = require('../businessDays/businessDays.service');
 
 const SNAPSHOT_VERSION = 1;
@@ -848,19 +847,7 @@ const createConversion = async (data, adminId) => {
       }
     } else {
       // DAILY: V4.3, la conversión se imputa a la caja activa de la jornada.
-      // El chequeo de caja legacy cerrada solo aplica a esta rama — COMPANY
-      // no depende de la jornada en absoluto (mismo patrón que expenses.service.create).
-      // Se mantiene mientras POST /cash-register/close (legacy) siga escribiendo
-      // cash_registers: un cierre legacy de la fecha bloquea conversiones DAILY.
-      const existing = await cashRegisterQueries.findByDate(registerDate);
-      if (existing) {
-        await client.query('ROLLBACK');
-        throw {
-          status: 409,
-          message: `La caja del ${registerDate} ya está cerrada. No se pueden registrar conversiones.`,
-        };
-      }
-
+      // COMPANY no depende de la jornada (mismo patrón que expenses.service.create).
       const activeSession = await queries.lockActiveSessionForCurrentJornada(client);
       if (!activeSession) {
         await client.query('ROLLBACK');

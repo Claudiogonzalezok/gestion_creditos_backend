@@ -1,6 +1,5 @@
 const pool = require('../../config/db');
 const queries = require('./payments.queries');
-const cashMovementsQueries = require('./cash_movements.queries');
 const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
 const businessDaysQueries = require('../businessDays/businessDays.queries');
 const { getActiveJornadaDate } = require('../businessDays/businessDays.service');
@@ -359,76 +358,6 @@ const _checkAndSettleCredit = async (client, creditId) => {
   if (pendingCount === 0) await queries.settleCredit(client, creditId);
 };
 
-/**
- * Registra el movimiento contable en cash_movements dentro de la transacción activa.
- * Debe ser la última operación antes del COMMIT para garantizar consistencia.
- *
- * @param {object} client
- * @param {object} params
- * @param {string} params.paymentId      - ID del payment que origina el movimiento.
- * @param {number} params.amount         - Monto positivo del movimiento.
- * @param {string} params.paymentMethod  - 'CASH' | 'TRANSFER'.
- * @param {string} params.movementType   - 'PAYMENT' | 'REVERSAL'.
- * @param {string} params.registerDate   - Fecha contable 'YYYY-MM-DD'.
- * @param {string} params.userId         - Usuario que ejecuta la operación.
- */
-const _registerCashMovement = async (
-  client,
-  { paymentId, amount, paymentMethod, movementType, registerDate, userId },
-) => {
-  await cashMovementsQueries.create(client, {
-    paymentId,
-    amount,
-    movementType,
-    paymentMethod,
-    registerDate,
-    createdBy: userId,
-  });
-};
-
-/**
- * Registra en caja el desglose de un cobro: un movimiento por cada medio con
- * monto > 0. Un cobro de un solo medio genera un único movimiento; uno mixto
- * genera dos (CASH y TRANSFER). cash_movements nunca recibe el pseudo-medio
- * 'MIXED' — siempre se desagrega a CASH/TRANSFER reales.
- *
- * @param {object} client
- * @param {object} params
- * @param {string} params.paymentId
- * @param {number} params.amountCash
- * @param {number} params.amountTransfer
- * @param {string} params.movementType - 'PAYMENT' | 'REVERSAL'.
- * @param {string} params.registerDate - Fecha contable 'YYYY-MM-DD'.
- * @param {string} params.userId
- */
-const _registerSplitCashMovements = async (
-  client,
-  { paymentId, amountCash, amountTransfer, movementType, registerDate, userId },
-) => {
-  const cash = parseFloat(amountCash) || 0;
-  const transfer = parseFloat(amountTransfer) || 0;
-  if (cash > 0) {
-    await _registerCashMovement(client, {
-      paymentId,
-      amount: cash,
-      paymentMethod: 'CASH',
-      movementType,
-      registerDate,
-      userId,
-    });
-  }
-  if (transfer > 0) {
-    await _registerCashMovement(client, {
-      paymentId,
-      amount: transfer,
-      paymentMethod: 'TRANSFER',
-      movementType,
-      registerDate,
-      userId,
-    });
-  }
-};
-
 // ══════════════════════════════════════════════════════════════════════════════
 // API PÚBLICA DEL SERVICIO
 // ══════════════════════════════════════════════════════════════════════════════
@@ -719,7 +648,7 @@ const create = async (data, requestingUser) => {
  * CAMBIOS DE CONTRATO API: ninguno — misma firma, misma respuesta.
  * Comportamiento nuevo:
  *   · Valida caja abierta (lanza 409 si la caja del día fue cerrada).
- *   · Genera registro en cash_movements dentro de la misma transacción.
+ *   · El cobro queda imputado a la caja activa (payments.cash_session_id).
  *   · Usa locks transaccionales para serializar aprobaciones simultáneas.
  *
  * @param {string} id      - ID de la pre-carga.
@@ -817,18 +746,6 @@ const approve = async (id, adminId) => {
         graceDays,
       );
     }
-
-    // 3. Registrar movimiento(s) contable(s) en caja — uno por medio con monto > 0.
-    //    Se usa la fecha de la jornada activa, no localDate(), para que los cobros
-    //    post-medianoche queden en la jornada correcta.
-    await _registerSplitCashMovements(client, {
-      paymentId: id,
-      amountCash: payment.amount_cash,
-      amountTransfer: payment.amount_transfer,
-      movementType: 'PAYMENT',
-      registerDate: jornadaDate,
-      userId: adminId,
-    });
 
     // 4. Verificar si el crédito quedó totalmente liquidado (con lock sobre credits).
     //    Una renovación nunca liquida el crédito — se omite en ese caso.
@@ -1111,16 +1028,6 @@ const _adminDirectOnce = async (data, adminId, recheck) => {
       graceDays,
     );
 
-    // Movimiento(s) de caja: uno por medio con monto > 0 (split mixto).
-    await _registerSplitCashMovements(client, {
-      paymentId: newPaymentId,
-      amountCash: amounts.amountCash,
-      amountTransfer: amounts.amountTransfer,
-      movementType: 'PAYMENT',
-      registerDate: jornadaDate,
-      userId: adminId,
-    });
-
     await _checkAndSettleCredit(client, lockedInst.credit_id);
   });
 
@@ -1257,15 +1164,6 @@ const _renewOnce = async (creditId, data, adminId, recheck, resolveReplay) => {
       graceDays,
       adminId,
     );
-
-    await _registerSplitCashMovements(client, {
-      paymentId: newPaymentId,
-      amountCash: amounts.amountCash,
-      amountTransfer: amounts.amountTransfer,
-      movementType: 'PAYMENT',
-      registerDate: jornadaDate,
-      userId: adminId,
-    });
   });
 
   if (replayOf) return resolveReplay(replayOf);
@@ -1368,16 +1266,11 @@ const reverse = async (id, reason, adminId) => {
           'Las renovaciones no se pueden revertir por ahora. Si fue un error de carga, consultá con un administrador.',
       };
 
-    // Validación 3: la caja de la jornada del cobro no debe estar cerrada.
-    // Si el movimiento pertenece a una fecha con cierre, no se puede revertir.
-    const movement = await cashMovementsQueries.findPaymentMovement(client, id);
-    if (!movement)
-      throw {
-        status: 409,
-        message: 'No se encontró movimiento de caja para este cobro.',
-      };
-
-    await _validateCajaOpen(movement.register_date);
+    // Validación 3: la jornada del cobro no debe estar cerrada. La fecha sale
+    // de su caja (o de approved_at si es anterior a la Fase 2), no de la tabla
+    // legacy cash_movements (#150).
+    const jornadaDate = await queries.findPaymentJornadaDate(client, id);
+    await _validateCajaOpen(jornadaDate);
 
     // Sub-pagos generados por distribución (cuotas adelantadas) del cobro padre.
     const children = await queries.findChildPayments(client, id);
@@ -1388,7 +1281,7 @@ const reverse = async (id, reason, adminId) => {
     // reversión se imputa a la caja ACTIVA de la jornada (V4.3).
     await queries.lockAndGetInstallment(client, payment.installment_id);
 
-    const headerReversal = await queries.createReversal(client, {
+    await queries.createReversal(client, {
       installmentId: payment.installment_id,
       adminId,
       amountReceived: payment.amount_received,
@@ -1414,15 +1307,6 @@ const reverse = async (id, reason, adminId) => {
       headerApplied,
       graceDays,
     );
-
-    await _registerSplitCashMovements(client, {
-      paymentId: headerReversal.id,
-      amountCash: payment.amount_cash,
-      amountTransfer: payment.amount_transfer,
-      movementType: 'REVERSAL',
-      registerDate: movement.register_date,
-      userId: adminId,
-    });
 
     // ── Hijos (cuotas adelantadas): restauran cuota, NO impactan caja ──────
     // Nunca generaron ingreso en caja (su dinero ya está contado dentro del
@@ -1602,7 +1486,5 @@ module.exports = {
   _validateCajaOpen,
   _applyPaymentToInstallments,
   _checkAndSettleCredit,
-  _registerCashMovement,
-  _registerSplitCashMovements,
   _normalizePaymentAmounts,
 };

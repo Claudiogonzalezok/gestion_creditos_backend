@@ -3,3 +3,5 @@ coverage
 dist
 logs
 package-lock.json
+# Formateado a mano (columnas alineadas); prettier lo reescribiría entero.
+src/config/swagger.js

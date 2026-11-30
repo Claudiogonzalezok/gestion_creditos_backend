@@ -54,9 +54,11 @@ const snapshot = async (paymentId, instId) => {
     )
   ).rows[0];
   const cash = (
-    await pool.query(`SELECT COUNT(*)::int AS n FROM cash_movements WHERE payment_id = $1`, [
-      paymentId,
-    ])
+    await pool.query(
+      `SELECT COUNT(*)::int AS n FROM payments
+        WHERE id = $1 AND status = 'APPROVED' AND cash_session_id IS NOT NULL`,
+      [paymentId],
+    )
   ).rows[0].n;
   return { pay, inst, cash };
 };

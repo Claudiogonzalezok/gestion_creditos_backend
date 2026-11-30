@@ -71,7 +71,6 @@ const swaggerSpec = {
     { name: 'Payments',           description: 'Pre-cargas de cobro y aprobación (CU07/CU09)' },
     { name: 'Collections',        description: 'Planillas de cobro (CU14)' },
     { name: 'Commissions',        description: 'Comisiones y liquidaciones (CU15)' },
-    { name: 'Cash Register',      description: 'Caja diaria y cierres (CU12)' },
     { name: 'Expenses',           description: 'Egresos / gastos operativos' },
     { name: 'Expense Categories', description: 'Categorías de egresos' },
     { name: 'Reports',            description: 'Reportes (CU12)' },
@@ -1366,63 +1365,6 @@ const swaggerSpec = {
         parameters: [{ name: 'userId', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } }],
         requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['weekly_amount'], properties: { weekly_amount: { type: 'number', minimum: 0 } } } } } },
         responses: { 200: { description: 'Sueldo actualizado' } },
-      },
-    },
-
-    // ════════════════════════════════════════════════════════════
-    // CASH REGISTER
-    // ════════════════════════════════════════════════════════════
-    '/cash-register/dashboard': {
-      get: {
-        tags: ['Cash Register'], summary: 'Dashboard de caja del día', security: [{ internalAuth: [] }],
-        description: 'Incluye ingresos aprobados, pendientes, enganches y egresos. Acepta `?date=YYYY-MM-DD` para ver un día anterior.',
-        parameters: [{ name: 'date', in: 'query', schema: { $ref: '#/components/schemas/Date' } }],
-        responses: { 200: { description: 'Totales del día' } },
-      },
-    },
-
-    '/cash-register/close': {
-      post: {
-        tags: ['Cash Register'], summary: 'Cerrar caja del día', security: [{ internalAuth: [] }],
-        description: 'Acepta `register_date` para cierre retroactivo de días anteriores. Si hay pre-cargas pendientes, usar `force: true`.',
-        requestBody: {
-          required: true,
-          content: {
-            'application/json': {
-              schema: {
-                type: 'object',
-                required: ['declared_cash'],
-                properties: {
-                  declared_cash:  { type: 'number', minimum: 0 },
-                  register_date:  { $ref: '#/components/schemas/Date' },
-                  observations:   { type: 'string', maxLength: 500 },
-                  force:          { type: 'boolean', description: 'Forzar cierre con pre-cargas pendientes' },
-                },
-              },
-            },
-          },
-        },
-        responses: { 201: { description: 'Cierre registrado' }, 409: { $ref: '#/components/responses/Conflict' } },
-      },
-    },
-
-    '/cash-register': {
-      get: {
-        tags: ['Cash Register'], summary: 'Historial de cierres de caja', security: [{ internalAuth: [] }],
-        parameters: [
-          { name: 'date_from',        in: 'query', schema: { $ref: '#/components/schemas/Date' } },
-          { name: 'date_to',          in: 'query', schema: { $ref: '#/components/schemas/Date' } },
-          { name: 'difference_status',in: 'query', schema: { type: 'string', enum: ['EXACT','SURPLUS','SHORTAGE'] } },
-        ],
-        responses: { 200: { description: 'Lista de cierres' } },
-      },
-    },
-
-    '/cash-register/{id}': {
-      get: {
-        tags: ['Cash Register'], summary: 'Detalle de un cierre con desglose', security: [{ internalAuth: [] }],
-        parameters: [{ name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } }],
-        responses: { 200: { description: 'Cierre con breakdown de cobros, enganches, liquidaciones y gastos' } },
       },
     },
 

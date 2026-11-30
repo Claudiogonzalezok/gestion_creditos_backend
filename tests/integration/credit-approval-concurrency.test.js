@@ -5,11 +5,10 @@
 
 const { pool, setupTestSuite, preserveTable } = require('./helpers/db');
 const { createUserFixture, createCreditFixture } = require('./helpers/fixtures');
-const { today } = require('./helpers/dates');
+
 const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
 const cashSessionsQueries = require('../../src/modules/cashSessions/cashSessions.queries');
 const creditsService = require('../../src/modules/credits/credits.service');
-const cashRegisterService = require('../../src/modules/cashRegister/cashRegister.service');
 
 preserveTable('interest_rates');
 setupTestSuite();
@@ -58,23 +57,5 @@ describe('#48 — aprobación de crédito concurrente', () => {
     expect(totals.outflows_loans_cash).toBe(40000);
     const c = await pool.query(`SELECT status FROM credits WHERE id = $1`, [credit.id]);
     expect(c.rows[0].status).toBe('ACTIVE');
-  });
-});
-
-describe('#48 — cierre legacy de cash_registers concurrente', () => {
-  it('cerrar la misma fecha dos veces en paralelo: un solo cierre, el otro 409', async () => {
-    const admin = await createUserFixture({ role: 'ADMIN' });
-    const date = today();
-    const close = () =>
-      cashRegisterService.close({ register_date: date, declared_cash: 0, force: true }, admin.id);
-
-    const res = outcome(await twice(close));
-
-    expect(res).toEqual({ ok: 1, conflicts: 1 });
-    const r = await pool.query(
-      `SELECT COUNT(*)::int AS n FROM cash_registers WHERE register_date = $1`,
-      [date],
-    );
-    expect(r.rows[0].n).toBe(1);
   });
 });
