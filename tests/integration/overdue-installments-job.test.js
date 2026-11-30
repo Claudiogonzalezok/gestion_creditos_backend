@@ -41,9 +41,9 @@ beforeEach(async () => {
 describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)', () => {
   it('aplica mora cuando due_date superó grace_days', async () => {
     const inst = await createInstallmentFixture({
-      due_date:        daysAgo(10),
+      due_date: daysAgo(10),
       original_amount: 1000,
-      status:          'OVERDUE',
+      status: 'OVERDUE',
     });
 
     await markOverdueAndApplyPenalty();
@@ -59,9 +59,9 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
 
   it('NO aplica mora antes de grace_days (cuota dentro del período de gracia)', async () => {
     const inst = await createInstallmentFixture({
-      due_date:        daysAgo(2),   // 2 < grace=3 → dentro de gracia
+      due_date: daysAgo(2), // 2 < grace=3 → dentro de gracia
       original_amount: 1000,
-      status:          'PENDING',
+      status: 'PENDING',
     });
 
     await markOverdueAndApplyPenalty();
@@ -78,7 +78,7 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
   it('marca PENDING → OVERDUE cuando supera grace_days', async () => {
     const inst = await createInstallmentFixture({
       due_date: daysAgo(10),
-      status:   'PENDING',
+      status: 'PENDING',
     });
 
     await markOverdueAndApplyPenalty();
@@ -91,10 +91,10 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
 
   it('pago parcial reduce la base de cálculo de mora (Fórmula B)', async () => {
     const inst = await createInstallmentFixture({
-      due_date:        daysAgo(10),
+      due_date: daysAgo(10),
       original_amount: 1000,
-      amount_paid:     400,
-      status:          'OVERDUE',
+      amount_paid: 400,
+      status: 'OVERDUE',
     });
 
     await markOverdueAndApplyPenalty();
@@ -108,11 +108,11 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
   it('respeta el cap de mora (no excede original × max_rate)', async () => {
     // cap = 1000 * 0.5 = 500. Pongo penalty = 499.5
     const inst = await createInstallmentFixture({
-      due_date:        daysAgo(50),
+      due_date: daysAgo(50),
       original_amount: 1000,
-      penalty_amount:  499.5,
-      amount_due:      1499.5,
-      status:          'OVERDUE',
+      penalty_amount: 499.5,
+      amount_due: 1499.5,
+      status: 'OVERDUE',
     });
 
     await markOverdueAndApplyPenalty();
@@ -125,11 +125,11 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
 
   it('no aplica más mora cuando ya alcanzó el cap', async () => {
     const inst = await createInstallmentFixture({
-      due_date:        daysAgo(60),
+      due_date: daysAgo(60),
       original_amount: 1000,
-      penalty_amount:  500,        // ya en el cap
-      amount_due:      1500,
-      status:          'OVERDUE',
+      penalty_amount: 500, // ya en el cap
+      amount_due: 1500,
+      status: 'OVERDUE',
     });
 
     await markOverdueAndApplyPenalty();
@@ -143,9 +143,9 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
 
   it('excluye cuotas REFINANCED (no aplica mora ni cambia status)', async () => {
     const inst = await createInstallmentFixture({
-      due_date:        daysAgo(20),
+      due_date: daysAgo(20),
       original_amount: 1000,
-      status:          'REFINANCED',
+      status: 'REFINANCED',
     });
 
     await markOverdueAndApplyPenalty();
@@ -159,10 +159,10 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
 
   it('excluye cuotas PAID (saldo cero)', async () => {
     const inst = await createInstallmentFixture({
-      due_date:        daysAgo(20),
+      due_date: daysAgo(20),
       original_amount: 1000,
-      amount_paid:     1000,
-      status:          'PAID',
+      amount_paid: 1000,
+      status: 'PAID',
     });
 
     await markOverdueAndApplyPenalty();
@@ -175,9 +175,9 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
 
   it('no aplica mora a cuota con due_date futuro', async () => {
     const inst = await createInstallmentFixture({
-      due_date:        daysFromNow(7),
+      due_date: daysFromNow(7),
       original_amount: 1000,
-      status:          'PENDING',
+      status: 'PENDING',
     });
 
     await markOverdueAndApplyPenalty();
@@ -191,7 +191,7 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
   it('registra una corrida en cron_execution_log con metadata', async () => {
     await createInstallmentFixture({
       due_date: daysAgo(10),
-      status:   'OVERDUE',
+      status: 'OVERDUE',
     });
 
     await markOverdueAndApplyPenalty();
@@ -200,14 +200,14 @@ describe('A — overdueInstallments.job — primera corrida (M=1 por seguridad)'
       `SELECT job_name, success, affected_rows, metadata
        FROM cron_execution_log
        WHERE job_name = 'overdueInstallments'
-       ORDER BY id DESC LIMIT 1`
+       ORDER BY id DESC LIMIT 1`,
     );
     expect(log.rows[0].success).toBe(true);
     expect(log.rows[0].affected_rows).toBeGreaterThanOrEqual(1);
     expect(log.rows[0].metadata).toMatchObject({
-      effective_today:    expect.any(String),
-      is_first_run:       true,
-      cuotas_updated:     expect.any(Number),
+      effective_today: expect.any(String),
+      is_first_run: true,
+      cuotas_updated: expect.any(Number),
       total_days_applied: expect.any(Number),
     });
   });
@@ -219,12 +219,12 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     // Cuota OVERDUE con last_penalty_applied_at = ayer (procesada por la corrida de ayer).
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(20),
-      original_amount:         1000,
-      penalty_amount:          50,
-      amount_due:              1050,
+      due_date: daysAgo(20),
+      original_amount: 1000,
+      penalty_amount: 50,
+      amount_due: 1050,
       last_penalty_applied_at: daysAgo(1),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
 
     await markOverdueAndApplyPenalty();
@@ -239,12 +239,12 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
   it('catch-up de 5 días sobre cuota OVERDUE con last hace 5 días (compuesto)', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(5));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(30),
-      original_amount:         1000,
-      penalty_amount:          0,
-      amount_due:              1000,
+      due_date: daysAgo(30),
+      original_amount: 1000,
+      penalty_amount: 0,
+      amount_due: 1000,
       last_penalty_applied_at: daysAgo(5),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
 
     await markOverdueAndApplyPenalty();
@@ -262,10 +262,10 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
     // M = today - mora_start + 1 = 1.
     await seedCronLogSuccess('overdueInstallments', daysAgo(5));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(4),
-      original_amount:         1000,
-      last_penalty_applied_at: null,         // nunca tuvo mora
-      status:                  'PENDING',
+      due_date: daysAgo(4),
+      original_amount: 1000,
+      last_penalty_applied_at: null, // nunca tuvo mora
+      status: 'PENDING',
     });
 
     await markOverdueAndApplyPenalty();
@@ -282,11 +282,11 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
     // 200 días de catch-up sobre cuota vieja sin pagos → la fórmula closed-form
     // daría penalty enorme, pero LEAST clampa al cap (500).
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(300),
-      original_amount:         1000,
-      penalty_amount:          0,
+      due_date: daysAgo(300),
+      original_amount: 1000,
+      penalty_amount: 0,
       last_penalty_applied_at: daysAgo(200),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
 
     await markOverdueAndApplyPenalty();
@@ -300,11 +300,11 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
   it('idempotencia: dos corridas el mismo día → la segunda es no-op (M=0)', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(20),
-      original_amount:         1000,
-      penalty_amount:          0,
+      due_date: daysAgo(20),
+      original_amount: 1000,
+      penalty_amount: 0,
       last_penalty_applied_at: daysAgo(1),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
 
     // Primera corrida del día: aplica 1 día.
@@ -316,19 +316,19 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
     // Segunda corrida del mismo día: M=0, no debe acumular más mora.
     await markOverdueAndApplyPenalty();
     const after2 = await reloadInstallment(inst.id);
-    expect(after2.penalty_amount).toBeCloseTo(5, 2);     // sin cambio
-    expect(after2.amount_due).toBeCloseTo(1005, 2);      // sin cambio
+    expect(after2.penalty_amount).toBeCloseTo(5, 2); // sin cambio
+    expect(after2.amount_due).toBeCloseTo(1005, 2); // sin cambio
     expect(after2.last_penalty_applied_at).toBe(today());
   });
 
   it('REFINANCED no se toca aunque last_penalty_applied_at sea antiguo', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(5));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(30),
-      original_amount:         1000,
-      penalty_amount:          0,
+      due_date: daysAgo(30),
+      original_amount: 1000,
+      penalty_amount: 0,
       last_penalty_applied_at: daysAgo(10),
-      status:                  'REFINANCED',
+      status: 'REFINANCED',
     });
 
     await markOverdueAndApplyPenalty();
@@ -346,10 +346,10 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
     // posterior al fin de gracia).
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(2),    // dentro de gracia (2 < 3)
-      original_amount:         1000,
+      due_date: daysAgo(2), // dentro de gracia (2 < 3)
+      original_amount: 1000,
       last_penalty_applied_at: null,
-      status:                  'PENDING',
+      status: 'PENDING',
     });
 
     await markOverdueAndApplyPenalty();
@@ -357,7 +357,7 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
     const after = await reloadInstallment(inst.id);
     expect(after.penalty_amount).toBe(0);
     expect(after.status).toBe('PENDING');
-    expect(after.last_penalty_applied_at).toBeNull();  // ← clave del test
+    expect(after.last_penalty_applied_at).toBeNull(); // ← clave del test
   });
 
   it('cuota con saldo cero durante la ventana (cliente pagó) NO acumula mora', async () => {
@@ -365,11 +365,11 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
     // y la cuota queda PAID/sin saldo → filtrada por la condición.
     await seedCronLogSuccess('overdueInstallments', daysAgo(5));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(20),
-      original_amount:         1000,
-      amount_paid:             1000,         // pagado durante la ventana
+      due_date: daysAgo(20),
+      original_amount: 1000,
+      amount_paid: 1000, // pagado durante la ventana
       last_penalty_applied_at: daysAgo(5),
-      status:                  'PAID',
+      status: 'PAID',
     });
 
     await markOverdueAndApplyPenalty();
@@ -384,24 +384,24 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(5));
     // Cuota A: catch-up de 5 días
     const a = await createInstallmentFixture({
-      due_date:                daysAgo(20),
-      original_amount:         1000,
+      due_date: daysAgo(20),
+      original_amount: 1000,
       last_penalty_applied_at: daysAgo(5),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
     // Cuota B: en gracia, M=0
     const b = await createInstallmentFixture({
-      due_date:                daysAgo(2),
-      original_amount:         1000,
+      due_date: daysAgo(2),
+      original_amount: 1000,
       last_penalty_applied_at: null,
-      status:                  'PENDING',
+      status: 'PENDING',
     });
     // Cuota C: vence hace 4 días (recién pasó grace), last=NULL → M=1
     const c = await createInstallmentFixture({
-      due_date:                daysAgo(4),
-      original_amount:         1000,
+      due_date: daysAgo(4),
+      original_amount: 1000,
       last_penalty_applied_at: null,
-      status:                  'PENDING',
+      status: 'PENDING',
     });
 
     await markOverdueAndApplyPenalty();
@@ -419,9 +419,9 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
   it('metadata refleja is_first_run=false cuando hay corrida previa', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     await createInstallmentFixture({
-      due_date:                daysAgo(20),
+      due_date: daysAgo(20),
       last_penalty_applied_at: daysAgo(1),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
 
     await markOverdueAndApplyPenalty();
@@ -429,11 +429,11 @@ describe('A — overdueInstallments.job — catch-up de N días', () => {
     const log = await pool.query(
       `SELECT metadata FROM cron_execution_log
        WHERE job_name = 'overdueInstallments' AND finished_at IS NOT NULL
-       ORDER BY id DESC LIMIT 1`
+       ORDER BY id DESC LIMIT 1`,
     );
     expect(log.rows[0].metadata).toMatchObject({
-      is_first_run:       false,
-      cuotas_updated:     expect.any(Number),
+      is_first_run: false,
+      cuotas_updated: expect.any(Number),
       total_days_applied: expect.any(Number),
     });
   });
@@ -446,9 +446,9 @@ describe('A — overdueInstallments.job — mora deshabilitada (default del sist
   it('con penalty_rate_daily = 0 marca OVERDUE pero no acumula mora', async () => {
     await setConfig('penalty_rate_daily', '0');
     const inst = await createInstallmentFixture({
-      due_date:        daysAgo(10),
+      due_date: daysAgo(10),
       original_amount: 1000,
-      status:          'PENDING',
+      status: 'PENDING',
     });
 
     await markOverdueAndApplyPenalty();
@@ -464,17 +464,17 @@ describe('A — overdueInstallments.job — respeto a pre-cargas PENDING', () =>
   it('pre-carga PENDING que cubre el saldo total → NO aplica mora', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(10),
-      original_amount:         1000,
-      amount_paid:             0,
+      due_date: daysAgo(10),
+      original_amount: 1000,
+      amount_paid: 0,
       last_penalty_applied_at: daysAgo(1),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
     const collector = await createUserFixture({ role: 'COLLECTOR' });
     // Pre-carga PENDING por el total del saldo
     await createPendingPaymentFixture({
-      installment_id:  inst.id,
-      collector_id:    collector.id,
+      installment_id: inst.id,
+      collector_id: collector.id,
       amount_received: 1000,
     });
 
@@ -491,17 +491,17 @@ describe('A — overdueInstallments.job — respeto a pre-cargas PENDING', () =>
   it('pre-carga PENDING parcial → aplica mora solo sobre saldo no comprometido', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(10),
-      original_amount:         1000,
-      amount_paid:             0,
+      due_date: daysAgo(10),
+      original_amount: 1000,
+      amount_paid: 0,
       last_penalty_applied_at: daysAgo(1),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
     const collector = await createUserFixture({ role: 'COLLECTOR' });
     // Pre-carga PENDING por $400 (de un saldo de $1000). Restante a cobrar: $600.
     await createPendingPaymentFixture({
-      installment_id:  inst.id,
-      collector_id:    collector.id,
+      installment_id: inst.id,
+      collector_id: collector.id,
       amount_received: 400,
     });
 
@@ -517,23 +517,20 @@ describe('A — overdueInstallments.job — respeto a pre-cargas PENDING', () =>
   it('pre-carga con is_reversal=TRUE NO cuenta como compromiso', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(10),
-      original_amount:         1000,
-      amount_paid:             0,
+      due_date: daysAgo(10),
+      original_amount: 1000,
+      amount_paid: 0,
       last_penalty_applied_at: daysAgo(1),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
     const collector = await createUserFixture({ role: 'COLLECTOR' });
     // Pre-carga pero marcada is_reversal — no debería bloquear mora
     const payment = await createPendingPaymentFixture({
-      installment_id:  inst.id,
-      collector_id:    collector.id,
+      installment_id: inst.id,
+      collector_id: collector.id,
       amount_received: 1000,
     });
-    await pool.query(
-      `UPDATE payments SET is_reversal = TRUE WHERE id = $1`,
-      [payment.id]
-    );
+    await pool.query(`UPDATE payments SET is_reversal = TRUE WHERE id = $1`, [payment.id]);
 
     await markOverdueAndApplyPenalty();
 
@@ -542,25 +539,82 @@ describe('A — overdueInstallments.job — respeto a pre-cargas PENDING', () =>
     expect(after.penalty_amount).toBeCloseTo(5, 2);
   });
 
-  it('pre-carga REJECTED NO bloquea mora — se aplica normalmente', async () => {
+  // #170: la renovación se carga por interés + mora, no por el saldo, así que
+  // no "cubre" la cuota. La demora en aprobarla es de la empresa: mientras está
+  // pendiente la cuota no suma mora, y al aprobarla no hay nada que condonar.
+  it('renovación PENDING (aunque no cubra el saldo) → NO aplica mora ni avanza last_penalty_applied_at', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(10),
-      original_amount:         1000,
-      amount_paid:             0,
+      due_date: daysAgo(10),
+      original_amount: 1000,
+      amount_paid: 0,
+      penalty_amount: 50,
+      amount_due: 1050,
       last_penalty_applied_at: daysAgo(1),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
     const collector = await createUserFixture({ role: 'COLLECTOR' });
     const payment = await createPendingPaymentFixture({
-      installment_id:  inst.id,
-      collector_id:    collector.id,
+      installment_id: inst.id,
+      collector_id: collector.id,
+      amount_received: 150,
+    });
+    await pool.query(`UPDATE payments SET generation_type = 'RENEWAL' WHERE id = $1`, [payment.id]);
+
+    await markOverdueAndApplyPenalty();
+
+    const after = await reloadInstallment(inst.id);
+    expect(after.penalty_amount).toBeCloseTo(50, 2);
+    expect(after.amount_due).toBeCloseTo(1050, 2);
+    // Si la renovación se rechaza, el cron siguiente aplica los días pendientes.
+    expect(after.last_penalty_applied_at).toBe(daysAgo(1));
+  });
+
+  it('renovación REJECTED NO bloquea mora', async () => {
+    await seedCronLogSuccess('overdueInstallments', daysAgo(1));
+    const inst = await createInstallmentFixture({
+      due_date: daysAgo(10),
+      original_amount: 1000,
+      amount_paid: 0,
+      last_penalty_applied_at: daysAgo(1),
+      status: 'OVERDUE',
+    });
+    const collector = await createUserFixture({ role: 'COLLECTOR' });
+    const payment = await createPendingPaymentFixture({
+      installment_id: inst.id,
+      collector_id: collector.id,
+      amount_received: 150,
+    });
+    await pool.query(
+      `UPDATE payments SET generation_type = 'RENEWAL', status = 'REJECTED' WHERE id = $1`,
+      [payment.id],
+    );
+
+    await markOverdueAndApplyPenalty();
+
+    const after = await reloadInstallment(inst.id);
+    expect(after.penalty_amount).toBeCloseTo(5, 2);
+  });
+
+  it('pre-carga REJECTED NO bloquea mora — se aplica normalmente', async () => {
+    await seedCronLogSuccess('overdueInstallments', daysAgo(1));
+    const inst = await createInstallmentFixture({
+      due_date: daysAgo(10),
+      original_amount: 1000,
+      amount_paid: 0,
+      last_penalty_applied_at: daysAgo(1),
+      status: 'OVERDUE',
+    });
+    const collector = await createUserFixture({ role: 'COLLECTOR' });
+    const payment = await createPendingPaymentFixture({
+      installment_id: inst.id,
+      collector_id: collector.id,
       amount_received: 1000,
     });
     // Admin rechazó la pre-carga
     await pool.query(
       `UPDATE payments SET status = 'REJECTED', rejection_reason = 'test' WHERE id = $1`,
-      [payment.id]
+      [payment.id],
     );
 
     await markOverdueAndApplyPenalty();
@@ -572,17 +626,29 @@ describe('A — overdueInstallments.job — respeto a pre-cargas PENDING', () =>
   it('múltiples pre-cargas PENDING se suman — si combinadas cubren saldo, no mora', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     const inst = await createInstallmentFixture({
-      due_date:                daysAgo(10),
-      original_amount:         1000,
-      amount_paid:             0,
+      due_date: daysAgo(10),
+      original_amount: 1000,
+      amount_paid: 0,
       last_penalty_applied_at: daysAgo(1),
-      status:                  'OVERDUE',
+      status: 'OVERDUE',
     });
     const collector = await createUserFixture({ role: 'COLLECTOR' });
     // Tres pre-cargas: 300 + 400 + 300 = 1000 (cubre el total)
-    await createPendingPaymentFixture({ installment_id: inst.id, collector_id: collector.id, amount_received: 300 });
-    await createPendingPaymentFixture({ installment_id: inst.id, collector_id: collector.id, amount_received: 400 });
-    await createPendingPaymentFixture({ installment_id: inst.id, collector_id: collector.id, amount_received: 300 });
+    await createPendingPaymentFixture({
+      installment_id: inst.id,
+      collector_id: collector.id,
+      amount_received: 300,
+    });
+    await createPendingPaymentFixture({
+      installment_id: inst.id,
+      collector_id: collector.id,
+      amount_received: 400,
+    });
+    await createPendingPaymentFixture({
+      installment_id: inst.id,
+      collector_id: collector.id,
+      amount_received: 300,
+    });
 
     await markOverdueAndApplyPenalty();
 
