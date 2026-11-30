@@ -14,7 +14,6 @@ const paymentsService = require('../../src/modules/payments/payments.service');
 const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
 const cashSessionsQueries = require('../../src/modules/cashSessions/cashSessions.queries');
 const expensesService = require('../../src/modules/expenses/expenses.service');
-const cashRegisterService = require('../../src/modules/cashRegister/cashRegister.service');
 
 setupTestSuite();
 
@@ -137,7 +136,7 @@ describe('#48 — operaciones de caja concurrentes', () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
     await setGeneralBalance(500);
     const convert = () =>
-      cashRegisterService.createConversion(
+      cashSessionsService.createConversion(
         {
           amount: 500,
           source_method: 'CASH',
@@ -183,7 +182,7 @@ describe('#48 — operaciones de caja concurrentes', () => {
       },
       asUser(admin),
     );
-    await cashRegisterService.createConversion(
+    await cashSessionsService.createConversion(
       {
         amount: 100,
         source_method: 'CASH',

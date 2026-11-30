@@ -309,22 +309,6 @@ const seed = async () => {
 
     console.log('   ✅  Créditos ACTIVEs para portal cliente creados.');
 
-    // ── 5. Caja abierta (para 11-caja-tesoreria.cy.ts) ──────────────────
-    // La caja ABIERTA se representa como que NO existe un cierre para el día de hoy.
-    // El servicio de caja verifica si hay cierre hoy para determinar si está abierta.
-    console.log('  Verificando caja del día...');
-
-    const boxDate = dateStr(TODAY);
-    const boxExists = await client.query(`SELECT id FROM cash_registers WHERE register_date = $1`, [
-      boxDate,
-    ]);
-
-    if (boxExists.rows.length === 0) {
-      console.log('   ✅  Caja del día NO还存在 → ABIERTA (sin cierre)');
-    } else {
-      console.log('   ⚠️  Caja del día ya está CERRADA.');
-    }
-
     // ── 6. Gastos tipo para testing ─────────────────────────────────────
     console.log('  Verificando categoría de gasto...');
 

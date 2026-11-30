@@ -18,7 +18,6 @@ const cashSessionsQueries = require('../../src/modules/cashSessions/cashSessions
 const installmentsService = require('../../src/modules/installments/installments.service');
 const reportsQueries = require('../../src/modules/reports/reports.queries');
 const reportsService = require('../../src/modules/reports/reports.service');
-const cashRegisterQueries = require('../../src/modules/cashRegister/cashRegister.queries');
 const { today } = require('./helpers/dates');
 
 setupTestSuite();
@@ -308,7 +307,7 @@ describe('Caja — concepto del movimiento (venta de contado, adelantada, normal
       gen: 'ADVANCE_DISTRIBUTION',
     });
 
-    const caja = await cashRegisterQueries.findMovementsBySessionId(session.id);
+    const caja = await cashSessionsQueries.findMovementsBySessionId(session.id);
     const repo = await reportsQueries.getCashMovementsReport(session.id);
     const cajaBy = Object.fromEntries(caja.map((m) => [m.id, m.concepto]));
     const repoBy = Object.fromEntries(repo.rows.map((m) => [m.id, m.description]));

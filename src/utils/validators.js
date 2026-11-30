@@ -861,23 +861,6 @@ const interestRates = {
   id: [isUUIDParam('id', 'El ID de tasa')],
 };
 
-// ── CASH REGISTER ─────────────────────────────────────────────
-const cashRegister = {
-  close: [
-    body('declared_cash').custom((val) => {
-      const n = parseFloat(val);
-      if (isNaN(n) || n < 0)
-        throw new Error('El efectivo declarado debe ser un número mayor o igual a 0.');
-      return true;
-    }),
-    body('observations')
-      .optional({ nullable: true, checkFalsy: true })
-      .trim()
-      .isLength({ max: 500 })
-      .withMessage('Las observaciones no pueden superar los 500 caracteres.'),
-  ],
-};
-
 // ── PENALTIES (mora) ──────────────────────────────────────────
 const penalties = {
   apply: [
@@ -1289,7 +1272,6 @@ module.exports = {
   payments,
   interestRates,
   productRates,
-  cashRegister,
   penalties,
   collections,
   collectionAttempts,

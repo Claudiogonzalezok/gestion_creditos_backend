@@ -7,7 +7,6 @@
 // dedicada, puede agregarse una variante que corra contra Postgres real.
 
 jest.mock('../../config/db', () => ({ query: jest.fn() }));
-jest.mock('./cash_movements.queries', () => ({ create: jest.fn() }));
 jest.mock('../cashSessions/cashSessions.queries', () => ({
   lockActiveSessionForCurrentJornada: jest.fn(),
 }));

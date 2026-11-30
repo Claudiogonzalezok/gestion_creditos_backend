@@ -44,8 +44,6 @@ jest.mock('../../utils/transaction', () => ({
   withTransaction: jest.fn(),
 }));
 
-jest.mock('../cashRegister/cashRegister.queries', () => ({}));
-
 jest.mock('../businessDays/businessDays.queries', () => ({
   findDefaultBranch: jest.fn(),
   findActiveJornadaDate: jest.fn(),

@@ -8,7 +8,7 @@ const { createUserFixture } = require('./helpers/fixtures');
 const { today } = require('./helpers/dates');
 const cashAccountsService = require('../../src/modules/cashAccounts/cashAccounts.service');
 const cashAccountsQueries = require('../../src/modules/cashAccounts/cashAccounts.queries');
-const cashRegisterService = require('../../src/modules/cashRegister/cashRegister.service');
+const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
 const reportsQueries = require('../../src/modules/reports/reports.queries');
 
 setupTestSuite();
@@ -33,7 +33,7 @@ const seedGeneralCash = async () => {
     { movementType: 'EXPENSE', amount_cash: 1500, amount_transfer: 0, description: 'Papelería' },
     user,
   );
-  await cashRegisterService.createConversion(
+  await cashSessionsService.createConversion(
     { amount: 2500, source_method: 'CASH', criteria: 'COMPANY' },
     admin.id,
   );

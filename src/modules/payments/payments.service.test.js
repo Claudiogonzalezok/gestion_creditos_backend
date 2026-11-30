@@ -15,14 +15,6 @@ jest.mock('./payments.queries', () => ({
   findById: jest.fn(),
 }));
 
-jest.mock('./cash_movements.queries', () => ({
-  create: jest.fn(),
-}));
-
-jest.mock('../cashRegister/cashRegister.queries', () => ({
-  findByDate: jest.fn(),
-}));
-
 jest.mock('../businessDays/businessDays.queries', () => ({
   findDefaultBranch: jest.fn(),
   findActiveJornadaDate: jest.fn(),
@@ -53,8 +45,6 @@ jest.mock('../../utils/date', () => ({
 }));
 
 const queries = require('./payments.queries');
-const cashMovementsQueries = require('./cash_movements.queries');
-const cashRegisterQueries = require('../cashRegister/cashRegister.queries');
 const businessDaysQueries = require('../businessDays/businessDays.queries');
 const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
 const { withTransaction } = require('../../utils/transaction');
@@ -68,7 +58,6 @@ describe('payments.service holiday-related behavior', () => {
     withTransaction.mockImplementation(async (callback) => callback(client));
     // Devuelve { rows: [] } para cualquier client.query (ej: SELECT status FROM installments)
     client.query.mockResolvedValue({ rows: [] });
-    cashRegisterQueries.findByDate.mockResolvedValue(null);
     businessDaysQueries.findDefaultBranch.mockResolvedValue({ id: 'branch-hq' });
     businessDaysQueries.findActiveJornadaDate.mockResolvedValue('2026-05-01');
     businessDaysQueries.findActiveBusinessDay.mockResolvedValue({
@@ -131,7 +120,6 @@ describe('payments.service holiday-related behavior', () => {
 
     expect(queries.approve).toHaveBeenCalledWith(client, 'payment-1', 'admin-1', 'cs-1');
     expect(queries.shiftInstallmentDates).not.toHaveBeenCalled();
-    expect(cashMovementsQueries.create).toHaveBeenCalled();
   });
 
   it('si un cobro adelanta cuotas, corre fechas restantes tomando como base el due_date ajustado', async () => {

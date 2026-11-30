@@ -197,8 +197,9 @@ const create = async (data, requestingUser) => {
 
 /**
  * IMP-7: un gasto queda inmutable cuando su caja contable (cash_session) está
- * CLOSED — fuente de verdad post-Fase 2/3. El check legacy sobre
- * cash_registers aplica SOLO a gastos DAILY pre-Fase 2 sin cash_session_id:
+ * CLOSED — fuente de verdad post-Fase 2/3. El check por jornada cerrada
+ * (business_days, antes cash_registers, #150) aplica SOLO a gastos DAILY
+ * pre-Fase 2 sin cash_session_id:
  * un gasto COMPANY nunca pasó por la caja operativa (sale de Caja General), y
  * un gasto con cash_session_id ya queda cubierto por el estado de su sesión.
  */
@@ -219,7 +220,9 @@ const assertExpenseMutable = async (expense) => {
       code: 'BUSINESS_DAY_CLOSED',
     };
   if (expense.cash_session_id || expense.source === 'COMPANY') return;
-  const closedLegacy = await queries.hasCashRegister(expense.expense_date || expense.created_at);
+  const closedLegacy = await queries.isBusinessDayClosed(
+    expense.expense_date || expense.created_at,
+  );
   if (closedLegacy)
     throw {
       status: 409,

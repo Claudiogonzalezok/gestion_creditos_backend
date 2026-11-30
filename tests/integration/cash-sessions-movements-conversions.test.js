@@ -1,6 +1,6 @@
-// Integración — #150: equivalentes V4 de endpoints legacy de cashRegister.
-//   GET  /api/cash-sessions/:id/movements  (antes /api/cash-register/sessions/:id/movements)
-//   POST /api/cash-sessions/conversions    (antes /api/cash-register/conversions)
+// Integración — #150: endpoints V4 que reemplazaron a los de la caja vieja.
+//   GET  /api/cash-sessions/:id/movements
+//   POST /api/cash-sessions/conversions
 
 // uuid@13 es ESM-only y jest (CommonJS) no lo carga al importar app.js.
 jest.mock('uuid', () => ({ v4: () => require('crypto').randomUUID() }));
@@ -96,13 +96,6 @@ describe('GET /api/cash-sessions/:id/movements', () => {
       monto_efectivo: 100,
       monto_transferencia: 0,
     });
-
-    // El endpoint legacy delega en la misma consulta.
-    const legacy = await request(app)
-      .get(`/api/cash-register/sessions/${session.id}/movements`)
-      .set(auth());
-    expect(legacy.status).toBe(200);
-    expect(legacy.body.data).toEqual(rows);
   });
 
   it('id inválido → 400', async () => {
