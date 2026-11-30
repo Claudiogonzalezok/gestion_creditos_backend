@@ -120,7 +120,7 @@ src/
 - No aprobar pagos sin el flujo de doble validación.
 - No permitir que roles distintos de Admin accedan a aprobaciones o recuperación de contraseñas.
 - No exponer datos sensibles innecesariamente en respuestas de API.
-- No eliminar registros físicamente (siempre baja lógica: `status = 'INACTIVE'`/`'REJECTED'`).
+- No eliminar registros físicamente (siempre baja lógica: `status = 'INACTIVE'`/`'REJECTED'`; gastos: `status = 'CANCELLED'` con motivo, #172).
 - **No leer el proyecto completo al iniciar. Leer solo lo necesario.**
 
 ## Referencia completa

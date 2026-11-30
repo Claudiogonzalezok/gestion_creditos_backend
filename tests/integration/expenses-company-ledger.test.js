@@ -143,7 +143,7 @@ describe('#50 — gastos COMPANY ajustan la Caja General', () => {
     await setGeneralBalance(1000);
     const expense = await companyExpense(admin, 200);
 
-    await expensesService.remove(expense.id, asUser(admin));
+    await expensesService.cancel(expense.id, { reason: 'error de carga' }, asUser(admin));
 
     expect((await generalAccount()).current_balance).toBe(1000);
     expect(await adjustmentsFor(expense.id)).toEqual([{ direction: 'IN', amount: 200 }]);
@@ -173,7 +173,7 @@ describe('#50 — gastos COMPANY ajustan la Caja General', () => {
       },
       asUser(admin),
     );
-    await expensesService.remove(expense.id, asUser(admin));
+    await expensesService.cancel(expense.id, { reason: 'error de carga' }, asUser(admin));
 
     expect(updated.amount).toBe(175);
     expect((await generalAccount()).current_balance).toBe(1000);
@@ -298,7 +298,7 @@ describe('A — gastos COMPANY: cambio de medio ajusta el saldo por medio', () =
       asUser(admin),
     );
 
-    await expensesService.remove(expense.id, asUser(admin));
+    await expensesService.cancel(expense.id, { reason: 'error de carga' }, asUser(admin));
 
     expect(await balances()).toEqual({ current: 1500, cash_balance: 1000, transfer_balance: 500 });
   });

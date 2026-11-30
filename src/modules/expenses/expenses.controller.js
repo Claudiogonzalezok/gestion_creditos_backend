@@ -1,11 +1,22 @@
-const service  = require('./expenses.service');
+const service = require('./expenses.service');
 const response = require('../../utils/response');
 
 const getAll = async (req, res) => {
   try {
     const { date_from, date_to, category_id, page, limit } = req.query;
-    return response.success(res, await service.getAll({ dateFrom: date_from, dateTo: date_to, categoryId: category_id, page, limit }));
-  } catch (err) { return response.serverError(res, err); }
+    return response.success(
+      res,
+      await service.getAll({
+        dateFrom: date_from,
+        dateTo: date_to,
+        categoryId: category_id,
+        page,
+        limit,
+      }),
+    );
+  } catch (err) {
+    return response.serverError(res, err);
+  }
 };
 
 const getById = async (req, res) => {
@@ -47,15 +58,16 @@ const update = async (req, res) => {
   }
 };
 
-const remove = async (req, res) => {
+const cancel = async (req, res) => {
   try {
-    await service.remove(req.params.id, req.user);
-    return response.success(res, null, 'Gasto eliminado correctamente.');
+    const data = await service.cancel(req.params.id, req.body, req.user);
+    return response.success(res, data, 'Gasto anulado correctamente.');
   } catch (err) {
     if (err.status === 404) return response.notFound(res, err.message);
     if (err.status === 409) return response.conflict(res, err.message, null, err.code ?? null);
+    if (err.status === 422) return response.unprocessableEntity(res, err.message);
     return response.serverError(res, err);
   }
 };
 
-module.exports = { getAll, getById, create, update, remove };
+module.exports = { getAll, getById, create, update, cancel };

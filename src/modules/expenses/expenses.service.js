@@ -198,6 +198,8 @@ const create = async (data, requestingUser) => {
  * un gasto con cash_session_id ya queda cubierto por el estado de su sesión.
  */
 const assertExpenseMutable = async (expense) => {
+  if (expense.status === 'CANCELLED')
+    throw { status: 409, message: 'El gasto está anulado.', code: 'EXPENSE_CANCELLED' };
   if (expense.cash_session_id && expense.cash_session_status === 'CLOSED')
     throw {
       status: 409,
@@ -343,12 +345,19 @@ const update = async (id, data, requestingUser) => {
 };
 
 /**
- * Elimina un gasto. Si es COMPANY, devuelve su monto a la Caja General en la
- * misma transacción.
+ * Anula un gasto (baja lógica, #172): la fila queda con status CANCELLED, quién,
+ * cuándo y el motivo. Si es COMPANY, devuelve su monto a la Caja General en la
+ * misma transacción; el ADJUSTMENT sigue apuntando a un gasto que existe.
  * @param {string} id
+ * @param {{ reason: string }} data
  * @param {{ id: string }} requestingUser
+ * @returns {Promise<object>} El gasto anulado.
  */
-const remove = async (id, requestingUser) => {
+const cancel = async (id, data, requestingUser) => {
+  const reason = (data?.reason || '').trim();
+  if (reason.length < 3)
+    throw { status: 422, message: 'El motivo de la anulación es obligatorio.' };
+
   const { withTransaction } = require('../../utils/transaction');
   await withTransaction(async (client) => {
     const expense = await queries.findById(id, client, { forUpdate: true });
@@ -359,12 +368,14 @@ const remove = async (id, requestingUser) => {
     await adjustCompanyLedger(client, {
       expense,
       newAmount: 0,
-      description: `Ajuste por eliminación de gasto: ${expense.description}`,
+      description: `Ajuste por anulación de gasto: ${expense.description} (${reason})`,
       userId: requestingUser.id,
     });
 
-    await queries.remove(id, client);
+    const ok = await queries.cancel(id, { cancelledBy: requestingUser.id, reason }, client);
+    if (!ok) throw { status: 409, message: 'El gasto está anulado.', code: 'EXPENSE_CANCELLED' };
   });
+  return queries.findById(id);
 };
 
-module.exports = { getAll, getById, create, update, remove };
+module.exports = { getAll, getById, create, update, cancel };
