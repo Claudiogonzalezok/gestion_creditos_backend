@@ -21,7 +21,7 @@
 // @param {string} cr - alias de la tabla credits en la query (default 'cr').
 // @returns {string} expresión SQL CASE lista para intercalar en un SELECT.
 // ─────────────────────────────────────────────────────────────────────────────
-const movementConceptCase = (p = "p", cr = "cr") => `
+const movementConceptCase = (p = 'p', cr = 'cr') => `
   CASE
     WHEN COALESCE(${p}.is_reversal, FALSE) AND ${cr}.payment_condition = 'CASH'
       THEN 'Reversión de venta de contado'

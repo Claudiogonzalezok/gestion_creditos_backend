@@ -64,10 +64,9 @@ describe('P10 — excedente sin cuota a imputar (#32)', () => {
     expect(await cashMovementsOf(late.id)).toEqual({ total: 0, n: 0 });
     const p = await pool.query(`SELECT status FROM payments WHERE id = $1`, [late.id]);
     expect(p.rows[0].status).toBe('PENDING');
-    const inst = await pool.query(
-      `SELECT amount_paid::float8 FROM installments WHERE id = $1`,
-      [installments[0].id],
-    );
+    const inst = await pool.query(`SELECT amount_paid::float8 FROM installments WHERE id = $1`, [
+      installments[0].id,
+    ]);
     expect(inst.rows[0].amount_paid).toBe(0);
     const c = await pool.query(`SELECT status FROM credits WHERE id = $1`, [credit.id]);
     expect(c.rows[0].status).toBe('ACTIVE');

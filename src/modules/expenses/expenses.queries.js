@@ -1,12 +1,6 @@
-const pool = require("../../config/db");
+const pool = require('../../config/db');
 
-const findAll = async ({
-  dateFrom,
-  dateTo,
-  categoryId,
-  page = 1,
-  limit = 20,
-} = {}) => {
+const findAll = async ({ dateFrom, dateTo, categoryId, page = 1, limit = 20 } = {}) => {
   const offset = (page - 1) * limit;
 
   let base = `
@@ -46,10 +40,9 @@ const findAll = async ({
 };
 
 const hasCashRegister = async (date) => {
-  const r = await pool.query(
-    `SELECT id FROM cash_registers WHERE register_date = $1::date`,
-    [date],
-  );
+  const r = await pool.query(`SELECT id FROM cash_registers WHERE register_date = $1::date`, [
+    date,
+  ]);
   return r.rows.length > 0;
 };
 
@@ -73,7 +66,7 @@ const findById = async (id, db = pool, { forUpdate = false } = {}) => {
      JOIN users u ON u.id = e.created_by
      LEFT JOIN expense_categories ec ON ec.id = e.category_id
      LEFT JOIN cash_sessions cs ON cs.id = e.cash_session_id
-     WHERE e.id = $1${forUpdate ? " FOR UPDATE OF e" : ""}`,
+     WHERE e.id = $1${forUpdate ? ' FOR UPDATE OF e' : ''}`,
     [id],
   );
   return r.rows[0] || null;
@@ -98,10 +91,9 @@ const findCompanyExpenseAccountId = async (expenseId, db = pool) => {
 };
 
 const findActiveCategoryById = async (id) => {
-  const r = await pool.query(
-    `SELECT id FROM expense_categories WHERE id = $1 AND active = TRUE`,
-    [id],
-  );
+  const r = await pool.query(`SELECT id FROM expense_categories WHERE id = $1 AND active = TRUE`, [
+    id,
+  ]);
   return r.rows[0] || null;
 };
 
@@ -111,10 +103,7 @@ const findActiveCategoryById = async (id) => {
  * @param {{ amount: number, categoryId: string|null, expenseDate: string, createdBy: string }} params
  * @returns {Promise<object|null>}
  */
-const findRecentDuplicate = async (
-  { amount, categoryId, expenseDate, createdBy },
-  db = pool,
-) => {
+const findRecentDuplicate = async ({ amount, categoryId, expenseDate, createdBy }, db = pool) => {
   const r = await db.query(
     `SELECT id FROM expenses
      WHERE created_by  = $1
@@ -134,12 +123,9 @@ const findRecentDuplicate = async (
  * @param {{ amount: number, categoryId: string|null, expenseDate: string, createdBy: string }} params
  * @param {object} db - client transaccional
  */
-const lockDuplicateGuard = async (
-  { amount, categoryId, expenseDate, createdBy },
-  db,
-) => {
+const lockDuplicateGuard = async ({ amount, categoryId, expenseDate, createdBy }, db) => {
   await db.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
-    `expense:${createdBy}:${amount}:${expenseDate}:${categoryId || ""}`,
+    `expense:${createdBy}:${amount}:${expenseDate}:${categoryId || ''}`,
   ]);
 };
 
@@ -172,21 +158,16 @@ const create = async (
       createdBy,
       registerDate,
       cashSessionId || null,
-      source || "DAILY",
+      source || 'DAILY',
     ],
   );
   return r.rows[0];
 };
 
-const update = async ({
-  id,
-  amount,
-  description,
-  expenseDate,
-  paymentMethod,
-  transferReference,
-  categoryId,
-}, db = pool) => {
+const update = async (
+  { id, amount, description, expenseDate, paymentMethod, transferReference, categoryId },
+  db = pool,
+) => {
   const r = await db.query(
     `UPDATE expenses
      SET amount = $2,
@@ -211,10 +192,7 @@ const update = async ({
 };
 
 const remove = async (id, db = pool) => {
-  const r = await db.query(
-    `DELETE FROM expenses WHERE id = $1 RETURNING id`,
-    [id],
-  );
+  const r = await db.query(`DELETE FROM expenses WHERE id = $1 RETURNING id`, [id]);
   return r.rowCount > 0;
 };
 

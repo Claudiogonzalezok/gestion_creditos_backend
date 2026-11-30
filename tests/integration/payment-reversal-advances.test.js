@@ -194,14 +194,28 @@ describe('P06 — reversión de cobro con cuotas adelantadas', () => {
     const after = await snapshotInstallments(credit.id);
     // Cuotas 3 y 4 (solo corridas por A) recuperan su fecha previa a A.
     for (const n of [2, 3]) {
-      expect(after[n]).toMatchObject({ due_date: initial[n].due_date, original_due_date: initial[n].original_due_date });
+      expect(after[n]).toMatchObject({
+        due_date: initial[n].due_date,
+        original_due_date: initial[n].original_due_date,
+      });
     }
     // Cuotas 5 y 6 conservan las fechas que les dejó B (A no las pisa).
-    expect(after[4]).toMatchObject({ due_date: afterB[4].due_date, original_due_date: afterB[4].original_due_date });
-    expect(after[5]).toMatchObject({ due_date: afterB[5].due_date, original_due_date: afterB[5].original_due_date });
+    expect(after[4]).toMatchObject({
+      due_date: afterB[4].due_date,
+      original_due_date: afterB[4].original_due_date,
+    });
+    expect(after[5]).toMatchObject({
+      due_date: afterB[5].due_date,
+      original_due_date: afterB[5].original_due_date,
+    });
     // Cuotas 1 y 2 vuelven a deber todo; 3 y 4 siguen pagadas por B.
     expect(after.map((i) => [i.status, i.amount_paid])).toEqual([
-      ['PENDING', 0], ['PENDING', 0], ['PAID', 10000], ['PAID', 10000], ['PENDING', 0], ['PENDING', 0],
+      ['PENDING', 0],
+      ['PENDING', 0],
+      ['PAID', 10000],
+      ['PAID', 10000],
+      ['PENDING', 0],
+      ['PENDING', 0],
     ]);
   });
 
@@ -216,7 +230,11 @@ describe('P06 — reversión de cobro con cuotas adelantadas', () => {
     await paymentsService.reverse(p.id, 'Error', admin.id);
 
     const after = await snapshotInstallments(credit.id);
-    expect(after.map((i) => [i.status, i.amount_paid])).toEqual([['PENDING', 0], ['PENDING', 0], ['PENDING', 0]]);
+    expect(after.map((i) => [i.status, i.amount_paid])).toEqual([
+      ['PENDING', 0],
+      ['PENDING', 0],
+      ['PENDING', 0],
+    ]);
     expect(after[2].due_date).toBe(shifted[2].due_date);
   });
 
