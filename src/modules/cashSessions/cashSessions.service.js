@@ -586,6 +586,19 @@ const addDrop = async (id, data, requestingUser) => {
       data.destination_account_id,
     );
 
+    // Fix D: el drop no puede sacar más de lo que la caja tiene en su medio.
+    const totals = await queries.computeSessionTotals(session.id, client);
+    const available =
+      data.payment_method === 'CASH'
+        ? computeAvailableCash(session, totals)
+        : computeExpectedTransfer(totals);
+    if (amount > available)
+      throw {
+        status: 409,
+        message: `El monto supera el saldo disponible en ${data.payment_method === 'CASH' ? 'efectivo' : 'transferencia'} de la caja (${available.toFixed(2)}).`,
+        code: data.payment_method === 'CASH' ? 'INSUFFICIENT_CASH' : 'INSUFFICIENT_TRANSFER',
+      };
+
     const drop = await queries.createDrop(client, id, {
       amount,
       paymentMethod: data.payment_method,
