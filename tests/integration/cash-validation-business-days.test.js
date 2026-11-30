@@ -9,17 +9,17 @@
 //     cerrado (legacy ya no es autoridad).
 
 const { pool, setupTestSuite } = require('./helpers/db');
-const { createUserFixture }    = require('./helpers/fixtures');
-const businessDaysQueries      = require('../../src/modules/businessDays/businessDays.queries');
-const cashSessionsService      = require('../../src/modules/cashSessions/cashSessions.service');
-const businessDaysService      = require('../../src/modules/businessDays/businessDays.service');
-const paymentsService          = require('../../src/modules/payments/payments.service');
-const { localDate }            = require('../../src/utils/date');
+const { createUserFixture } = require('./helpers/fixtures');
+const businessDaysQueries = require('../../src/modules/businessDays/businessDays.queries');
+const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
+const businessDaysService = require('../../src/modules/businessDays/businessDays.service');
+const paymentsService = require('../../src/modules/payments/payments.service');
+const { localDate } = require('../../src/utils/date');
 
 setupTestSuite();
 
 const asUser = (u) => ({ id: u.id, role: u.role });
-const today  = () => localDate();
+const today = () => localDate();
 
 describe('U — IMP-1: autoridad business_days reemplaza cash_registers', () => {
   it('findActiveJornadaDate devuelve la fecha de hoy si la jornada está OPEN', async () => {
@@ -32,12 +32,16 @@ describe('U — IMP-1: autoridad business_days reemplaza cash_registers', () => 
   });
 
   it('findActiveJornadaDate devuelve null si todas las jornadas están CLOSED', async () => {
-    const u  = await createUserFixture({ role: 'ADMIN' });
+    const u = await createUserFixture({ role: 'ADMIN' });
     const sv = await createUserFixture({ role: 'ADMIN' });
-    const s  = await cashSessionsService.open({ opening_amount: 0 }, asUser(u));
-    await cashSessionsService.close(s.id, {
-      declared: [{ payment_method: 'CASH', declared_amount: 0 }],
-    }, asUser(u));
+    const s = await cashSessionsService.open({ opening_amount: 0 }, asUser(u));
+    await cashSessionsService.close(
+      s.id,
+      {
+        declared: [{ payment_method: 'CASH', declared_amount: 0 }],
+      },
+      asUser(u),
+    );
     await businessDaysService.close(s.business_day_id, {}, asUser(sv));
 
     const branch = (await pool.query(`SELECT id FROM branches WHERE code='HQ'`)).rows[0];
@@ -46,7 +50,7 @@ describe('U — IMP-1: autoridad business_days reemplaza cash_registers', () => 
   });
 
   it('isJornadaMutable: OPEN → true, CLOSED → false, no existe → false', async () => {
-    const u  = await createUserFixture({ role: 'ADMIN' });
+    const u = await createUserFixture({ role: 'ADMIN' });
     const sv = await createUserFixture({ role: 'ADMIN' });
     const branch = (await pool.query(`SELECT id FROM branches WHERE code='HQ'`)).rows[0];
 
@@ -58,9 +62,13 @@ describe('U — IMP-1: autoridad business_days reemplaza cash_registers', () => 
     expect(await businessDaysQueries.isJornadaMutable(today(), branch.id)).toBe(true);
 
     // READY_TO_CLOSE (transición automática)
-    await cashSessionsService.close(s.id, {
-      declared: [{ payment_method: 'CASH', declared_amount: 0 }],
-    }, asUser(u));
+    await cashSessionsService.close(
+      s.id,
+      {
+        declared: [{ payment_method: 'CASH', declared_amount: 0 }],
+      },
+      asUser(u),
+    );
     expect(await businessDaysQueries.isJornadaMutable(today(), branch.id)).toBe(true);
 
     // CLOSED
@@ -69,21 +77,27 @@ describe('U — IMP-1: autoridad business_days reemplaza cash_registers', () => 
   });
 
   it('_validateCajaOpen bloquea cuando la jornada está CLOSED', async () => {
-    const u  = await createUserFixture({ role: 'ADMIN' });
+    const u = await createUserFixture({ role: 'ADMIN' });
     const sv = await createUserFixture({ role: 'ADMIN' });
-    const s  = await cashSessionsService.open({ opening_amount: 0 }, asUser(u));
-    await cashSessionsService.close(s.id, {
-      declared: [{ payment_method: 'CASH', declared_amount: 0 }],
-    }, asUser(u));
+    const s = await cashSessionsService.open({ opening_amount: 0 }, asUser(u));
+    await cashSessionsService.close(
+      s.id,
+      {
+        declared: [{ payment_method: 'CASH', declared_amount: 0 }],
+      },
+      asUser(u),
+    );
     await businessDaysService.close(s.business_day_id, {}, asUser(sv));
 
-    await expect(paymentsService._validateCajaOpen(today()))
-      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/CLOSED/) });
+    await expect(paymentsService._validateCajaOpen(today())).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/CLOSED/),
+    });
   });
 
   it('_validateCajaOpen NO bloquea cuando solo existe cash_register legacy cerrado', async () => {
     // Simulamos un cash_register cerrado para la fecha (legacy puro, sin jornada moderna).
-    const admin  = await createUserFixture({ role: 'ADMIN' });
+    const admin = await createUserFixture({ role: 'ADMIN' });
 
     // Crear cash_register legacy (mediante INSERT directo — el path de service requiere mucho setup)
     await pool.query(
