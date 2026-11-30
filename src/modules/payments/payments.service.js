@@ -1356,6 +1356,18 @@ const reverse = async (id, reason, adminId) => {
         message: 'Este cobro ya fue revertido anteriormente.',
       };
 
+    // Provisorio (#169): la reversión descuenta el monto de amount_paid, pero la
+    // renovación nunca sumó a amount_paid (solo corrió el vencimiento, reseteó la
+    // mora y anuló visitas). Revertirla borraba plata de pagos reales y no
+    // deshacía la renovación. Bloqueada hasta definir cómo deshacerla.
+    if (payment.generation_type === 'RENEWAL')
+      throw {
+        status: 409,
+        code: 'RENEWAL_REVERSAL_BLOCKED',
+        message:
+          'Las renovaciones no se pueden revertir por ahora. Si fue un error de carga, consultá con un administrador.',
+      };
+
     // Validación 3: la caja de la jornada del cobro no debe estar cerrada.
     // Si el movimiento pertenece a una fecha con cierre, no se puede revertir.
     const movement = await cashMovementsQueries.findPaymentMovement(client, id);
