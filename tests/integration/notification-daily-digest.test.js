@@ -322,3 +322,44 @@ describe('flushDailyDigest()', () => {
     expect(await queueCount()).toBe(1);
   });
 });
+
+describe('migración 057 sobre preferencias existentes', () => {
+  it('WEEKLY → DAILY, solo-instantáneos → INSTANT, MORA/INSTALLMENT_DUE/NEW_CUSTOMER → DAILY', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const sql = fs.readFileSync(
+      path.join(__dirname, '../../src/config/migrations/057_notification_daily_digest.sql'),
+      'utf8',
+    );
+
+    // Estado previo a 057: CHECK viejo y valores que la migración debe convertir.
+    await pool.query(`
+      ALTER TABLE notification_preferences DROP CONSTRAINT notification_preferences_instant_only_check;
+      ALTER TABLE notification_preferences DROP CONSTRAINT notification_preferences_frequency_check;
+      ALTER TABLE notification_preferences ADD CONSTRAINT notification_preferences_frequency_check
+        CHECK (frequency IN ('INSTANT','DAILY','WEEKLY'));
+      UPDATE notification_preferences SET frequency = 'WEEKLY' WHERE type = 'MORA';
+      UPDATE notification_preferences SET frequency = 'INSTANT' WHERE type IN ('INSTALLMENT_DUE', 'NEW_CUSTOMER');
+      UPDATE notification_preferences SET frequency = 'DAILY' WHERE type = 'CASH_REGISTER';
+      UPDATE notification_preferences SET frequency = 'WEEKLY' WHERE type = 'APPROVAL_REQUEST';
+    `);
+
+    await pool.query(sql);
+
+    const rows = await pool.query(`SELECT type, frequency FROM notification_preferences`);
+    expect(Object.fromEntries(rows.rows.map((r) => [r.type, r.frequency]))).toEqual({
+      MORA: 'DAILY',
+      INSTALLMENT_DUE: 'DAILY',
+      NEW_CUSTOMER: 'DAILY',
+      APPROVAL_REQUEST: 'INSTANT',
+      CASH_REGISTER: 'INSTANT',
+    });
+    // Los CHECK nuevos quedaron activos.
+    await expect(setFrequency('MORA', 'WEEKLY')).rejects.toThrow(
+      /notification_preferences_frequency_check/,
+    );
+    await expect(setFrequency('CASH_REGISTER', 'DAILY')).rejects.toThrow(
+      /notification_preferences_instant_only_check/,
+    );
+  });
+});
