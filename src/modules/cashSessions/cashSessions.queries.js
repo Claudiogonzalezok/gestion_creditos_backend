@@ -180,7 +180,7 @@ const findAll = async (filters = {}) => {
   let q = `
     SELECT cs.id, cs.business_day_id, cs.owner_user_id, cs.opened_at, cs.opened_by,
            cs.opening_amount::float8 AS opening_amount,
-           cs.status, cs.shift_label,
+           cs.status,
            cs.closed_at, cs.closed_by,
            cs.closure_total_difference::float8 AS closure_total_difference,
            cs.closure_difference_status,
