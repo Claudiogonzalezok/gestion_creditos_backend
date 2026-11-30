@@ -169,8 +169,8 @@ const lockAndGetById = async (client, id) => {
  * @param {string} [filters.branchId]
  */
 const findAll = async (filters = {}) => {
-  // F2-0: `summary` agrega los totales del cierre (collections, expenses,
-  // drops, difference) en una sola estructura. Es objeto JSONB construido
+  // F2-0: `summary` agrega los totales del cierre (collections = cobros +
+  // enganches, manual_incomes, expenses, loans, drops, difference) en una sola estructura. Es objeto JSONB construido
   // desde el closure_snapshot del cierre — los consumers NO tocan
   // closure_snapshot directamente, así la API queda estable frente a la
   // futura evolución del snapshot (v2) y la incorporación de nuevos
@@ -193,7 +193,10 @@ const findAll = async (filters = {}) => {
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'payments'      ->> 'cash')::float8, 0) +
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'payments'      ->> 'transfer')::float8, 0) +
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'down_payments' ->> 'cash')::float8, 0) +
-                COALESCE((cs.closure_snapshot -> 'collections' -> 'down_payments' ->> 'transfer')::float8, 0) +
+                COALESCE((cs.closure_snapshot -> 'collections' -> 'down_payments' ->> 'transfer')::float8, 0),
+             -- Ingresos manuales (incluido el fondeo desde Caja General, #128):
+             -- aparte de los cobros, igual que en el reporte de movimientos (#182).
+             'manual_incomes',
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'manual_incomes' ->> 'cash')::float8, 0) +
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'manual_incomes' ->> 'transfer')::float8, 0),
              'expenses',
