@@ -447,8 +447,15 @@ const findDropsBySession = async (cashSessionId) => {
 
 // ── Ingresos manuales ──────────────────────────────────────────────────────
 
+const MANUAL_INCOME_COLUMNS = `id, cash_session_id, amount::float8 AS amount,
+  amount_cash::float8 AS amount_cash, amount_transfer::float8 AS amount_transfer,
+  payment_method, description, receipt_reference, source, client_request_id,
+  created_by, created_at`;
+
 /**
- * Inserta una entrada manual de dinero imputada a una caja operativa.
+ * Inserta una entrada de dinero imputada a una caja operativa: un ingreso
+ * manual (source MANUAL, capital nuevo) o un fondeo desde Caja General
+ * (source GENERAL_CASH, #128).
  * @param {import('pg').PoolClient} client - Cliente transaccional.
  * @param {string} cashSessionId - Caja operativa OPEN.
  * @param {object} data - Datos del ingreso manual.
@@ -456,16 +463,24 @@ const findDropsBySession = async (cashSessionId) => {
 const createManualIncome = async (
   client,
   cashSessionId,
-  { amount, amountCash, amountTransfer, paymentMethod, description, receiptReference, createdBy },
+  {
+    amount,
+    amountCash,
+    amountTransfer,
+    paymentMethod,
+    description,
+    receiptReference,
+    createdBy,
+    source = 'MANUAL',
+    clientRequestId = null,
+  },
 ) => {
   const r = await client.query(
     `INSERT INTO cash_session_manual_incomes
-       (cash_session_id, amount, amount_cash, amount_transfer, payment_method, description, receipt_reference, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     RETURNING id, cash_session_id, amount::float8 AS amount,
-               amount_cash::float8 AS amount_cash, amount_transfer::float8 AS amount_transfer,
-               payment_method,
-               description, receipt_reference, created_by, created_at`,
+       (cash_session_id, amount, amount_cash, amount_transfer, payment_method, description,
+        receipt_reference, created_by, source, client_request_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING ${MANUAL_INCOME_COLUMNS}`,
     [
       cashSessionId,
       amount,
@@ -475,9 +490,27 @@ const createManualIncome = async (
       description,
       receiptReference || null,
       createdBy,
+      source,
+      clientRequestId,
     ],
   );
   return r.rows[0];
+};
+
+/**
+ * Busca un ingreso de caja por su clave de idempotencia (#128).
+ * @param {import('pg').PoolClient} client - Cliente transaccional.
+ * @param {string} clientRequestId - UUID que mandó el cliente.
+ * @returns {Promise<object|null>} El ingreso, o null si no existe.
+ */
+const findManualIncomeByClientRequestId = async (client, clientRequestId) => {
+  const r = await client.query(
+    `SELECT ${MANUAL_INCOME_COLUMNS}
+       FROM cash_session_manual_incomes
+      WHERE client_request_id = $1`,
+    [clientRequestId],
+  );
+  return r.rows[0] || null;
 };
 
 // ── Totales calculados para X report y snapshot al cierre ──────────────────
@@ -875,6 +908,7 @@ module.exports = {
   findDropById,
   findDropsBySession,
   createManualIncome,
+  findManualIncomeByClientRequestId,
   computeSessionTotals,
   createConversion,
   findMovementsBySessionId,

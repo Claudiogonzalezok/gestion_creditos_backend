@@ -675,6 +675,123 @@ const addManualIncome = async (id, data, requestingUser) => {
   });
 };
 
+const FUNDING_INSUFFICIENT_CODE = { CASH: 'INSUFFICIENT_CASH', TRANSFER: 'INSUFFICIENT_TRANSFER' };
+
+/**
+ * Fondea una caja OPEN con plata de Caja General (#128). En una transacción:
+ * registra el ingreso en la sesión (source GENERAL_CASH) y el egreso
+ * SESSION_FUNDING en Caja General, en el medio elegido. No es capital nuevo:
+ * lo que vuelve al cierre como DROP_IN compensa este egreso.
+ *
+ * Idempotente por `client_request_id`: un reintento devuelve el fondeo ya
+ * registrado sin debitar de nuevo (`replayed: true`).
+ *
+ * @param {string} id - Caja operativa a fondear.
+ * @param {{amount:number, payment_method:'CASH'|'TRANSFER', notes?:string, client_request_id?:string}} data
+ * @param {object} requestingUser
+ * @returns {Promise<{income: object, replayed: boolean}>}
+ */
+const addFunding = async (id, data, requestingUser) => {
+  const amount = round2(parseFloat(data.amount));
+  if (!Number.isFinite(amount) || amount <= 0)
+    throw { status: 422, message: 'amount debe ser un número > 0.' };
+  const method = data.payment_method;
+  if (!['CASH', 'TRANSFER'].includes(method))
+    throw { status: 422, message: 'payment_method debe ser CASH o TRANSFER.' };
+  const notes = (data.notes || '').trim();
+  const clientRequestId = data.client_request_id || null;
+
+  const findReplay = async (db) => {
+    if (!clientRequestId) return null;
+    const existing = await queries.findManualIncomeByClientRequestId(db, clientRequestId);
+    if (!existing) return null;
+    if (existing.cash_session_id !== id || existing.source !== 'GENERAL_CASH')
+      throw {
+        status: 409,
+        message: 'client_request_id ya se usó para otra operación.',
+        code: 'CLIENT_REQUEST_ID_REUSED',
+      };
+    return { income: existing, replayed: true };
+  };
+
+  try {
+    return await withTransaction(async (client) => {
+      // Mismo orden de locks que el cierre (sesión → cuenta): sin deadlocks.
+      const session = await queries.lockAndGetById(client, id);
+      if (!session) throw { status: 404, message: 'Caja no encontrada.' };
+
+      const replay = await findReplay(client);
+      if (replay) return replay;
+
+      if (session.status !== 'OPEN')
+        throw {
+          status: 409,
+          message: `Solo se fondean cajas OPEN (estado actual: ${session.status}).`,
+        };
+
+      const general = await cashAccountsQueries.findGeneralCashAccount(client);
+      if (!general)
+        throw {
+          status: 409,
+          message: 'No existe una Caja General activa.',
+          code: 'NO_GENERAL_CASH_ACCOUNT',
+        };
+
+      // Saldo del medio elegido, bajo el lock de la cuenta. Se responde con el
+      // mismo código que usa la caja del día (INSUFFICIENT_CASH / _TRANSFER).
+      try {
+        await cashAccountsService.assertMethodAvailable(client, general.id, method, amount);
+      } catch (e) {
+        if (e && e.code === 'INSUFFICIENT_METHOD_BALANCE')
+          throw {
+            ...e,
+            message: `Caja General: ${e.message}`,
+            code: FUNDING_INSUFFICIENT_CODE[method],
+          };
+        throw e;
+      }
+
+      const { amountCash, amountTransfer } = cashAccountsService.splitByMethod(method, amount);
+      const income = await queries.createManualIncome(client, id, {
+        amount,
+        amountCash,
+        amountTransfer,
+        paymentMethod: method,
+        description: notes ? `Fondeo desde Caja General · ${notes}` : 'Fondeo desde Caja General',
+        createdBy: requestingUser.id,
+        source: 'GENERAL_CASH',
+        clientRequestId,
+      });
+
+      const owner = await client.query(`SELECT full_name FROM users WHERE id = $1`, [
+        session.owner_user_id,
+      ]);
+      await cashAccountsService.insertMovementWithBalance(client, {
+        cashAccountId: general.id,
+        movementType: 'SESSION_FUNDING',
+        direction: 'OUT',
+        amount,
+        amountCash,
+        amountTransfer,
+        description: `Fondeo de caja ${id}${notes ? ` · ${notes}` : ''}`,
+        beneficiaryName: owner.rows[0]?.full_name || null,
+        referenceType: 'CASH_SESSION_FUNDING',
+        referenceId: income.id,
+        createdBy: requestingUser.id,
+      });
+
+      return { income, replayed: false };
+    });
+  } catch (err) {
+    // Dos reintentos simultáneos sobre cajas distintas: el índice único gana.
+    if (err && err.code === '23505' && err.constraint === 'ux_csmi_client_request') {
+      const replay = await findReplay(pool);
+      if (replay) return replay;
+    }
+    throw err;
+  }
+};
+
 /**
  * @deprecated Contraparte de `addDrop` (también `@deprecated`). Con el
  * auto-fondeo al cierre, los drops manuales no existen en el negocio real, por
@@ -917,6 +1034,7 @@ module.exports = {
   addDrop,
   reverseDrop,
   addManualIncome,
+  addFunding,
   getActive,
   getById,
   getAll,

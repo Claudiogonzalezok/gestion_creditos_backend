@@ -89,6 +89,7 @@ src/
 - **Imputación de movimientos:** todo cobro aprobado, gasto, conversión, enganche y reversión se imputa a la **caja activa de la jornada** (vía `cashSessions.queries.lockActiveSessionForCurrentJornada`). Si no hay caja activa → `409 NO_ACTIVE_SESSION`.
 - **Aprobación = recepción del dinero.** No existe entidad de rendición ni `settled_at` — al aprobar una pre-carga, el dinero ya está en la empresa.
 - **Caja General (`cash_accounts`)** = tesorería consolidada. Recibe drops, paga sueldos/comisiones/proveedores. `current_balance` cacheado con CHECK `>= 0` en DB.
+- **Fondeo de la caja del día desde Caja General** (`POST /cash-sessions/:id/funding`, #128): baja Caja General (`SESSION_FUNDING` OUT, en efectivo o transferencia) y suma a la caja como ingreso con `source = 'GENERAL_CASH'`, en una transacción. No es capital nuevo, a diferencia de `opening_amount` y del ingreso manual (`source = 'MANUAL'`). Sin saldo en el medio → `409 INSUFFICIENT_CASH`/`INSUFFICIENT_TRANSFER`; idempotente por `client_request_id`.
 - **Sueldos, comisiones, proveedores → SOLO Caja General** (vía endpoint público de `cash-accounts/:id/movements` o liquidate auto). Nunca caja operativa.
 - **Legacy:** `cash_registers` y `cash_movements` están `@deprecated`. Se mantienen por compat hasta migrar el front (ver issue #150); borrar las tablas requiere una migración futura con backup previo. No agregar lógica nueva sobre ellas.
 
