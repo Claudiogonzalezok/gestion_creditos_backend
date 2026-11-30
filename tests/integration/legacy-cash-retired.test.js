@@ -28,7 +28,7 @@ setupTestSuite();
 
 const asUser = (u) => ({ id: u.id, role: u.role });
 
-/** true si la tabla todavía existe (antes de la migración que la borra). */
+/** true si la tabla existe en el schema public. */
 const tableExists = async (name) =>
   (await pool.query(`SELECT to_regclass($1) AS t`, [`public.${name}`])).rows[0].t !== null;
 
@@ -52,7 +52,17 @@ describe('#150 — baja de la caja vieja', () => {
     expect(close.status).toBe(404);
   });
 
-  it('aprobar un cobro no escribe cash_movements y revertirlo no lo necesita', async () => {
+  it('la migración 060 borra las tablas legacy y la columna que apuntaba a cash_registers', async () => {
+    expect(await tableExists('cash_registers')).toBe(false);
+    expect(await tableExists('cash_movements')).toBe(false);
+    const col = await pool.query(
+      `SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'commission_liquidations' AND column_name = 'cash_register_id'`,
+    );
+    expect(col.rows).toHaveLength(0);
+  });
+
+  it('aprobar y revertir un cobro funciona sin las tablas legacy', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
     await cashSessionsService.open({ opening_amount: 0 }, asUser(admin));
     const credit = await createCreditFixture({ total_amount: 1000, installments_count: 1 });
@@ -64,10 +74,6 @@ describe('#150 — baja de la caja vieja', () => {
     const p = await createPendingPaymentFixture({ installment_id: inst.id, amount_received: 1000 });
 
     await paymentsService.approve(p.id, admin.id);
-    if (await tableExists('cash_movements')) {
-      const r = await pool.query(`SELECT COUNT(*)::int AS n FROM cash_movements`);
-      expect(r.rows[0].n).toBe(0);
-    }
 
     await paymentsService.reverse(p.id, 'Error de carga', admin.id);
     const rev = await pool.query(

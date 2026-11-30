@@ -34,7 +34,6 @@ const TRANSACTIONAL_TABLES = [
   'collection_attempts',
   'collection_sheet_details',
   'collection_sheets',
-  'cash_movements',
   'cash_account_movements',
   'cash_session_closure_details',
   'cash_session_drops',
