@@ -73,6 +73,7 @@ src/
 - Si `amount_received` supera la cuota actual, el excedente se aplica a cuotas siguientes (adelanto).
 - Al adelantar cuotas: marcarlas `PAID` con nota "Pago adelantado" y correr fechas de las restantes (guardar `original_due_date`).
 - Si era la última cuota pendiente: crédito pasa a `SETTLED` automáticamente.
+- Mora y pre-cargas: el cron no cobra mora sobre la parte del saldo cubierta por pre-cargas `PENDING`, y una renovación `PENDING` congela la mora de la cuota (#170). La demora en aprobar es de la empresa, no del cliente.
 
 ### Comisiones
 - Solo ventas tipo SALE generan comisión: `total_amount × commission_rate` (default 8%).

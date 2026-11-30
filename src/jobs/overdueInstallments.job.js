@@ -57,14 +57,14 @@
 //   comportamiento legacy: limitar M a 1 para evitar "big bang" inicial.
 // ══════════════════════════════════════════════════════════════════════════════
 
-const cron = require("node-cron");
-const pool = require("../config/db");
-const { getValue } = require("../modules/systemConfig/systemConfig.queries");
-const { getGraceDays } = require("../modules/systemConfig/graceDays");
-const { runWithLogging, ts } = require("../utils/cronLogger");
-const { rollbackSafely, releaseClient } = require("../utils/transaction");
-const notificationsService = require("../modules/notifications/notifications.service");
-const notificationsQueries = require("../modules/notifications/notifications.queries");
+const cron = require('node-cron');
+const pool = require('../config/db');
+const { getValue } = require('../modules/systemConfig/systemConfig.queries');
+const { getGraceDays } = require('../modules/systemConfig/graceDays');
+const { runWithLogging, ts } = require('../utils/cronLogger');
+const { rollbackSafely, releaseClient } = require('../utils/transaction');
+const notificationsService = require('../modules/notifications/notifications.service');
+const notificationsQueries = require('../modules/notifications/notifications.queries');
 
 /**
  * Hook: notifica a los admins activos SOLO sobre las cuotas que entraron en
@@ -76,7 +76,7 @@ const notificationsQueries = require("../modules/notifications/notifications.que
  * @param {Array<{id: string, days_applied: number, previous_status: string}>} updatedRows
  */
 const _notifyOverdueInstallments = async (updatedRows) => {
-  const newlyOverdue = updatedRows.filter((r) => r.previous_status !== "OVERDUE");
+  const newlyOverdue = updatedRows.filter((r) => r.previous_status !== 'OVERDUE');
   if (!newlyOverdue.length) return;
   try {
     const adminIds = await notificationsQueries.getActiveAdminUserIds();
@@ -90,11 +90,11 @@ const _notifyOverdueInstallments = async (updatedRows) => {
     );
     for (const row of details.rows) {
       await notificationsService.notify({
-        type: "MORA",
-        title: "Mora detectada",
+        type: 'MORA',
+        title: 'Mora detectada',
         message: `La cuota Nº ${row.installment_number} del cliente "${row.customer_name}" entró en mora.`,
         targetUserIds: adminIds,
-        entityType: "credit",
+        entityType: 'credit',
         entityId: row.credit_id,
       });
     }
@@ -121,26 +121,22 @@ const getLastSuccessfulRunDate = async (client) => {
 };
 
 const markOverdueAndApplyPenalty = () =>
-  runWithLogging("overdueInstallments", async () => {
+  runWithLogging('overdueInstallments', async () => {
     const client = await pool.connect();
     let connectionErr = null;
     try {
-      await client.query("BEGIN");
+      await client.query('BEGIN');
 
       const graceDays = await getGraceDays();
-      const maxRate = parseFloat(
-        (await getValue("penalty_max_rate")) || "0.50",
-      );
+      const maxRate = parseFloat((await getValue('penalty_max_rate')) || '0.50');
       // Fallback '0' = sin mora automática (decisión del cliente). El valor
       // real vive en system_config y es editable desde la UI; con 0 el cron
       // igual marca OVERDUE pero no aplica punitorios, y NUNCA pisa una mora
       // cargada manualmente (la fórmula suma sobre el acumulado existente).
-      const dailyRate = parseFloat(
-        (await getValue("penalty_rate_daily")) || "0",
-      );
+      const dailyRate = parseFloat((await getValue('penalty_rate_daily')) || '0');
 
       // Congelar la fecha de referencia para toda la corrida.
-      const todayRes = await client.query("SELECT CURRENT_DATE AS today");
+      const todayRes = await client.query('SELECT CURRENT_DATE AS today');
       const effectiveToday = todayRes.rows[0].today;
 
       // Primera corrida del sistema: limitar M a 1 para evitar big bang inicial.
@@ -193,6 +189,20 @@ const markOverdueAndApplyPenalty = () =>
          WHERE i.status IN ('PENDING','PARTIAL','OVERDUE')
            AND (i.amount_due - i.amount_paid) > 0
            AND i.penalty_amount < i.original_amount * p.max_rate
+           -- #170: una renovación pendiente de aprobación congela la mora de
+           -- la cuota. Se carga por interés + mora (no por el saldo), así que
+           -- pending_committed no la cubre; pero la demora en aprobarla es de
+           -- la empresa, no del cliente. Fuera de candidates no mueve
+           -- last_penalty_applied_at: si se rechaza, el cron siguiente aplica
+           -- los días que quedaron sin cobrar.
+           AND NOT EXISTS (
+             SELECT 1
+             FROM payments ren
+             WHERE ren.installment_id  = i.id
+               AND ren.status          = 'PENDING'
+               AND ren.generation_type = 'RENEWAL'
+               AND ren.is_reversal     = FALSE
+           )
        ),
        to_update AS (
          SELECT
@@ -232,7 +242,7 @@ const markOverdueAndApplyPenalty = () =>
         [effectiveToday, graceDays, dailyRate, maxRate, isFirstRun],
       );
 
-      await client.query("COMMIT");
+      await client.query('COMMIT');
 
       // Hook MORA: fuera de la transacción, post-commit. Best-effort.
       await _notifyOverdueInstallments(result.rows);
@@ -242,7 +252,7 @@ const markOverdueAndApplyPenalty = () =>
       console.log(
         `[${ts()}] [JOB overdueInstallments] ` +
           `${updatedCount} cuota(s) actualizada(s) — total ${totalDays} día(s) de mora aplicados ` +
-          `(effective_today=${effectiveToday}, last_run=${lastRun || "NUNCA"}).`,
+          `(effective_today=${effectiveToday}, last_run=${lastRun || 'NUNCA'}).`,
       );
 
       return {
@@ -266,12 +276,10 @@ const markOverdueAndApplyPenalty = () =>
 
 const start = () => {
   // Todos los días a las 02:00 (zona horaria configurada en TZ o por defecto AR).
-  cron.schedule("0 2 * * *", markOverdueAndApplyPenalty, {
-    timezone: process.env.TZ || "America/Argentina/Buenos_Aires",
+  cron.schedule('0 2 * * *', markOverdueAndApplyPenalty, {
+    timezone: process.env.TZ || 'America/Argentina/Buenos_Aires',
   });
-  console.log(
-    `[${ts()}] [JOB overdueInstallments] Programado — todos los días a las 02:00.`,
-  );
+  console.log(`[${ts()}] [JOB overdueInstallments] Programado — todos los días a las 02:00.`);
 };
 
 module.exports = { start, markOverdueAndApplyPenalty };
