@@ -90,7 +90,7 @@ src/
 - **Aprobación = recepción del dinero.** No existe entidad de rendición ni `settled_at` — al aprobar una pre-carga, el dinero ya está en la empresa.
 - **Caja General (`cash_accounts`)** = tesorería consolidada. Recibe drops, paga sueldos/comisiones/proveedores. `current_balance` cacheado con CHECK `>= 0` en DB.
 - **Sueldos, comisiones, proveedores → SOLO Caja General** (vía endpoint público de `cash-accounts/:id/movements` o liquidate auto). Nunca caja operativa.
-- **Legacy:** `cash_registers` y `cash_movements` están `@deprecated`. Se mantienen por compat hasta migrar el front (ver issue #150); borrar las tablas requiere una migración futura con backup previo. No agregar lógica nueva sobre ellas.
+- **Caja vieja dada de baja (#150):** el módulo `cashRegister`, las rutas `/api/cash-register` y las tablas `cash_registers` / `cash_movements` ya no existen (migración 060). La jornada de un cobro sale de `payments.cash_session_id`; el desglose por medio, de `payments.amount_cash` / `amount_transfer`.
 
 ### Configuración
 - Parámetros del sistema en tabla `system_config` (leer siempre desde BD, no hardcodear).
@@ -106,13 +106,11 @@ src/
 **Caja V4:** `branches`, `business_days`, `cash_sessions`, `cash_session_drops`,
 `cash_session_closure_details`, `cash_accounts`, `cash_account_movements`.
 
-**Legacy (deprecated):** `cash_registers`, `cash_movements`. No agregar lógica nueva acá.
-
 ## Módulos actuales en `src/modules/`
 `auth` · `users` · `customers` · `products` · `productBrands` · `productCategories` ·
 `productVariants` · `productUnits` · `productRates` · `interestRates` · `credits` ·
 `installments` · `payments` · `collections` · `commissions` · `businessDays` ·
-`cashSessions` · `cashAccounts` · `cashRegister` (legacy) ·
+`cashSessions` · `cashAccounts` ·
 `expenses` · `expenseCategories` · `reports` · `systemConfig` · `portal`
 
 ## Lo que NO hacer
@@ -126,4 +124,3 @@ src/
 ## Referencia completa
 - Casos de uso: `docs/casos-de-uso.md`.
 - **Modelo de Caja V4 (fuente de verdad arquitectónica):** `docs/cash-model-v4.md`.
-- Plan de migración V4 y auditoría legacy: los documentos originales no están en el repo; el plan de baja de la caja vieja se sigue en el issue #150.
