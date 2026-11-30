@@ -7,6 +7,7 @@ const {
 const cashAccountsQueries = require('../cashAccounts/cashAccounts.queries');
 const cashAccountsService = require('../cashAccounts/cashAccounts.service');
 const { getActiveJornadaDate } = require('../businessDays/businessDays.service');
+const { round2 } = require('../../utils/money');
 
 const getAll = async ({ dateFrom, dateTo, categoryId, page, limit } = {}) => {
   return queries.findAll({ dateFrom, dateTo, categoryId, page, limit });
@@ -102,9 +103,13 @@ const create = async (data, requestingUser) => {
     // Issue #48: serializa en la base los envíos idénticos concurrentes del
     // mismo usuario; sin este lock dos transacciones ven "sin duplicado" y
     // ambas insertan. Se libera al terminar la transacción.
+    // #186: la clave usa el monto redondeado a centavos, igual que lo guarda
+    // la columna NUMERIC(12,2); con el valor crudo, un monto con ruido de
+    // flotante (11.120000000000001) no chocaba contra el ya guardado (11.12).
+    const guardAmount = round2(data.amount);
     await queries.lockDuplicateGuard(
       {
-        amount: parseFloat(data.amount),
+        amount: guardAmount,
         categoryId: data.category_id || null,
         expenseDate: data.expense_date,
         createdBy: requestingUser.id,
@@ -113,7 +118,7 @@ const create = async (data, requestingUser) => {
     );
     const duplicate = await queries.findRecentDuplicate(
       {
-        amount: parseFloat(data.amount),
+        amount: guardAmount,
         categoryId: data.category_id || null,
         expenseDate: data.expense_date,
         createdBy: requestingUser.id,
