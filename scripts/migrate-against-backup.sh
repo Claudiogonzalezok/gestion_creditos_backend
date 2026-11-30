@@ -7,6 +7,8 @@
 # (nunca sobre la base restaurada: los tests hacen TRUNCATE). Nunca toca producción
 # ni se conecta a otro host: el backup ya tiene que estar descifrado en esta máquina.
 #
+# MIGRATE_BACKUP_IMAGE=postgres:<N>-alpine fuerza la imagen (por defecto, la major del dump).
+#
 # Uso (desde la raíz del repo, en la PC autorizada):
 #   scripts/migrate-against-backup.sh [--with-tests] [--keep] <ruta-backup>
 #
@@ -17,7 +19,9 @@
 #   --keep        no borra el contenedor al terminar (imprime cómo conectarse)
 set -euo pipefail
 
-IMAGE="${MIGRATE_BACKUP_IMAGE:-postgres:16-alpine}"
+# Versión de producción (VPS): PostgreSQL 18. pg_restore no lee dumps de un pg_dump
+# más nuevo, así que la imagen sale de la versión del dump (ver detect_pg_major).
+DEFAULT_PG_MAJOR=18
 CONTAINER="finflow-migrate-backup-$$-$RANDOM"
 DB="finflow"
 TEST_DB="${DB}_bk_test"   # debe terminar en _test (tests/integration/helpers/testDbGuard.js)
@@ -46,6 +50,28 @@ done
 if [[ -n "${DB_HOST:-}" && "$DB_HOST" != "127.0.0.1" && "$DB_HOST" != "localhost" ]]; then
   echo "✗ Abortado: DB_HOST=\"$DB_HOST\" no es local (solo 127.0.0.1/localhost). No se ejecutó nada." >&2
   exit 1
+fi
+
+# Major de pg_dump que generó el backup: el header custom guarda la versión como texto
+# ("18.6") y el plano la trae en "-- Dumped by pg_dump version 18.6".
+detect_pg_major() {
+  local head
+  case "$1" in
+    *.sql.gz) head="$(gzip -dc "$1" 2>/dev/null | head -c 4096 || true)" ;;
+    *)        head="$(head -c 4096 "$1" | LC_ALL=C tr -c '[:print:]' '\n')" ;;
+  esac
+  LC_ALL=C grep -oE '(^|[^0-9.])(9|[1-9][0-9])\.[0-9]+' <<<"$head" \
+    | head -1 | sed -E 's/^[^0-9]*//' | cut -d. -f1
+}
+if [[ -n "${MIGRATE_BACKUP_IMAGE:-}" ]]; then
+  IMAGE="$MIGRATE_BACKUP_IMAGE"
+else
+  PG_MAJOR="$(detect_pg_major "$BACKUP" || true)"
+  if [[ -z "$PG_MAJOR" ]]; then
+    PG_MAJOR="$DEFAULT_PG_MAJOR"
+    echo "  No se pudo leer la versión de pg_dump del backup; uso Postgres $PG_MAJOR (producción)."
+  fi
+  IMAGE="postgres:${PG_MAJOR}-alpine"
 fi
 
 cd "$(dirname "$0")/.."
@@ -92,7 +118,7 @@ case "$BACKUP" in
 esac
 echo "  Restaurado en $(elapsed "$t_restore")"
 
-before="$(q "$DB" "SELECT filename FROM _migrations ORDER BY 1" 2>/dev/null || true)"
+before="$(q "$DB" "SELECT filename FROM _migrations ORDER BY 1" 2>/dev/null | LC_ALL=C sort || true)"
 echo "  Última migración del backup: $(tail -1 <<<"$before")"
 
 echo "→ Corriendo migraciones (pnpm run migration:run)"
@@ -103,7 +129,7 @@ set +e
 DB_HOST=127.0.0.1 DB_PORT="$PORT" DB_NAME="$DB" DB_USER=postgres DB_PASSWORD="$PG_PASSWORD" \
   pnpm run --silent migration:run >"$log" 2>&1 &
 mig_pid=$!
-# migration.run.js no termina tras un error (pool.end() espera un cliente que nunca
+# Red de seguridad: antes de #166, migration.run.js no terminaba tras un error (pool.end() espera un cliente que nunca
 # se libera): si aparece el error, se corta el proceso y se reporta como falla.
 mig_status=""
 while kill -0 "$mig_pid" 2>/dev/null; do
@@ -115,8 +141,9 @@ done
 wait "$mig_pid"; rc=$?
 mig_status="${mig_status:-$rc}"
 set -e
-after="$(q "$DB" "SELECT filename FROM _migrations ORDER BY 1" 2>/dev/null || true)"
-applied="$(comm -13 <(echo "$before") <(echo "$after"))"
+after="$(q "$DB" "SELECT filename FROM _migrations ORDER BY 1" 2>/dev/null | LC_ALL=C sort || true)"
+# comm necesita el mismo orden que su locale: se reordena en C (la base ordena con su collation).
+applied="$(LC_ALL=C comm -13 <(echo "$before") <(echo "$after"))"
 
 echo ""
 echo "══ Reporte ══"
@@ -124,12 +151,13 @@ echo "Migraciones aplicadas: $(grep -c . <<<"$applied" || true)"
 [[ -z "$applied" ]] || sed 's/^/  ✓ /' <<<"$applied"
 if (( mig_status != 0 )); then
   echo "✗ FALLÓ la migración:"
-  grep -E 'Error en |❌' "$log" | sed 's/^ */  /' || tail -20 "$log"
+  # Si el log no trae una línea de error reconocible (falla de conexión, de pnpm…), mostrar el final.
+  if grep -qE 'Error en |❌' "$log"; then grep -E 'Error en |❌' "$log" | sed 's/^ */  /'; else tail -20 "$log"; fi
   echo "Tiempo migraciones: $(elapsed "$t_mig") · total: $(elapsed "$t0")"
-  rm -f "$log"
+  cp "$log" "$TEMP/mig.log"; rm -f "$log"
   exit 1
 fi
-rm -f "$log"
+cp "$log" "$TEMP/mig.log"; rm -f "$log"
 echo "Tiempo migraciones: $(elapsed "$t_mig")"
 
 if (( WITH_TESTS )); then
