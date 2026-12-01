@@ -42,8 +42,9 @@
 //   · last_penalty_applied_at no se mueve mientras está pendiente.
 //   · Al aprobarse, renewInstallment fija last_penalty_applied_at = fecha de
 //     aprobación → sin mora retroactiva por los días pendientes.
-//   · Si se rechaza, el cron siguiente cobra desde el last anterior, incluidos
-//     los días congelados (comportamiento vigente, cubierto por test).
+//   · Al rechazarse, payments.reject fija last_penalty_applied_at = fecha de
+//     rechazo (si no queda otra renovación PENDING en la cuota) → tampoco se
+//     cobran los días congelados; la mora sigue desde el cron siguiente.
 //
 // PRECISIÓN:
 //   Se usa el SALDO ACTUAL para el catch-up retroactivo, no el saldo histórico
