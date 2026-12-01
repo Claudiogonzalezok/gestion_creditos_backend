@@ -196,6 +196,10 @@ const findAll = async (filters = {}) => {
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'down_payments' ->> 'transfer')::float8, 0) +
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'manual_incomes' ->> 'cash')::float8, 0) +
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'manual_incomes' ->> 'transfer')::float8, 0),
+             -- Fondeos desde Caja General (#128): no son cobranzas ni capital nuevo.
+             'fundings',
+               COALESCE((cs.closure_snapshot -> 'collections' -> 'fundings' ->> 'cash')::float8, 0) +
+               COALESCE((cs.closure_snapshot -> 'collections' -> 'fundings' ->> 'transfer')::float8, 0),
              'expenses',
                COALESCE((cs.closure_snapshot -> 'outflows' -> 'expenses' ->> 'cash')::float8, 0) +
                COALESCE((cs.closure_snapshot -> 'outflows' -> 'expenses' ->> 'transfer')::float8, 0),
@@ -498,6 +502,17 @@ const createManualIncome = async (
 };
 
 /**
+ * Nombre del usuario (responsable de la caja) para trazabilidad en Caja General.
+ * @param {import('pg').PoolClient} client - Cliente transaccional.
+ * @param {string} userId - Id del usuario.
+ * @returns {Promise<string|null>} full_name, o null si no existe.
+ */
+const findUserFullName = async (client, userId) => {
+  const r = await client.query(`SELECT full_name FROM users WHERE id = $1`, [userId]);
+  return r.rows[0]?.full_name || null;
+};
+
+/**
  * Busca un ingreso de caja por su clave de idempotencia (#128).
  * @param {import('pg').PoolClient} client - Cliente transaccional.
  * @param {string} clientRequestId - UUID que mandó el cliente.
@@ -581,7 +596,9 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
       db.query(
         `SELECT
          COALESCE(SUM(amount_cash),     0)::float8 AS manual_incomes_cash,
-         COALESCE(SUM(amount_transfer), 0)::float8 AS manual_incomes_transfer
+         COALESCE(SUM(amount_transfer), 0)::float8 AS manual_incomes_transfer,
+         COALESCE(SUM(amount_cash)     FILTER (WHERE source = 'GENERAL_CASH'), 0)::float8 AS fundings_cash,
+         COALESCE(SUM(amount_transfer) FILTER (WHERE source = 'GENERAL_CASH'), 0)::float8 AS fundings_transfer
        FROM cash_session_manual_incomes
        WHERE cash_session_id = $1`,
         [cashSessionId],
@@ -636,6 +653,11 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
     collections_down_payments_transfer: downPays.rows[0].down_payments_transfer,
     collections_manual_incomes_cash: manualIncomes.rows[0].manual_incomes_cash,
     collections_manual_incomes_transfer: manualIncomes.rows[0].manual_incomes_transfer,
+    // Parte de los ingresos que es fondeo desde Caja General (#128): ya está
+    // incluida en collections_manual_incomes_*; se expone para no confundirla
+    // con capital nuevo en reportes y snapshots.
+    collections_fundings_cash: manualIncomes.rows[0].fundings_cash,
+    collections_fundings_transfer: manualIncomes.rows[0].fundings_transfer,
     outflows_expenses_cash: expenses.rows[0].expenses_cash,
     outflows_expenses_transfer: expenses.rows[0].expenses_transfer,
     outflows_commissions_cash: 0, // DEPRECATED: ahora se imputa a Caja General
@@ -699,7 +721,7 @@ const createConversion = async (
 const findMovementsBySessionId = async (cashSessionId) => {
   const r = await pool.query(
     `SELECT id, concepto, fecha_hora, responsable, tipo, monto, metodo_pago, credit_id,
-            monto_efectivo, monto_transferencia
+            monto_efectivo, monto_transferencia, source
      FROM (
        SELECT
          p.id,
@@ -715,7 +737,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
          END AS metodo_pago,
          cr.id AS credit_id,
          p.amount_cash::float8 AS monto_efectivo,
-         p.amount_transfer::float8 AS monto_transferencia
+         p.amount_transfer::float8 AS monto_transferencia,
+         NULL::text AS source
        FROM payments p
        LEFT JOIN users approver ON approver.id = p.approved_by
        LEFT JOIN users collector ON collector.id = p.collector_id
@@ -740,7 +763,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
          END AS metodo_pago,
          NULL::uuid AS credit_id,
          (CASE WHEN e.payment_method = 'CASH' THEN e.amount ELSE 0 END)::float8 AS monto_efectivo,
-         (CASE WHEN e.payment_method = 'TRANSFER' THEN e.amount ELSE 0 END)::float8 AS monto_transferencia
+         (CASE WHEN e.payment_method = 'TRANSFER' THEN e.amount ELSE 0 END)::float8 AS monto_transferencia,
+         NULL::text AS source
        FROM expenses e
        LEFT JOIN users u ON u.id = e.created_by
        WHERE e.cash_session_id = $1
@@ -761,7 +785,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
          END AS metodo_pago,
          NULL::uuid AS credit_id,
          mi.amount_cash::float8 AS monto_efectivo,
-         mi.amount_transfer::float8 AS monto_transferencia
+         mi.amount_transfer::float8 AS monto_transferencia,
+         mi.source AS source
        FROM cash_session_manual_incomes mi
        LEFT JOIN users u ON u.id = mi.created_by
        WHERE mi.cash_session_id = $1
@@ -785,7 +810,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
          END AS metodo_pago,
          cdp.credit_id AS credit_id,
          cdp.amount_cash::float8 AS monto_efectivo,
-         cdp.amount_transfer::float8 AS monto_transferencia
+         cdp.amount_transfer::float8 AS monto_transferencia,
+         NULL::text AS source
        FROM credit_down_payments cdp
        LEFT JOIN users u ON u.id = cdp.approved_by
        WHERE cdp.cash_session_id = $1
@@ -811,7 +837,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
          ) AS metodo_pago,
          NULL::uuid AS credit_id,
          (CASE WHEN cc.source_method = 'CASH' THEN -cc.amount WHEN cc.target_method = 'CASH' THEN cc.amount ELSE 0 END)::float8 AS monto_efectivo,
-         (CASE WHEN cc.source_method = 'TRANSFER' THEN -cc.amount WHEN cc.target_method = 'TRANSFER' THEN cc.amount ELSE 0 END)::float8 AS monto_transferencia
+         (CASE WHEN cc.source_method = 'TRANSFER' THEN -cc.amount WHEN cc.target_method = 'TRANSFER' THEN cc.amount ELSE 0 END)::float8 AS monto_transferencia,
+         NULL::text AS source
        FROM cash_conversions cc
        LEFT JOIN users u ON u.id = cc.created_by
        WHERE cc.cash_session_id = $1
@@ -834,7 +861,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
          END AS metodo_pago,
          NULL::uuid AS credit_id,
          (CASE WHEN d.payment_method = 'CASH' THEN d.amount ELSE 0 END)::float8 AS monto_efectivo,
-         (CASE WHEN d.payment_method = 'TRANSFER' THEN d.amount ELSE 0 END)::float8 AS monto_transferencia
+         (CASE WHEN d.payment_method = 'TRANSFER' THEN d.amount ELSE 0 END)::float8 AS monto_transferencia,
+         NULL::text AS source
        FROM cash_session_drops d
        LEFT JOIN users u ON u.id = d.performed_by
        WHERE d.cash_session_id = $1
@@ -854,7 +882,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
          'EFECTIVO' AS metodo_pago,
          c.id AS credit_id,
          c.total_amount::float8 AS monto_efectivo,
-         0::float8 AS monto_transferencia
+         0::float8 AS monto_transferencia,
+         NULL::text AS source
        FROM credits c
        JOIN customers cu ON cu.id = c.customer_id
        LEFT JOIN users u ON u.id = c.approved_by
@@ -874,7 +903,8 @@ const findMovementsBySessionId = async (cashSessionId) => {
          'EFECTIVO' AS metodo_pago,
          pc.credit_id,
          pc.excess_amount::float8 AS monto_efectivo,
-         0::float8 AS monto_transferencia
+         0::float8 AS monto_transferencia,
+         NULL::text AS source
        FROM credit_plan_changes pc
        JOIN credits c ON c.id = pc.credit_id
        JOIN customers cu ON cu.id = c.customer_id
@@ -894,6 +924,7 @@ module.exports = {
   lockActiveSessionByBusinessDay,
   lockActiveSessionForCurrentJornada,
   findById,
+  findUserFullName,
   findByIdWithDetails,
   lockAndGetById,
   findAll,

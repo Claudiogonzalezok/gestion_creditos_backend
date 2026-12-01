@@ -23,6 +23,7 @@ const {
   computeExpectedTransfer,
 } = require('../../src/modules/cashSessions/cashSessions.calculations');
 const creditsService = require('../../src/modules/credits/credits.service');
+const reportsQueries = require('../../src/modules/reports/reports.queries');
 
 preserveTable('interest_rates');
 setupTestSuite();
@@ -251,5 +252,87 @@ describe('POST /api/cash-sessions/:id/funding — fondeo desde Caja General (#12
       current_balance: 20000,
       cash_balance: 20000,
     });
+  });
+
+  it('reintento con el UUID de la caja en mayúsculas → sigue siendo el mismo fondeo (200)', async () => {
+    await seedGeneral(5000, 0);
+    const session = await cashSessionsService.open({ opening_amount: 0 }, asUser(admin));
+    const body = { amount: 1000, payment_method: 'CASH', client_request_id: randomUUID() };
+
+    const first = await fund(session.id.toUpperCase(), body);
+    const second = await fund(session.id.toUpperCase(), body);
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(200);
+    expect(second.body.data.id).toBe(first.body.data.id);
+    expect(await countFundingMovements()).toBe(1);
+  });
+
+  it.each([
+    [{ amount: 2000, payment_method: 'CASH' }],
+    [{ amount: 1000, payment_method: 'TRANSFER' }],
+  ])(
+    'reintento con el mismo client_request_id pero otro monto o medio %p → 409 CLIENT_REQUEST_ID_MISMATCH',
+    async (changed) => {
+      await seedGeneral(5000, 5000);
+      const session = await cashSessionsService.open({ opening_amount: 0 }, asUser(admin));
+      const clientRequestId = randomUUID();
+      await fund(session.id, {
+        amount: 1000,
+        payment_method: 'CASH',
+        client_request_id: clientRequestId,
+      });
+
+      const res = await fund(session.id, { ...changed, client_request_id: clientRequestId });
+
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('CLIENT_REQUEST_ID_MISMATCH');
+      expect(await countFundingMovements()).toBe(1);
+    },
+  );
+
+  it('reportes: el fondeo va en su propio rubro y no se suma a ingresos manuales ni a cobranzas', async () => {
+    await seedGeneral(5000, 0);
+    const session = await cashSessionsService.open({ opening_amount: 0 }, asUser(admin));
+    expect((await fund(session.id, { amount: 4000, payment_method: 'CASH' })).status).toBe(201);
+    await cashSessionsService.addManualIncome(
+      session.id,
+      { amount: 100, payment_method: 'CASH', description: 'Aporte del dueño' },
+      asUser(admin),
+    );
+
+    const report = await reportsQueries.getCashMovementsReport(session.id);
+    expect(report.summary).toMatchObject({ total_fundings: 4000, total_manual_incomes: 100 });
+    expect(report.rows.filter((r) => r.type === 'FONDEO')).toHaveLength(1);
+
+    const totals = await cashSessionsQueries.computeSessionTotals(session.id);
+    expect(totals).toMatchObject({
+      collections_fundings_cash: 4000,
+      collections_fundings_transfer: 0,
+    });
+
+    const movements = await cashSessionsService.getSessionMovements(session.id);
+    expect(
+      movements
+        .map((m) => m.source)
+        .filter(Boolean)
+        .sort(),
+    ).toEqual(['GENERAL_CASH', 'MANUAL']);
+
+    await cashSessionsService.close(
+      session.id,
+      { declared: [{ payment_method: 'CASH', declared_amount: 4100 }] },
+      asUser(admin),
+    );
+    const listed = (await cashSessionsQueries.findAll({})).find((s) => s.id === session.id);
+    expect(listed.summary).toMatchObject({ collections: 100, fundings: 4000, difference: 0 });
+    const { rows } = await pool.query(`SELECT closure_snapshot FROM cash_sessions WHERE id = $1`, [
+      session.id,
+    ]);
+    expect(rows[0].closure_snapshot.collections).toMatchObject({
+      manual_incomes: { cash: 100, transfer: 0 },
+      fundings: { cash: 4000, transfer: 0 },
+    });
+    expect(rows[0].closure_snapshot.expected.cash).toBe(4100);
   });
 });
