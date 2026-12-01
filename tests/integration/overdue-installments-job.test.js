@@ -657,3 +657,95 @@ describe('A — overdueInstallments.job — respeto a pre-cargas PENDING', () =>
     expect(after.last_penalty_applied_at).toBe(daysAgo(1));
   });
 });
+
+describe('A — overdueInstallments.job — ciclo completo de renovación pendiente (#170)', () => {
+  const paymentsService = require('../../src/modules/payments/payments.service');
+  const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
+  const { createCreditFixture } = require('./helpers/fixtures');
+
+  /**
+   * Préstamo semanal de una cuota con una pre-carga de renovación PENDING
+   * creada por el servicio real.
+   */
+  const setupPendingRenewal = async ({
+    dueDaysAgo = 30,
+    status = 'OVERDUE',
+    last = daysAgo(5),
+  } = {}) => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    await cashSessionsService.open({ opening_amount: 0 }, { id: admin.id, role: admin.role });
+    const credit = await createCreditFixture({
+      type: 'LOAN',
+      total_amount: 1000,
+      installments_count: 1,
+    });
+    const inst = await createInstallmentFixture({
+      credit_id: credit.id,
+      due_date: daysAgo(dueDaysAgo),
+      original_amount: 1200,
+      amount_paid: 0,
+      last_penalty_applied_at: last,
+      status,
+    });
+    const payment = await paymentsService.create(
+      {
+        installment_id: inst.id,
+        amount_received: 200,
+        payment_method: 'CASH',
+        generation_type: 'RENEWAL',
+      },
+      { id: admin.id, role: admin.role },
+    );
+    return { admin, inst, payment };
+  };
+
+  it('pendiente → cron → aprobación → cron: no cobra mora retroactiva por los días pendientes', async () => {
+    await seedCronLogSuccess('overdueInstallments', daysAgo(1));
+    const { admin, inst, payment } = await setupPendingRenewal();
+
+    await markOverdueAndApplyPenalty();
+    expect((await reloadInstallment(inst.id)).penalty_amount).toBe(0);
+
+    await paymentsService.approve(payment.id, admin.id);
+    // La aprobación fija el punto de partida de la mora en la fecha de aprobación.
+    expect((await reloadInstallment(inst.id)).last_penalty_applied_at).toBe(today());
+
+    await markOverdueAndApplyPenalty();
+    const after = await reloadInstallment(inst.id);
+    // Nuevo vencimiento = hace 23 días: sin el corte cobraría ~20 días de mora.
+    expect(after.penalty_amount).toBe(0);
+    expect(after.amount_due).toBeCloseTo(1200, 2);
+  });
+
+  it('pendiente → cron → rechazo → cron: cobra los días que quedaron congelados (comportamiento vigente)', async () => {
+    await seedCronLogSuccess('overdueInstallments', daysAgo(1));
+    const { admin, inst, payment } = await setupPendingRenewal();
+
+    await markOverdueAndApplyPenalty();
+    const frozen = await reloadInstallment(inst.id);
+    expect(frozen.penalty_amount).toBe(0);
+    // El congelamiento no mueve last_penalty_applied_at.
+    expect(frozen.last_penalty_applied_at).toBe(daysAgo(5));
+
+    await paymentsService.reject(payment.id, 'test', admin.id);
+    await markOverdueAndApplyPenalty();
+
+    const after = await reloadInstallment(inst.id);
+    // M = 5 días (desde last + 1 hasta hoy) sobre saldo 1200.
+    expect(after.penalty_amount).toBeCloseTo(1200 * (Math.pow(1.005, 5) - 1), 2);
+    expect(after.last_penalty_applied_at).toBe(today());
+  });
+
+  it('cuota PENDING que supera la gracia con renovación pendiente → pasa a OVERDUE sin mora', async () => {
+    await seedCronLogSuccess('overdueInstallments', daysAgo(1));
+    const { inst } = await setupPendingRenewal({ dueDaysAgo: 10, status: 'PENDING', last: null });
+
+    await markOverdueAndApplyPenalty();
+
+    const after = await reloadInstallment(inst.id);
+    expect(after.status).toBe('OVERDUE');
+    expect(after.penalty_amount).toBe(0);
+    expect(after.amount_due).toBeCloseTo(1200, 2);
+    expect(after.last_penalty_applied_at).toBeNull();
+  });
+});
