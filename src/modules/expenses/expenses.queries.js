@@ -40,8 +40,9 @@ const findAll = async ({ dateFrom, dateTo, categoryId, page = 1, limit = 20 } = 
 };
 
 /**
- * true si la jornada de esa fecha está cerrada (CLOSED o AUDITED). Reemplaza al
- * chequeo legacy sobre cash_registers (#150).
+ * true si la jornada de esa fecha está cerrada (CLOSED o AUDITED) en la sucursal
+ * por defecto, la misma que usa payments._validateCajaOpen. Reemplaza al chequeo
+ * legacy sobre cash_registers (#150).
  * @param {string|Date} date
  * @returns {Promise<boolean>}
  */
@@ -49,6 +50,8 @@ const isBusinessDayClosed = async (date) => {
   const r = await pool.query(
     `SELECT 1 FROM business_days
       WHERE business_date = $1::date AND status IN ('CLOSED','AUDITED')
+        AND branch_id = (SELECT id FROM branches WHERE is_active = TRUE
+                          ORDER BY (code = 'HQ') DESC, created_at ASC LIMIT 1)
       LIMIT 1`,
     [date],
   );

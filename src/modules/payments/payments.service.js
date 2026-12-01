@@ -1270,10 +1270,29 @@ const reverse = async (id, reason, adminId) => {
           'Las renovaciones no se pueden revertir por ahora. Si fue un error de carga, consultá con un administrador.',
       };
 
-    // Validación 3: la jornada del cobro no debe estar cerrada. La fecha sale
-    // de su caja (o de approved_at si es anterior a la Fase 2), no de la tabla
-    // legacy cash_movements (#150).
+    // Los cobros de cuotas adelantadas al aprobar el crédito nunca tuvieron
+    // movimiento de caja propio (el viejo guard "No se encontró movimiento de
+    // caja" los frenaba). Revertir uno sacaría plata de la caja y bajaría
+    // amount_paid dejando intactos enganche, comisión y stock de la aprobación.
+    if (payment.generation_type === 'APPROVAL_PREPAYMENT')
+      throw {
+        status: 409,
+        code: 'PREPAYMENT_REVERSAL_BLOCKED',
+        message:
+          'Las cuotas cobradas al aprobar el crédito no se pueden revertir de forma individual.',
+      };
+
+    // Validación 3: la jornada del cobro no debe estar cerrada. La fecha sale de
+    // su caja o, sin caja (anterior a la Fase 2), de legacy_register_date (#150).
+    // Si no hay ninguna de las dos no se puede saber qué jornada tocaría.
     const jornadaDate = await queries.findPaymentJornadaDate(client, id);
+    if (!jornadaDate)
+      throw {
+        status: 409,
+        code: 'PAYMENT_JORNADA_UNKNOWN',
+        message:
+          'No se puede determinar la jornada de este cobro, así que no se puede revertir. Consultá con un administrador.',
+      };
     await _validateCajaOpen(jornadaDate);
 
     // Sub-pagos generados por distribución (cuotas adelantadas) del cobro padre.

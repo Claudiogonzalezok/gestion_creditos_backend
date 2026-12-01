@@ -1005,7 +1005,8 @@ const createConversion = async (data, adminId) => {
       }
     } else {
       // DAILY: V4.3, la conversión se imputa a la caja activa de la jornada.
-      // COMPANY no depende de la jornada (mismo patrón que expenses.service.create).
+      // (COMPANY, la rama de arriba, no depende de la jornada: mismo patrón que
+      // expenses.service.create.)
       const activeSession = await queries.lockActiveSessionForCurrentJornada(client);
       if (!activeSession) {
         await client.query('ROLLBACK');
