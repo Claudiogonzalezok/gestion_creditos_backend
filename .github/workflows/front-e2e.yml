@@ -21,8 +21,6 @@ on:
 permissions:
   contents: read
 
-# Adding a label other than ci:e2e gets a group of its own, so that no-op run
-# never cancels a suite already in progress for the PR (#164).
 concurrency:
   group: front-e2e-${{ github.event.pull_request.number || github.ref }}${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:e2e') && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
@@ -51,15 +49,9 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
-          ADDED_LABEL: ${{ github.event.label.name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:e2e') }}
         run: |
-          # Adding any other label changes nothing the suite tests.
-          if [ "$ACTION" = "labeled" ] && [ "$ADDED_LABEL" != "ci:e2e" ]; then
-            echo "Label '$ADDED_LABEL' is not ci:e2e; skipping the front E2E suite."
-            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
           if [ "$EVENT" != "pull_request" ] || [ "$HAS_LABEL" = "true" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
