@@ -11,7 +11,14 @@ router.use(authorize('ADMIN'));
 const idParam = [param('id').isUUID().withMessage('El id debe ser un UUID válido.')];
 const declaredArray = body('declared')
   .isArray({ min: 1 })
-  .withMessage('declared debe ser un array con al menos un método.');
+  .withMessage('declared debe ser un array con al menos un método.')
+  .bail()
+  // Fix E: un método repetido rompía el índice único de closure_details (500).
+  .custom((declared) => {
+    const methods = declared.map((d) => d && d.payment_method);
+    return new Set(methods).size === methods.length;
+  })
+  .withMessage('declared no puede repetir payment_method.');
 // Solo se concilian efectivo y transferencia; otros métodos se rechazan (#137).
 const methodValid = body('declared.*.payment_method')
   .isIn(['CASH', 'TRANSFER'])
@@ -174,6 +181,31 @@ router.post(
   ],
   validate,
   controller.addManualIncome,
+);
+
+// ── Fondeo desde Caja General (#128) ───────────────────────────────────────
+router.post(
+  '/:id/funding',
+  [
+    ...idParam,
+    body('amount')
+      .isFloat({ gt: 0, max: 99999999 })
+      .withMessage('amount debe ser > 0 y <= 99999999.'),
+    body('payment_method')
+      .isIn(['CASH', 'TRANSFER'])
+      .withMessage('payment_method debe ser CASH o TRANSFER.'),
+    body('notes')
+      .optional({ nullable: true })
+      .isString()
+      .isLength({ max: 200 })
+      .withMessage('notes no puede superar los 200 caracteres.'),
+    body('client_request_id')
+      .optional({ nullable: true })
+      .isUUID()
+      .withMessage('client_request_id debe ser UUID.'),
+  ],
+  validate,
+  controller.addFunding,
 );
 
 module.exports = router;

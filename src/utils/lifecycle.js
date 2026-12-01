@@ -93,6 +93,7 @@ const startCronJobs = () => {
   require('../jobs/tokenCleanup.job').start();
   require('../jobs/installmentDueSoon.job').start();
   require('../jobs/cashRegisterReminder.job').start();
+  require('../jobs/notificationDigest.job').start();
 };
 
 /**

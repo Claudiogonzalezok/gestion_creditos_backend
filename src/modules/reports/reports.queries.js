@@ -688,6 +688,7 @@ const getCashMovementsReport = async (cashSessionId) => {
           LEFT JOIN users u ON u.id = e.created_by
           LEFT JOIN expense_categories ec ON ec.id = e.category_id
          WHERE e.cash_session_id IS NOT NULL
+           AND e.status = 'ACTIVE'
 
        UNION ALL
 
@@ -717,7 +718,10 @@ const getCashMovementsReport = async (cashSessionId) => {
        UNION ALL
 
         -- Ingresos manuales a la caja: suman al esperado (computeSessionTotals).
-        SELECT mi.id, 'INGRESO_MANUAL' AS type, mi.created_at AS occurred_at,
+        -- Los fondeos desde Caja General (#128) van como FONDEO: no son capital nuevo.
+        SELECT mi.id,
+               CASE WHEN mi.source = 'GENERAL_CASH' THEN 'FONDEO' ELSE 'INGRESO_MANUAL' END AS type,
+               mi.created_at AS occurred_at,
                mi.amount_cash::float8 AS amount_cash, mi.amount_transfer::float8 AS amount_transfer,
                mi.cash_session_id, mi.amount::float8 AS amount,
                mi.payment_method, mi.description,
@@ -810,7 +814,7 @@ const getCashMovementsReport = async (cashSessionId) => {
      )
      SELECT m.id, m.type, m.occurred_at, m.amount_cash, m.amount_transfer, m.cash_session_id,
             bd.business_date::text AS business_date, b.name AS branch_name,
-             cs.shift_label, m.amount, m.payment_method, m.description,
+             m.amount, m.payment_method, m.description,
              m.performed_by_name, m.transfer_reference, m.customer_id,
              m.customer_name, m.customer_dni, m.credit_id, m.credit_type,
              m.installment_id, m.installment_number, m.expense_category_id,
@@ -839,6 +843,7 @@ const getCashMovementsReport = async (cashSessionId) => {
       total_expenses: sumByType('GASTO'),
       total_drops: sumByType('DROP'),
       total_manual_incomes: sumByType('INGRESO_MANUAL'),
+      total_fundings: sumByType('FONDEO'),
       total_loans: sumByType('PRESTAMO'),
       total_refunds: sumByType('REINTEGRO'),
     },

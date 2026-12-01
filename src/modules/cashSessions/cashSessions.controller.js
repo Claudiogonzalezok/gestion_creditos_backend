@@ -4,7 +4,8 @@ const response = require('../../utils/response');
 
 const handleError = (res, err) => {
   if (err.status === 404) return response.notFound(res, err.message);
-  if (err.status === 409) return response.conflict(res, err.message);
+  // El code (INSUFFICIENT_CASH, NO_ACTIVE_SESSION…) le dice al front qué pasó.
+  if (err.status === 409) return response.conflict(res, err.message, null, err.code);
   if (err.status === 422) return res.status(422).json({ ok: false, message: err.message });
   return response.serverError(res, err);
 };
@@ -118,6 +119,21 @@ const addManualIncome = async (req, res) => {
   }
 };
 
+const addFunding = async (req, res) => {
+  try {
+    const { income, replayed } = await service.addFunding(req.params.id, req.body, req.user);
+    return res.status(replayed ? 200 : 201).json({
+      ok: true,
+      message: replayed
+        ? 'El fondeo ya estaba registrado.'
+        : 'Fondeo desde Caja General registrado.',
+      data: income,
+    });
+  } catch (err) {
+    return handleError(res, err);
+  }
+};
+
 const reverseDrop = async (req, res) => {
   try {
     const data = await service.reverseDrop(req.params.id, req.params.dropId, req.body, req.user);
@@ -166,4 +182,5 @@ module.exports = {
   addDrop,
   reverseDrop,
   addManualIncome,
+  addFunding,
 };

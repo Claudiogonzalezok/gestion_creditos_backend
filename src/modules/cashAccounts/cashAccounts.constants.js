@@ -7,6 +7,12 @@
 const PUBLIC_MOVEMENT_TYPES = ['SUPPLIER_PAYMENT', 'EXPENSE', 'ADJUSTMENT', 'MANUAL_INCOME'];
 
 // Todos los tipos existentes (aceptados como filtro de listado).
-const ALL_MOVEMENT_TYPES = ['DROP_IN', 'SALARY_PAYMENT', ...PUBLIC_MOVEMENT_TYPES];
+// SESSION_FUNDING (#128) lo escribe solo POST /cash-sessions/:id/funding.
+const ALL_MOVEMENT_TYPES = [
+  'DROP_IN',
+  'SALARY_PAYMENT',
+  'SESSION_FUNDING',
+  ...PUBLIC_MOVEMENT_TYPES,
+];
 
 module.exports = { PUBLIC_MOVEMENT_TYPES, ALL_MOVEMENT_TYPES };

@@ -72,6 +72,8 @@ describe('GET /api/cash-sessions/:id/movements', () => {
           'credit_id',
           'monto_efectivo',
           'monto_transferencia',
+          // Origen del ingreso manual (MANUAL / GENERAL_CASH, #128); null en el resto.
+          'source',
         ].sort(),
       );
     }

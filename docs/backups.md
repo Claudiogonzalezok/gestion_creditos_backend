@@ -125,3 +125,52 @@ Todo lo cargado después del backup se pierde (RPO): avisar a quien opere el sis
 | Fecha | Backup usado | Resultado | Quién |
 |---|---|---|---|
 | 2026-11-25 | Base de test (ensayo del script, no producción) | OK, restore en 3 s | — |
+
+## Probar migraciones contra una copia del backup (antes de cada deploy con migraciones nuevas)
+
+Una migración que choca con datos reales (NOT NULL sobre filas con nulos, constraints nuevas,
+duplicados) no aparece en CI, que migra una base vacía. Antes de cada deploy que incluya
+migraciones nuevas, correrlas contra una copia del último backup:
+
+1. Conseguir el último backup **en la PC autorizada** (fuera del repo). Hay dos fuentes:
+
+   - El backup diario: `finflow_*.dump.gpg` en Google Drive, cifrado. Descifrarlo:
+
+   ```bash
+   gpg --pinentry-mode loopback --output ~/finflow-backups/ultimo.dump --decrypt finflow_<fecha>.dump.gpg
+   ```
+
+   - El que hace `deploy-backend.sh` en el VPS antes de cada deploy: `~/backups/db/gestion_creditos_<fecha>.dump`,
+     sin cifrar. Se usa directo, sin gpg.
+
+2. Desde la raíz del repo, en la rama que se va a deployar:
+
+   ```bash
+   scripts/migrate-against-backup.sh ~/finflow-backups/ultimo.dump
+   scripts/migrate-against-backup.sh --with-tests ~/finflow-backups/ultimo.dump   # + tests de integración
+   ```
+
+El script ([`scripts/migrate-against-backup.sh`](../scripts/migrate-against-backup.sh)):
+
+- Levanta un Postgres descartable con nombre único y puerto libre, solo en `127.0.0.1`. La versión sale
+  del backup (`Dumped by pg_dump version`): `pg_restore` no lee dumps de un `pg_dump` más nuevo, y el VPS
+  corre PostgreSQL 18. Si no la puede leer usa 18. `MIGRATE_BACKUP_IMAGE=postgres:<N>-alpine` la fuerza.
+- Restaura el backup: formato custom (`pg_dump -Fc`) con `pg_restore`, o plano `.sql` / `.sql.gz` con `psql`.
+- Corre `pnpm run migration:run` con todas las `DB_*` apuntando a ese contenedor.
+- Con `--with-tests`, corre los tests de integración sobre un clon `TEMPLATE` (`finflow_bk_test`),
+  nunca sobre la base restaurada (los tests hacen `TRUNCATE`). Ojo: prueba el **esquema** migrado, no los
+  datos. Cada test vacía las tablas antes de correr, así que "tests OK" no significa "funciona con las
+  filas reales"; para eso está la corrida de migraciones sobre la restaurada.
+- Reporta las migraciones aplicadas, la que falló con su error, y los tiempos. Sale con código ≠ 0 si algo falla.
+- Borra el contenedor al terminar, aun si falla. `--keep` lo deja vivo para inspeccionarlo.
+
+Si una migración falla: corregirla (o agregar una migración previa que limpie los datos) y repetir
+hasta que pase. No deployar con el script en rojo.
+
+### Reglas de seguridad
+
+- El backup **nunca sale de la máquina autorizada**: no se sube al repo, a CI, a issues ni a chats.
+- Guardar los dumps descifrados fuera del repo y borrarlos al terminar. `.gitignore` ignora
+  `*.dump`, `*.dump.gpg`, `*.backup` y `*.sql.gz` como red de seguridad, no como permiso.
+- El script nunca se conecta a otro host: si el shell tiene `DB_HOST` con un valor que no sea
+  `127.0.0.1`/`localhost`, aborta sin ejecutar nada.

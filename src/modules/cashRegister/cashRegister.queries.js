@@ -86,7 +86,8 @@ const getJornadaTotals = async (date) => {
        (SELECT COUNT(*) FROM credit_down_payments
          WHERE cash_session_id = ANY($1::uuid[])
            AND payment_type IN ('DOWN_PAYMENT', 'PREPAID_INSTALLMENT'))::int AS down_payments_count,
-       (SELECT COUNT(*) FROM expenses WHERE cash_session_id = ANY($1::uuid[]))::int AS expenses_count`,
+       (SELECT COUNT(*) FROM expenses
+         WHERE cash_session_id = ANY($1::uuid[]) AND status = 'ACTIVE')::int AS expenses_count`,
     [sessionIds],
   );
 
@@ -318,6 +319,7 @@ const findById = async (id) => {
        FROM expenses e
        JOIN users u ON u.id = e.created_by
        WHERE e.cash_session_id = ANY($1::uuid[])
+         AND e.status = 'ACTIVE'
        ORDER BY e.created_at`,
       [sessionIds],
     ),
