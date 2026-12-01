@@ -52,6 +52,13 @@ payment_frequency   VARCHAR   DAILY | WEEKLY | BIWEEKLY | MONTHLY  (DAILY desde 
 - `PLAN_CHANGE_CANCELLED` — cuota anulada por cambio de plan
 - `WRITTEN_OFF` — cuota de un crédito castigado
 
+## Valores y columnas reservados (sin uso en el código, #138)
+No se borran: el schema los acepta pero nada los escribe o lee. Antes de usarlos, implementar el flujo completo.
+- `credit_refinancings.refinancing_type`: solo se graba `STANDARD`. `PARTIAL`, `CAMPAIGN`, `JUDICIAL` y `AUTOMATIC` quedan reservados.
+- `payments.batch_id`: se graba al aprobar cuotas adelantadas (agrupa el lote), pero nada lo lee todavía. Reservado para listar o revertir un lote.
+- `cash_sessions.shift_label`: en desuso desde la migración 037 (una caja por jornada). La columna queda por datos históricos; la API no la expone ni la acepta.
+- `commissions.status = 'REVERSED'`: reservado; ver #149.
+
 ## Parámetros configurables — `system_config`
 
 | key | Descripción | Default |

@@ -61,12 +61,14 @@ const findById = async (id, db = pool, { forUpdate = false } = {}) => {
             e.cash_session_id, e.status, e.cancelled_at, e.cancelled_by,
             e.cancellation_reason,
             cs.status AS cash_session_status,
+            bd.status AS business_day_status,
             u.full_name AS created_by_name,
             ec.id AS category_id, ec.name AS category_name
      FROM expenses e
      JOIN users u ON u.id = e.created_by
      LEFT JOIN expense_categories ec ON ec.id = e.category_id
      LEFT JOIN cash_sessions cs ON cs.id = e.cash_session_id
+     LEFT JOIN business_days bd ON bd.id = cs.business_day_id
      WHERE e.id = $1${forUpdate ? ' FOR UPDATE OF e' : ''}`,
     [id],
   );
