@@ -183,4 +183,29 @@ router.post(
   controller.addManualIncome,
 );
 
+// ── Fondeo desde Caja General (#128) ───────────────────────────────────────
+router.post(
+  '/:id/funding',
+  [
+    ...idParam,
+    body('amount')
+      .isFloat({ gt: 0, max: 99999999 })
+      .withMessage('amount debe ser > 0 y <= 99999999.'),
+    body('payment_method')
+      .isIn(['CASH', 'TRANSFER'])
+      .withMessage('payment_method debe ser CASH o TRANSFER.'),
+    body('notes')
+      .optional({ nullable: true })
+      .isString()
+      .isLength({ max: 200 })
+      .withMessage('notes no puede superar los 200 caracteres.'),
+    body('client_request_id')
+      .optional({ nullable: true })
+      .isUUID()
+      .withMessage('client_request_id debe ser UUID.'),
+  ],
+  validate,
+  controller.addFunding,
+);
+
 module.exports = router;
