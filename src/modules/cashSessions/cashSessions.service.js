@@ -19,6 +19,25 @@ const round2 = (n) => Math.round((n || 0) * 100) / 100;
  * la auditoría: el JSON guardado en closure_snapshot. La versión permite
  * evolucionar el formato sin romper snapshots viejos.
  */
+/**
+ * Separa los ingresos de la caja en capital nuevo (`manual_incomes`, source
+ * MANUAL) y fondeos desde Caja General (`fundings`, #128). La suma de ambos es
+ * `collections_manual_incomes_*`, así el esperado no cambia.
+ * @param {object} totals - Resultado de computeSessionTotals.
+ * @returns {{manual_incomes: {cash:number, transfer:number}, fundings: {cash:number, transfer:number}}}
+ */
+const splitIncomes = (totals) => {
+  const fundingsCash = totals.collections_fundings_cash || 0;
+  const fundingsTransfer = totals.collections_fundings_transfer || 0;
+  return {
+    manual_incomes: {
+      cash: round2(totals.collections_manual_incomes_cash - fundingsCash),
+      transfer: round2(totals.collections_manual_incomes_transfer - fundingsTransfer),
+    },
+    fundings: { cash: fundingsCash, transfer: fundingsTransfer },
+  };
+};
+
 const buildClosureSnapshot = ({ session, totals, drops, declared, capturedBy }) => {
   const opening = { cash: session.opening_amount, transfer: 0 };
   const collections = {
@@ -30,10 +49,7 @@ const buildClosureSnapshot = ({ session, totals, drops, declared, capturedBy }) 
       cash: totals.collections_down_payments_cash,
       transfer: totals.collections_down_payments_transfer,
     },
-    manual_incomes: {
-      cash: totals.collections_manual_incomes_cash,
-      transfer: totals.collections_manual_incomes_transfer,
-    },
+    ...splitIncomes(totals),
   };
   const outflows = {
     expenses: {
@@ -302,10 +318,7 @@ const snapshot = async (id) => {
         cash: totals.collections_down_payments_cash,
         transfer: totals.collections_down_payments_transfer,
       },
-      manual_incomes: {
-        cash: totals.collections_manual_incomes_cash,
-        transfer: totals.collections_manual_incomes_transfer,
-      },
+      ...splitIncomes(totals),
     },
     outflows: {
       expenses: {
@@ -629,10 +642,7 @@ const addDrop = async (id, data, requestingUser) => {
 
     // Generar el DROP_IN automático en la cuenta destino, misma transacción.
     // beneficiary_name = owner de la sesión (para trazabilidad por beneficiario).
-    const owner = await client.query(`SELECT full_name FROM users WHERE id = $1`, [
-      session.owner_user_id,
-    ]);
-    const ownerName = owner.rows[0]?.full_name || null;
+    const ownerName = await queries.findUserFullName(client, session.owner_user_id);
 
     await cashAccountsService.insertMovementWithBalance(client, {
       cashAccountId: destinationAccount.id,
@@ -692,6 +702,134 @@ const addManualIncome = async (id, data, requestingUser) => {
       createdBy: requestingUser.id,
     });
   });
+};
+
+const FUNDING_INSUFFICIENT_CODE = { CASH: 'INSUFFICIENT_CASH', TRANSFER: 'INSUFFICIENT_TRANSFER' };
+
+/**
+ * Fondea una caja OPEN con plata de Caja General (#128). En una transacción:
+ * registra el ingreso en la sesión (source GENERAL_CASH) y el egreso
+ * SESSION_FUNDING en Caja General, en el medio elegido. No es capital nuevo:
+ * lo que vuelve al cierre como DROP_IN compensa este egreso.
+ *
+ * Idempotente por `client_request_id`: un reintento devuelve el fondeo ya
+ * registrado sin debitar de nuevo (`replayed: true`).
+ *
+ * @param {string} id - Caja operativa a fondear.
+ * @param {{amount:number, payment_method:'CASH'|'TRANSFER', notes?:string, client_request_id?:string}} data
+ * @param {object} requestingUser
+ * @returns {Promise<{income: object, replayed: boolean}>}
+ */
+const addFunding = async (id, data, requestingUser) => {
+  // amount y payment_method ya vienen validados por express-validator.
+  const amount = round2(parseFloat(data.amount));
+  const method = data.payment_method;
+  const notes = (data.notes || '').trim();
+  const clientRequestId = data.client_request_id || null;
+
+  /**
+   * Busca un fondeo previo con la misma clave. Compara contra el id de la
+   * caja normalizado (Postgres devuelve los UUID en minúsculas).
+   * @param {object} db - Cliente o pool.
+   * @param {string} sessionId - Id de la caja.
+   */
+  const findReplay = async (db, sessionId) => {
+    if (!clientRequestId) return null;
+    const existing = await queries.findManualIncomeByClientRequestId(db, clientRequestId);
+    if (!existing) return null;
+    if (
+      existing.cash_session_id !== String(sessionId).toLowerCase() ||
+      existing.source !== 'GENERAL_CASH'
+    )
+      throw {
+        status: 409,
+        message: 'client_request_id ya se usó para otra operación.',
+        code: 'CLIENT_REQUEST_ID_REUSED',
+      };
+    // Misma clave con otro monto o medio: no se devuelve el fondeo viejo en silencio.
+    if (round2(existing.amount) !== amount || existing.payment_method !== method)
+      throw {
+        status: 409,
+        message: 'client_request_id ya se usó con otro monto o medio de pago.',
+        code: 'CLIENT_REQUEST_ID_MISMATCH',
+      };
+    return { income: existing, replayed: true };
+  };
+
+  try {
+    return await withTransaction(async (client) => {
+      // Mismo orden de locks que el cierre (sesión → cuenta): sin deadlocks.
+      const session = await queries.lockAndGetById(client, id);
+      if (!session) throw { status: 404, message: 'Caja no encontrada.' };
+
+      const replay = await findReplay(client, session.id);
+      if (replay) return replay;
+
+      if (session.status !== 'OPEN')
+        throw {
+          status: 409,
+          message: `Solo se fondean cajas OPEN (estado actual: ${session.status}).`,
+        };
+
+      const general = await cashAccountsQueries.findGeneralCashAccount(client);
+      if (!general)
+        throw {
+          status: 409,
+          message: 'No existe una Caja General activa.',
+          code: 'NO_GENERAL_CASH_ACCOUNT',
+        };
+
+      // Saldo del medio elegido, bajo el lock de la cuenta. Se responde con el
+      // mismo código que usa la caja del día (INSUFFICIENT_CASH / _TRANSFER).
+      try {
+        await cashAccountsService.assertMethodAvailable(client, general.id, method, amount);
+      } catch (e) {
+        if (e && ['INSUFFICIENT_METHOD_BALANCE', 'INSUFFICIENT_BALANCE'].includes(e.code))
+          throw {
+            ...e,
+            message: `Caja General: ${e.message}`,
+            code: FUNDING_INSUFFICIENT_CODE[method],
+          };
+        throw e;
+      }
+
+      const { amountCash, amountTransfer } = cashAccountsService.splitByMethod(method, amount);
+      const income = await queries.createManualIncome(client, session.id, {
+        amount,
+        amountCash,
+        amountTransfer,
+        paymentMethod: method,
+        description: notes ? `Fondeo desde Caja General · ${notes}` : 'Fondeo desde Caja General',
+        createdBy: requestingUser.id,
+        source: 'GENERAL_CASH',
+        clientRequestId,
+      });
+
+      const ownerName = await queries.findUserFullName(client, session.owner_user_id);
+      await cashAccountsService.insertMovementWithBalance(client, {
+        cashAccountId: general.id,
+        movementType: 'SESSION_FUNDING',
+        direction: 'OUT',
+        amount,
+        amountCash,
+        amountTransfer,
+        description: `Fondeo de caja ${session.id}${notes ? ` · ${notes}` : ''}`,
+        beneficiaryName: ownerName,
+        referenceType: 'CASH_SESSION_FUNDING',
+        referenceId: income.id,
+        createdBy: requestingUser.id,
+      });
+
+      return { income, replayed: false };
+    });
+  } catch (err) {
+    // Dos reintentos simultáneos sobre cajas distintas: el índice único gana.
+    if (err && err.code === '23505' && err.constraint === 'ux_csmi_client_request') {
+      const replay = await findReplay(pool, id);
+      if (replay) return replay;
+    }
+    throw err;
+  }
 };
 
 /**
@@ -937,6 +1075,7 @@ module.exports = {
   addDrop,
   reverseDrop,
   addManualIncome,
+  addFunding,
   getActive,
   getById,
   getAll,

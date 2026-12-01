@@ -717,7 +717,10 @@ const getCashMovementsReport = async (cashSessionId) => {
        UNION ALL
 
         -- Ingresos manuales a la caja: suman al esperado (computeSessionTotals).
-        SELECT mi.id, 'INGRESO_MANUAL' AS type, mi.created_at AS occurred_at,
+        -- Los fondeos desde Caja General (#128) van como FONDEO: no son capital nuevo.
+        SELECT mi.id,
+               CASE WHEN mi.source = 'GENERAL_CASH' THEN 'FONDEO' ELSE 'INGRESO_MANUAL' END AS type,
+               mi.created_at AS occurred_at,
                mi.amount_cash::float8 AS amount_cash, mi.amount_transfer::float8 AS amount_transfer,
                mi.cash_session_id, mi.amount::float8 AS amount,
                mi.payment_method, mi.description,
@@ -839,6 +842,7 @@ const getCashMovementsReport = async (cashSessionId) => {
       total_expenses: sumByType('GASTO'),
       total_drops: sumByType('DROP'),
       total_manual_incomes: sumByType('INGRESO_MANUAL'),
+      total_fundings: sumByType('FONDEO'),
       total_loans: sumByType('PRESTAMO'),
       total_refunds: sumByType('REINTEGRO'),
     },
