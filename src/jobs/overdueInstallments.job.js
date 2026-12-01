@@ -35,6 +35,16 @@
 //   · Si la pre-carga se rechaza después, el cron del día siguiente verá
 //     pending_committed=0 y aplicará mora normalmente desde ese día.
 //
+// RENOVACIÓN PENDIENTE (#170):
+//   Mientras una pre-carga RENEWAL está PENDING, el cron no suma mora a la
+//   cuota (delta 0): la demora en aprobar es de la empresa. La transición
+//   PENDING/PARTIAL → OVERDUE y la notificación de mora corren igual.
+//   · last_penalty_applied_at no se mueve mientras está pendiente.
+//   · Al aprobarse, renewInstallment fija last_penalty_applied_at = fecha de
+//     aprobación → sin mora retroactiva por los días pendientes.
+//   · Si se rechaza, el cron siguiente cobra desde el last anterior, incluidos
+//     los días congelados (comportamiento vigente, cubierto por test).
+//
 // PRECISIÓN:
 //   Se usa el SALDO ACTUAL para el catch-up retroactivo, no el saldo histórico
 //   día por día. Si hubo pagos durante un downtime del cron, el saldo actual
@@ -152,6 +162,9 @@ const markOverdueAndApplyPenalty = () =>
       //     parte aún no comprometida.
       // CRÍTICO: si una cuota cubierta quedara marcada como "procesada hoy",
       // perdería días legítimos de mora si la pre-carga se rechazara después.
+      // #170 — renovación PENDING (renewal_pending): la fila entra al UPDATE
+      // para pasar a OVERDUE y notificar, pero con delta 0 y sin mover
+      // last_penalty_applied_at. Al aprobarse, renewInstallment fija last = hoy.
       const result = await client.query(
         `WITH params AS (
          SELECT $1::date    AS effective_today,
@@ -184,25 +197,21 @@ const markOverdueAndApplyPenalty = () =>
            GREATEST(
              COALESCE(i.last_penalty_applied_at, i.due_date + p.grace_days) + 1,
              i.due_date + p.grace_days + 1
-           ) AS mora_start
-         FROM installments i, params p
-         WHERE i.status IN ('PENDING','PARTIAL','OVERDUE')
-           AND (i.amount_due - i.amount_paid) > 0
-           AND i.penalty_amount < i.original_amount * p.max_rate
-           -- #170: una renovación pendiente de aprobación congela la mora de
-           -- la cuota. Se carga por interés + mora (no por el saldo), así que
-           -- pending_committed no la cubre; pero la demora en aprobarla es de
-           -- la empresa, no del cliente. Fuera de candidates no mueve
-           -- last_penalty_applied_at: si se rechaza, el cron siguiente aplica
-           -- los días que quedaron sin cobrar.
-           AND NOT EXISTS (
+           ) AS mora_start,
+           -- #170: renovación pendiente de aprobación → la mora se congela
+           -- (delta 0) pero el cambio de estado y la notificación corren igual.
+           EXISTS (
              SELECT 1
              FROM payments ren
              WHERE ren.installment_id  = i.id
                AND ren.status          = 'PENDING'
                AND ren.generation_type = 'RENEWAL'
                AND ren.is_reversal     = FALSE
-           )
+           ) AS renewal_pending
+         FROM installments i, params p
+         WHERE i.status IN ('PENDING','PARTIAL','OVERDUE')
+           AND (i.amount_due - i.amount_paid) > 0
+           AND i.penalty_amount < i.original_amount * p.max_rate
        ),
        to_update AS (
          SELECT
@@ -217,27 +226,30 @@ const markOverdueAndApplyPenalty = () =>
        )
        UPDATE installments i
        SET
-         penalty_amount = LEAST(
+         penalty_amount = CASE WHEN t.renewal_pending THEN t.penalty_amount ELSE LEAST(
            t.penalty_amount + t.pending_adjusted_balance
                               * (POWER(1 + t.daily_rate, t.days_to_apply) - 1),
            t.original_amount * t.max_rate
-         ),
-         amount_due = t.original_amount + LEAST(
+         ) END,
+         amount_due = CASE WHEN t.renewal_pending THEN t.amount_due ELSE t.original_amount + LEAST(
            t.penalty_amount + t.pending_adjusted_balance
                               * (POWER(1 + t.daily_rate, t.days_to_apply) - 1),
            t.original_amount * t.max_rate
-         ),
+         ) END,
          status = CASE
                     WHEN t.status IN ('PENDING','PARTIAL') THEN 'OVERDUE'
                     ELSE t.status
                   END,
-         last_penalty_applied_at = t.effective_today,
+         last_penalty_applied_at = CASE WHEN t.renewal_pending
+                                     THEN i.last_penalty_applied_at
+                                     ELSE t.effective_today END,
          updated_at              = NOW()
        FROM to_update t
        WHERE i.id = t.id
          AND t.days_to_apply             > 0
          AND t.pending_adjusted_balance  > 0
-       RETURNING i.id, t.days_to_apply::int AS days_applied,
+       RETURNING i.id,
+                 CASE WHEN t.renewal_pending THEN 0 ELSE t.days_to_apply::int END AS days_applied,
                  t.status AS previous_status`,
         [effectiveToday, graceDays, dailyRate, maxRate, isFirstRun],
       );
