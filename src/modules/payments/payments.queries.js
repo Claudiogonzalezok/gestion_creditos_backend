@@ -1,7 +1,7 @@
-const pool = require("../../config/db");
-const { runListQuery } = require("../../utils/pagination");
-const { movementConceptCase } = require("../../utils/movementConcept");
-const { toCents, fromCents } = require("../../utils/money");
+const pool = require('../../config/db');
+const { runListQuery } = require('../../utils/pagination');
+const { movementConceptCase } = require('../../utils/movementConcept');
+const { toCents, fromCents } = require('../../utils/money');
 
 const findAll = async ({
   status,
@@ -22,7 +22,7 @@ const findAll = async ({
            (SELECT id FROM payments rev WHERE rev.reversed_by_payment_id = p.id LIMIT 1) AS reversal_payment_id,
            i.installment_number, i.amount_due::float8, i.due_date,
            c.id AS credit_id, c.type AS credit_type,
-           ${movementConceptCase("p", "c")} AS concepto,
+           ${movementConceptCase('p', 'c')} AS concepto,
            cu.full_name AS customer_name, cu.dni AS customer_dni,
            u.full_name  AS collector_name
     FROM payments p
@@ -144,7 +144,7 @@ const create = async (
       notes || null,
       next_visit_date || null,
       cash_session_id || null,
-      generation_type || "COLLECTION",
+      generation_type || 'COLLECTION',
       client_request_id || null,
     ],
   );
@@ -234,10 +234,9 @@ const lockAndGetInstallment = async (client, installmentId) => {
  * @returns {Promise<object|null>}
  */
 const lockAndGetCredit = async (client, creditId) => {
-  const r = await client.query(
-    `SELECT id, status FROM credits WHERE id = $1 FOR UPDATE`,
-    [creditId],
-  );
+  const r = await client.query(`SELECT id, status FROM credits WHERE id = $1 FOR UPDATE`, [
+    creditId,
+  ]);
   return r.rows[0] || null;
 };
 
@@ -375,11 +374,7 @@ const getTotalPendingBalance = async (creditId, db = pool) => {
 };
 
 // Cuotas pendientes/vencidas/parciales ordenadas desde un número de cuota dado
-const getPendingInstallmentsFrom = async (
-  client,
-  creditId,
-  fromInstallmentNumber,
-) => {
+const getPendingInstallmentsFrom = async (client, creditId, fromInstallmentNumber) => {
   const r = await client.query(
     `SELECT id, installment_number, due_date,
             amount_due::float8, amount_paid::float8, penalty_amount::float8, status
@@ -402,10 +397,10 @@ const getPendingInstallmentsFrom = async (
  * @returns {string} '1 day' | '1 week' | '2 weeks' | '1 month'.
  */
 const frequencyToInterval = (paymentFrequency) => {
-  if (paymentFrequency === "DAILY") return "1 day";
-  if (paymentFrequency === "WEEKLY") return "1 week";
-  if (paymentFrequency === "BIWEEKLY") return "2 weeks";
-  if (paymentFrequency === "MONTHLY") return "1 month";
+  if (paymentFrequency === 'DAILY') return '1 day';
+  if (paymentFrequency === 'WEEKLY') return '1 week';
+  if (paymentFrequency === 'BIWEEKLY') return '2 weeks';
+  if (paymentFrequency === 'MONTHLY') return '1 month';
   throw new Error(`Frecuencia de pago no soportada: ${paymentFrequency}`);
 };
 
@@ -424,12 +419,7 @@ const frequencyToInterval = (paymentFrequency) => {
  *   Estado PREVIO al corrimiento de cada cuota corrida (y la fecha que le quedó
  *   después), para poder restaurarlo si el cobro que lo provocó se revierte.
  */
-const shiftInstallmentDates = async (
-  client,
-  creditId,
-  paymentFrequency,
-  baseDueDate,
-) => {
+const shiftInstallmentDates = async (client, creditId, paymentFrequency, baseDueDate) => {
   const interval = frequencyToInterval(paymentFrequency);
 
   // Las cuotas restantes toman las fechas de las cuotas adelantadas:
@@ -465,10 +455,10 @@ const shiftInstallmentDates = async (
  * @param {Array<object>} snapshot - Filas devueltas por shiftInstallmentDates.
  */
 const saveAdvanceDueDatesSnapshot = async (client, paymentId, snapshot) => {
-  await client.query(
-    `UPDATE payments SET advance_due_dates_snapshot = $1::jsonb WHERE id = $2`,
-    [JSON.stringify(snapshot), paymentId],
-  );
+  await client.query(`UPDATE payments SET advance_due_dates_snapshot = $1::jsonb WHERE id = $2`, [
+    JSON.stringify(snapshot),
+    paymentId,
+  ]);
 };
 
 /**
@@ -578,12 +568,7 @@ const createPartialAdvancePayment = async (
  * @param {string} paymentFrequency - Frecuencia del crédito.
  * @param {number} graceDays - Días de gracia del system_config.
  */
-const renewInstallment = async (
-  client,
-  installmentId,
-  paymentFrequency,
-  graceDays,
-) => {
+const renewInstallment = async (client, installmentId, paymentFrequency, graceDays) => {
   const interval = frequencyToInterval(paymentFrequency);
   await client.query(
     `UPDATE installments
@@ -650,7 +635,7 @@ const markInstallmentAsPrepaid = async (
       installmentId,
       parentPaymentId || null,
       // Fallback por método si no se pasó ratio (llamadas legacy de un solo medio).
-      cashRatio != null ? cashRatio : paymentMethod === "CASH" ? 1 : 0,
+      cashRatio != null ? cashRatio : paymentMethod === 'CASH' ? 1 : 0,
     ],
   );
   await client.query(
@@ -667,7 +652,8 @@ const markInstallmentAsPrepaid = async (
  * penalty intacta). Recibe la cuota YA resuelta por el flujo de aprobación: no
  * re-consulta ni lockea, porque la misma transacción que la creó ya la posee de
  * forma exclusiva. Imputa a la caja activa vía cash_session_id (el dinero se
- * recibe al aprobar) y agrupa la operación con batch_id para trazabilidad futura.
+ * recibe al aprobar) y agrupa la operación con batch_id para trazabilidad futura
+ * (#138: hoy nada lo lee; queda reservado para listar o revertir un lote de adelantos).
  * @param {object} client - Cliente de transacción.
  * @param {object} data - installmentId, amountReceived, amountCash, amountTransfer,
  *   paymentMethod, transferReference, adminId, cashSessionId, batchId.
@@ -748,7 +734,7 @@ const createApproved = async (
       transferReference || null,
       notes || null,
       cashSessionId || null,
-      generationType || "COLLECTION",
+      generationType || 'COLLECTION',
       clientRequestId || null,
     ],
   );

@@ -197,7 +197,7 @@ const resolveOrCreateBusinessDay = async (client, branchId) => {
  * @param {string} [data.observations]
  * @param {string} [data.shift_label] - En desuso desde la migración 037 (sin
  *   multi-turno): se ignora y no se persiste; la columna se conserva solo por
- *   compatibilidad con datos históricos.
+ *   datos históricos y la API ya no la expone (#138).
  * @param {object} requestingUser
  */
 const open = async (data, requestingUser) => {
