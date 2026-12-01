@@ -21,6 +21,10 @@ on:
 permissions:
   contents: read
 
+# Any new label (not only ci:e2e) starts a run that cancels the one in
+# progress and restarts the ~13 min suite. This is intentional: every run
+# executes the suite, so the latest check always reflects a real result and a
+# skipped run never hides an earlier failure (#158, #164).
 concurrency:
   group: front-e2e-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -48,7 +52,6 @@ jobs:
         id: decide
         env:
           EVENT: ${{ github.event_name }}
-          ACTION: ${{ github.event.action }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:e2e') }}
         run: |
