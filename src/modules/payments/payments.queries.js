@@ -562,6 +562,10 @@ const createPartialAdvancePayment = async (
  *   · status por la nueva fecha con la misma regla que updateInstallment (OVERDUE
  *     si venció + gracia, sino PENDING).
  *   · original_due_date se guarda solo la primera vez.
+ *   · last_penalty_applied_at = hoy (#170): la mora ya se cobró dentro de la
+ *     renovación, y si venía de una pre-carga la demora en aprobarla es de la
+ *     empresa. El cron arranca a contar mora recién desde mañana, nunca
+ *     retroactiva por los días que la renovación estuvo pendiente.
  * El capital efectivamente debido (amount_paid) NO se toca: sigue debiéndose igual.
  * @param {object} client - Cliente de transacción.
  * @param {string} installmentId - Cuota a renovar.
@@ -576,6 +580,7 @@ const renewInstallment = async (client, installmentId, paymentFrequency, graceDa
            due_date          = (due_date + $2::interval)::date,
            amount_due        = COALESCE(original_amount, amount_due - penalty_amount),
            penalty_amount    = 0,
+           last_penalty_applied_at = CURRENT_DATE,
            status            = CASE
                                  WHEN (due_date + $2::interval)::date < (CURRENT_DATE - ($3)::int * INTERVAL '1 day')
                                    THEN 'OVERDUE'
