@@ -683,6 +683,8 @@ const createRefinancingRecord = async (
       pending_balance,
       extra_charges || 0,
       total_transferred,
+      // #138: hoy solo se graba STANDARD. PARTIAL/CAMPAIGN/JUDICIAL/AUTOMATIC
+      // quedan reservados en el CHECK de la 009 hasta que exista ese flujo.
       refinancing_type || 'STANDARD',
       reason,
       notes || null,

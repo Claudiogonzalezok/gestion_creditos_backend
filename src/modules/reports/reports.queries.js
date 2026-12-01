@@ -813,7 +813,7 @@ const getCashMovementsReport = async (cashSessionId) => {
      )
      SELECT m.id, m.type, m.occurred_at, m.amount_cash, m.amount_transfer, m.cash_session_id,
             bd.business_date::text AS business_date, b.name AS branch_name,
-             cs.shift_label, m.amount, m.payment_method, m.description,
+             m.amount, m.payment_method, m.description,
              m.performed_by_name, m.transfer_reference, m.customer_id,
              m.customer_name, m.customer_dni, m.credit_id, m.credit_type,
              m.installment_id, m.installment_number, m.expense_category_id,

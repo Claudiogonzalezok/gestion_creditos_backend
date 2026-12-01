@@ -213,7 +213,7 @@ const resolveOrCreateBusinessDay = async (client, branchId) => {
  * @param {string} [data.observations]
  * @param {string} [data.shift_label] - En desuso desde la migración 037 (sin
  *   multi-turno): se ignora y no se persiste; la columna se conserva solo por
- *   compatibilidad con datos históricos.
+ *   datos históricos y la API ya no la expone (#138).
  * @param {object} requestingUser
  */
 const open = async (data, requestingUser) => {
@@ -403,6 +403,22 @@ const transferDeclaredToGeneralCash = async (client, { session, declared, captur
   return movement;
 };
 
+/**
+ * Rechaza movimientos de dinero sobre una caja cuya jornada ya está CLOSED o
+ * AUDITED (#171). Solo queda la conciliación tardía (mark-pending + reconcile).
+ * @param {object} client - Cliente de la transacción (sesión ya bloqueada).
+ * @param {{business_day_id:string}} session - Caja a validar.
+ */
+const assertDayAcceptsMovements = async (client, session) => {
+  const day = await bdQueries.findById(session.business_day_id, client);
+  if (day && ['CLOSED', 'AUDITED'].includes(day.status))
+    throw {
+      status: 409,
+      message: `La jornada de esta caja está ${day.status}: no acepta movimientos. Marcá la caja pendiente y conciliala.`,
+      code: 'BUSINESS_DAY_CLOSED',
+    };
+};
+
 // ── Cierre ──────────────────────────────────────────────────────────────────
 
 /**
@@ -429,6 +445,7 @@ const close = async (id, data, requestingUser) => {
         status: 409,
         message: `La caja no está OPEN (estado actual: ${session.status}).`,
       };
+    await assertDayAcceptsMovements(client, session);
 
     const totals = await queries.computeSessionTotals(id, client);
     const drops = await queries.findDropsBySession(id);
@@ -593,6 +610,7 @@ const addDrop = async (id, data, requestingUser) => {
         status: 409,
         message: `Solo se agregan drops a cajas OPEN (estado actual: ${session.status}).`,
       };
+    await assertDayAcceptsMovements(client, session);
 
     const destinationAccount = await resolveDropDestinationAccount(
       client,
@@ -672,6 +690,7 @@ const addManualIncome = async (id, data, requestingUser) => {
         status: 409,
         message: `Solo se registran ingresos en cajas OPEN (estado actual: ${session.status}).`,
       };
+    await assertDayAcceptsMovements(client, session);
 
     return queries.createManualIncome(client, id, {
       amount: normalizedPayment.amountReceived,
@@ -836,6 +855,7 @@ const reverseDrop = async (sessionId, dropId, data, requestingUser) => {
     if (!session) throw { status: 404, message: 'Caja no encontrada.' };
     if (session.status !== 'OPEN')
       throw { status: 409, message: 'Solo se revierten drops de cajas OPEN.' };
+    await assertDayAcceptsMovements(client, session);
 
     const drop = await queries.findDropById(dropId, client);
     if (!drop || drop.cash_session_id !== sessionId)
