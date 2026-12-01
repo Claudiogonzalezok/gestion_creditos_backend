@@ -325,7 +325,12 @@ describe('POST /api/cash-sessions/:id/funding — fondeo desde Caja General (#12
       asUser(admin),
     );
     const listed = (await cashSessionsQueries.findAll({})).find((s) => s.id === session.id);
-    expect(listed.summary).toMatchObject({ collections: 100, fundings: 4000, difference: 0 });
+    expect(listed.summary).toMatchObject({
+      collections: 0,
+      manual_incomes: 100,
+      fundings: 4000,
+      difference: 0,
+    });
     const { rows } = await pool.query(`SELECT closure_snapshot FROM cash_sessions WHERE id = $1`, [
       session.id,
     ]);

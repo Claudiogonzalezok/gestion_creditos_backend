@@ -194,7 +194,7 @@ const findAll = async (filters = {}) => {
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'payments'      ->> 'transfer')::float8, 0) +
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'down_payments' ->> 'cash')::float8, 0) +
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'down_payments' ->> 'transfer')::float8, 0),
-             -- Ingresos manuales (incluido el fondeo desde Caja General, #128):
+             -- Ingresos manuales (sin el fondeo desde Caja General, que va en fundings, #128):
              -- aparte de los cobros, igual que en el reporte de movimientos (#182).
              'manual_incomes',
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'manual_incomes' ->> 'cash')::float8, 0) +
