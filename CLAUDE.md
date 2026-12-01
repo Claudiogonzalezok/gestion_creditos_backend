@@ -83,7 +83,7 @@ src/
 ### Caja — Modelo Operativo V4
 **Fuente de verdad arquitectónica:** `docs/cash-model-v4.md`. Resumen:
 
-- **Jornada (`business_days`)** = día contable del negocio. Estados: `OPEN → READY_TO_CLOSE → CLOSED → AUDITED`. `READY_TO_CLOSE` es reversible (vuelve a OPEN si se abre una nueva caja). El cierre formal a CLOSED es manual.
+- **Jornada (`business_days`)** = día contable del negocio. Estados: `OPEN → READY_TO_CLOSE → CLOSED → AUDITED`. `READY_TO_CLOSE` es reversible (vuelve a OPEN si se abre una nueva caja). El cierre formal a CLOSED es manual. El cierre forzado pasa las cajas OPEN a `PENDING_RECONCILIATION`, y una caja de una jornada CLOSED/AUDITED no acepta movimientos de dinero (`409 BUSINESS_DAY_CLOSED`); solo se concilia a posteriori (#171).
 - **Caja operativa (`cash_sessions`)** = la caja de la jornada. **Cada jornada tiene una sola caja, siempre** (índice único total sobre `business_day_id`, migración 037) — sin importar su status (OPEN, PENDING_RECONCILIATION o CLOSED). No existen turnos secuenciales ni reapertura: una vez cerrada la caja de la jornada, no se puede abrir otra para esa misma jornada. `owner_user_id` representa al cajero responsable del turno, NO al dueño del dinero.
 - **Cobradores NO administran cajas.** No abren, no cierran, no arquean. Solo registran pre-cargas. La pre-carga NO requiere caja abierta.
 - **Imputación de movimientos:** todo cobro aprobado, gasto, conversión, enganche y reversión se imputa a la **caja activa de la jornada** (vía `cashSessions.queries.lockActiveSessionForCurrentJornada`). Si no hay caja activa → `409 NO_ACTIVE_SESSION`.

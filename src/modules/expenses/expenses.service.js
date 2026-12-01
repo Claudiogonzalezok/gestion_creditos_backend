@@ -208,6 +208,14 @@ const assertExpenseMutable = async (expense) => {
       status: 409,
       message: 'No se puede modificar un gasto cuya caja ya fue cerrada.',
     };
+  // #171: la caja puede seguir PENDING_RECONCILIATION tras un cierre forzado,
+  // pero su jornada CLOSED/AUDITED ya no acepta movimientos de dinero.
+  if (expense.cash_session_id && ['CLOSED', 'AUDITED'].includes(expense.business_day_status))
+    throw {
+      status: 409,
+      message: `La jornada de la caja de este gasto está ${expense.business_day_status}: no se puede modificar.`,
+      code: 'BUSINESS_DAY_CLOSED',
+    };
   if (expense.cash_session_id || expense.source === 'COMPANY') return;
   const closedLegacy = await queries.hasCashRegister(expense.expense_date || expense.created_at);
   if (closedLegacy)
