@@ -96,7 +96,7 @@ describe('#171 — cierre forzado con caja OPEN', () => {
     expect(rows[0]).toMatchObject({ status: 'PENDING', cash_session_id: null });
   });
 
-  it.each(['update', 'remove'])(
+  it.each(['update', 'cancel'])(
     'después del cierre forzado %s de un gasto de la caja responde 409 BUSINESS_DAY_CLOSED',
     async (op) => {
       const s = await cashSessions.open({ opening_amount: 5000 }, asUser(admin));
@@ -113,7 +113,7 @@ describe('#171 — cierre forzado con caja OPEN', () => {
               { amount: 300, description: 'modificado', payment_method: 'CASH' },
               asUser(admin),
             )
-          : expensesService.remove(expense.id, asUser(admin));
+          : expensesService.cancel(expense.id, { reason: 'error de carga' }, asUser(admin));
       await expect(call).rejects.toMatchObject({ status: 409, code: 'BUSINESS_DAY_CLOSED' });
       const { rows } = await pool.query(
         `SELECT amount::float8 AS amount FROM expenses WHERE id = $1`,

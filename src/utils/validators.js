@@ -1103,6 +1103,10 @@ const expenses = {
       .withMessage('La referencia no puede superar los 100 caracteres.'),
   ],
   id: [isUUIDParam('id', 'El ID de gasto')],
+  cancel: [
+    isUUIDParam('id', 'El ID de gasto'),
+    isString('reason', 'El motivo de la anulación', { min: 3, max: 255 }),
+  ],
 };
 
 // ── EXPENSE CATEGORIES ────────────────────────────────────────

@@ -203,6 +203,8 @@ const create = async (data, requestingUser) => {
  * un gasto con cash_session_id ya queda cubierto por el estado de su sesión.
  */
 const assertExpenseMutable = async (expense) => {
+  if (expense.status === 'CANCELLED')
+    throw { status: 409, message: 'El gasto está anulado.', code: 'EXPENSE_CANCELLED' };
   if (expense.cash_session_id && expense.cash_session_status === 'CLOSED')
     throw {
       status: 409,
@@ -356,28 +358,51 @@ const update = async (id, data, requestingUser) => {
 };
 
 /**
- * Elimina un gasto. Si es COMPANY, devuelve su monto a la Caja General en la
- * misma transacción.
+ * Anula un gasto (baja lógica, #172): la fila queda con status CANCELLED, quién,
+ * cuándo y el motivo. Si es COMPANY, devuelve su monto a la Caja General en la
+ * misma transacción; el ADJUSTMENT sigue apuntando a un gasto que existe.
  * @param {string} id
+ * @param {{ reason: string }} data
  * @param {{ id: string }} requestingUser
+ * @returns {Promise<object>} El gasto anulado.
  */
-const remove = async (id, requestingUser) => {
+const cancel = async (id, data, requestingUser) => {
+  // El validador ya exige el motivo (3 a 255 caracteres, recortado).
+  const reason = data.reason;
+
   const { withTransaction } = require('../../utils/transaction');
   await withTransaction(async (client) => {
-    const expense = await queries.findById(id, client, { forUpdate: true });
+    let expense = await queries.findById(id, client, { forUpdate: true });
     if (!expense) throw { status: 404, message: 'Gasto no encontrado.' };
 
     await assertExpenseMutable(expense);
 
+    // #179: bloquea la caja (mismo orden que el cierre: caja → jornada) y
+    // revalida con datos frescos; sin el lock, un cierre concurrente podía
+    // declarar el arqueo mientras se anulaba el gasto.
+    if (expense.cash_session_id) {
+      await cashSessionsQueries.lockAndGetById(client, expense.cash_session_id);
+      expense = await queries.findById(id, client);
+      await assertExpenseMutable(expense);
+      if (expense.cash_session_status === 'PENDING_RECONCILIATION')
+        throw {
+          status: 409,
+          message: 'La caja de este gasto ya tiene el arqueo declarado: no se puede anular.',
+          code: 'CASH_SESSION_NOT_OPEN',
+        };
+    }
+
     await adjustCompanyLedger(client, {
       expense,
       newAmount: 0,
-      description: `Ajuste por eliminación de gasto: ${expense.description}`,
+      description: `Ajuste por anulación de gasto: ${expense.description} (${reason})`,
       userId: requestingUser.id,
     });
 
-    await queries.remove(id, client);
+    const ok = await queries.cancel(id, { cancelledBy: requestingUser.id, reason }, client);
+    if (!ok) throw { status: 409, message: 'El gasto está anulado.', code: 'EXPENSE_CANCELLED' };
   });
+  return queries.findById(id);
 };
 
-module.exports = { getAll, getById, create, update, remove };
+module.exports = { getAll, getById, create, update, cancel };

@@ -7,7 +7,7 @@ jest.mock('./expenses.queries', () => ({
   findCompanyExpenseAccountId: jest.fn(),
   hasCashRegister: jest.fn(),
   update: jest.fn(),
-  remove: jest.fn(),
+  cancel: jest.fn(),
 }));
 
 jest.mock('../cashSessions/cashSessions.queries', () => ({
@@ -94,7 +94,7 @@ describe('expenses.service', () => {
     );
   });
 
-  describe('update/remove — issue #50', () => {
+  describe('update/cancel — issue #50 y #172', () => {
     const user = { id: 'admin-1' };
     const data = { amount: 350, description: 'proveedor', payment_method: 'TRANSFER' };
 
@@ -139,7 +139,8 @@ describe('expenses.service', () => {
       queries.findCompanyExpenseAccountId.mockResolvedValue(null);
       cashAccountsQueries.findGeneralCashAccount.mockResolvedValueOnce({ id: 'gen' });
 
-      await service.remove('e1', user);
+      queries.cancel.mockResolvedValue(true);
+      await service.cancel('e1', { reason: 'error de carga' }, user);
       expect(cashAccountsService.insertMovementWithBalance).toHaveBeenCalledWith(
         client,
         expect.objectContaining({
@@ -150,10 +151,14 @@ describe('expenses.service', () => {
           amountTransfer: 0,
         }),
       );
-      expect(queries.remove).toHaveBeenCalledWith('e1', client);
+      expect(queries.cancel).toHaveBeenCalledWith(
+        'e1',
+        { cancelledBy: 'admin-1', reason: 'error de carga' },
+        client,
+      );
 
       cashAccountsQueries.findGeneralCashAccount.mockResolvedValueOnce(null);
-      await expect(service.remove('e1', user)).rejects.toMatchObject({
+      await expect(service.cancel('e1', { reason: 'error de carga' }, user)).rejects.toMatchObject({
         status: 409,
         code: 'NO_GENERAL_CASH_ACCOUNT',
       });
@@ -174,7 +179,9 @@ describe('expenses.service', () => {
 
     it('inexistente responde 404', async () => {
       queries.findById.mockResolvedValue(null);
-      await expect(service.remove('nope', user)).rejects.toMatchObject({ status: 404 });
+      await expect(
+        service.cancel('nope', { reason: 'error de carga' }, user),
+      ).rejects.toMatchObject({ status: 404 });
     });
   });
 });

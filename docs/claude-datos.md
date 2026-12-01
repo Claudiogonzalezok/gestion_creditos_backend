@@ -122,7 +122,7 @@ GET    /api/commissions/weekly-summary
 
 GET    /api/expenses
 POST   /api/expenses
-DELETE /api/expenses/:id
+POST   /api/expenses/:id/cancel (reason; baja lógica, #172)
 
 GET    /api/cash-register/dashboard
 POST   /api/cash-register/close     (declared_cash, force?)

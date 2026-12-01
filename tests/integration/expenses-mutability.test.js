@@ -74,7 +74,9 @@ describe('S — IMP-7: expenses respeta cash_sessions.status', () => {
       asUser(admin),
     );
 
-    await expect(expensesService.remove(expense.id, asUser(admin))).rejects.toMatchObject({
+    await expect(
+      expensesService.cancel(expense.id, { reason: 'error de carga' }, asUser(admin)),
+    ).rejects.toMatchObject({
       status: 409,
     });
 

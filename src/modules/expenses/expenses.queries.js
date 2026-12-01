@@ -7,7 +7,7 @@ const findAll = async ({ dateFrom, dateTo, categoryId, page = 1, limit = 20 } = 
     FROM expenses e
     JOIN users u ON u.id = e.created_by
     LEFT JOIN expense_categories ec ON ec.id = e.category_id
-    WHERE 1=1`;
+    WHERE e.status = 'ACTIVE'`;
   const params = [];
   if (dateFrom) {
     params.push(dateFrom);
@@ -58,7 +58,8 @@ const findById = async (id, db = pool, { forUpdate = false } = {}) => {
   const r = await db.query(
     `SELECT e.id, e.amount::float8, e.description, e.expense_date,
             e.payment_method, e.transfer_reference, e.source, e.created_at,
-            e.cash_session_id,
+            e.cash_session_id, e.status, e.cancelled_at, e.cancelled_by,
+            e.cancellation_reason,
             cs.status AS cash_session_status,
             bd.status AS business_day_status,
             u.full_name AS created_by_name,
@@ -109,6 +110,7 @@ const findRecentDuplicate = async ({ amount, categoryId, expenseDate, createdBy 
   const r = await db.query(
     `SELECT id FROM expenses
      WHERE created_by  = $1
+       AND status      = 'ACTIVE'
        AND amount      = $2
        AND expense_date = $3
        AND (category_id = $4 OR (category_id IS NULL AND $4 IS NULL))
@@ -193,8 +195,23 @@ const update = async (
   return r.rows[0] || null;
 };
 
-const remove = async (id, db = pool) => {
-  const r = await db.query(`DELETE FROM expenses WHERE id = $1 RETURNING id`, [id]);
+/**
+ * Baja lógica de un gasto (#172): nunca se borra la fila.
+ * @param {string} id
+ * @param {{ cancelledBy: string, reason: string }} data
+ * @param {object} [db=pool]
+ * @returns {Promise<boolean>} false si el gasto no existía o ya estaba anulado.
+ */
+const cancel = async (id, { cancelledBy, reason }, db = pool) => {
+  const r = await db.query(
+    `UPDATE expenses
+        SET status = 'CANCELLED',
+            cancelled_at = NOW(),
+            cancelled_by = $2,
+            cancellation_reason = $3
+      WHERE id = $1 AND status = 'ACTIVE'`,
+    [id, cancelledBy, reason],
+  );
   return r.rowCount > 0;
 };
 
@@ -208,5 +225,5 @@ module.exports = {
   lockDuplicateGuard,
   create,
   update,
-  remove,
+  cancel,
 };

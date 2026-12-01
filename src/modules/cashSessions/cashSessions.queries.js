@@ -650,7 +650,8 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
          COALESCE(SUM(amount) FILTER (WHERE payment_method='CASH'),     0)::float8 AS expenses_cash,
          COALESCE(SUM(amount) FILTER (WHERE payment_method='TRANSFER'), 0)::float8 AS expenses_transfer
        FROM expenses
-       WHERE cash_session_id = $1`,
+       WHERE cash_session_id = $1
+         AND status = 'ACTIVE'`,
         [cashSessionId],
       ),
       // Egreso de préstamos (LOAN) desembolsados desde esta caja (rama DAILY).
@@ -810,6 +811,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
        FROM expenses e
        LEFT JOIN users u ON u.id = e.created_by
        WHERE e.cash_session_id = $1
+         AND e.status = 'ACTIVE'
 
        UNION ALL
 

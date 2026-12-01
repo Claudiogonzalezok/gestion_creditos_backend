@@ -688,6 +688,7 @@ const getCashMovementsReport = async (cashSessionId) => {
           LEFT JOIN users u ON u.id = e.created_by
           LEFT JOIN expense_categories ec ON ec.id = e.category_id
          WHERE e.cash_session_id IS NOT NULL
+           AND e.status = 'ACTIVE'
 
        UNION ALL
 
