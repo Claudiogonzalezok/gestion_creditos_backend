@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: front-e2e-${{ github.event.pull_request.number || github.ref }}${{ (github.event.action == 'labeled' && github.event.label.name != 'ci:e2e') && format('-label-{0}', github.run_id) || '' }}
+  group: front-e2e-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
