@@ -717,7 +717,7 @@ describe('A — overdueInstallments.job — ciclo completo de renovación pendie
     expect(after.amount_due).toBeCloseTo(1200, 2);
   });
 
-  it('pendiente → cron → rechazo → cron: cobra los días que quedaron congelados (comportamiento vigente)', async () => {
+  it('pendiente → cron → rechazo → cron: no cobra los días congelados; la mora sigue desde el rechazo', async () => {
     await seedCronLogSuccess('overdueInstallments', daysAgo(1));
     const { admin, inst, payment } = await setupPendingRenewal();
 
@@ -728,11 +728,13 @@ describe('A — overdueInstallments.job — ciclo completo de renovación pendie
     expect(frozen.last_penalty_applied_at).toBe(daysAgo(5));
 
     await paymentsService.reject(payment.id, 'test', admin.id);
-    await markOverdueAndApplyPenalty();
+    // El rechazo fija el punto de partida de la mora en la fecha de rechazo.
+    expect((await reloadInstallment(inst.id)).last_penalty_applied_at).toBe(today());
 
+    await markOverdueAndApplyPenalty();
     const after = await reloadInstallment(inst.id);
-    // M = 5 días (desde last + 1 hasta hoy) sobre saldo 1200.
-    expect(after.penalty_amount).toBeCloseTo(1200 * (Math.pow(1.005, 5) - 1), 2);
+    // Sin el corte cobraría 5 días retroactivos sobre saldo 1200.
+    expect(after.penalty_amount).toBe(0);
     expect(after.last_penalty_applied_at).toBe(today());
   });
 

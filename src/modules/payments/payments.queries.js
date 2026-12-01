@@ -350,6 +350,34 @@ const reject = async (client, id, rejectionReason, adminId) => {
 };
 
 /**
+ * Tras rechazar una pre-carga RENEWAL, fija last_penalty_applied_at de su cuota
+ * en hoy para no cobrar los días en que la mora estuvo congelada (#170). Solo
+ * actúa si no queda otra renovación PENDING sobre la misma cuota; la mora
+ * sigue normalmente desde el próximo cron.
+ * @param {object} client - Cliente de transacción pg.
+ * @param {string} paymentId - Pre-carga recién rechazada.
+ * @returns {Promise<void>}
+ */
+const resetPenaltyClockAfterRenewalRejection = async (client, paymentId) => {
+  await client.query(
+    `UPDATE installments i
+     SET last_penalty_applied_at = GREATEST(COALESCE(i.last_penalty_applied_at, CURRENT_DATE), CURRENT_DATE)
+     FROM payments p
+     WHERE p.id = $1
+       AND p.generation_type = 'RENEWAL'
+       AND i.id = p.installment_id
+       AND NOT EXISTS (
+         SELECT 1 FROM payments o
+         WHERE o.installment_id = p.installment_id
+           AND o.id <> p.id
+           AND o.status = 'PENDING'
+           AND o.generation_type = 'RENEWAL'
+       )`,
+    [paymentId],
+  );
+};
+
+/**
  * Saldo pendiente total de todas las cuotas no pagadas del crédito, neto de pre-cargas PENDING.
  * @param {string} creditId - ID del crédito.
  * @param {object} [db=pool] - Pool o cliente de transacción.
@@ -923,6 +951,7 @@ module.exports = {
   countPendingInstallments,
   settleCredit,
   reject,
+  resetPenaltyClockAfterRenewalRejection,
   getTotalPendingBalance,
   getPendingInstallmentsFrom,
   shiftInstallmentDates,

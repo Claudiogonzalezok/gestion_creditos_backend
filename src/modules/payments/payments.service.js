@@ -883,6 +883,10 @@ const reject = async (id, rejectionReason, adminId) => {
         status: 409,
         message: 'El cobro cambió de estado durante la operación. Reintentá.',
       };
+
+    // #170: si era una renovación, no se cobran los días de mora congelados.
+    if (payment.generation_type === 'RENEWAL')
+      await queries.resetPenaltyClockAfterRenewalRejection(client, id);
   });
 };
 
