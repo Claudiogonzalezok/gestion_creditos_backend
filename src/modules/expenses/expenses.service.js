@@ -367,16 +367,30 @@ const update = async (id, data, requestingUser) => {
  * @returns {Promise<object>} El gasto anulado.
  */
 const cancel = async (id, data, requestingUser) => {
-  const reason = (data?.reason || '').trim();
-  if (reason.length < 3)
-    throw { status: 422, message: 'El motivo de la anulación es obligatorio.' };
+  // El validador ya exige el motivo (3 a 255 caracteres, recortado).
+  const reason = data.reason;
 
   const { withTransaction } = require('../../utils/transaction');
   await withTransaction(async (client) => {
-    const expense = await queries.findById(id, client, { forUpdate: true });
+    let expense = await queries.findById(id, client, { forUpdate: true });
     if (!expense) throw { status: 404, message: 'Gasto no encontrado.' };
 
     await assertExpenseMutable(expense);
+
+    // #179: bloquea la caja (mismo orden que el cierre: caja → jornada) y
+    // revalida con datos frescos; sin el lock, un cierre concurrente podía
+    // declarar el arqueo mientras se anulaba el gasto.
+    if (expense.cash_session_id) {
+      await cashSessionsQueries.lockAndGetById(client, expense.cash_session_id);
+      expense = await queries.findById(id, client);
+      await assertExpenseMutable(expense);
+      if (expense.cash_session_status === 'PENDING_RECONCILIATION')
+        throw {
+          status: 409,
+          message: 'La caja de este gasto ya tiene el arqueo declarado: no se puede anular.',
+          code: 'CASH_SESSION_NOT_OPEN',
+        };
+    }
 
     await adjustCompanyLedger(client, {
       expense,

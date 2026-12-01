@@ -147,3 +147,67 @@ describe('#172 — baja lógica de gastos', () => {
     expect((await expenseRow(expense.id)).status).toBe('ACTIVE');
   });
 });
+
+describe('#179 — anulación respeta el estado de la caja y su jornada', () => {
+  const setSession = (id, status) =>
+    pool.query(
+      `UPDATE cash_sessions SET status = $2, pending_reconciliation_at = NOW(),
+              pending_reconciliation_reason = 'test' WHERE id = $1`,
+      [id, status],
+    );
+
+  it('caja PENDING_RECONCILIATION (arqueo ya declarado) → 409 CASH_SESSION_NOT_OPEN', async () => {
+    const session = await cashSessionsService.open({ opening_amount: 1000 }, asUser(admin));
+    const expense = await dailyExpense();
+    await setSession(session.id, 'PENDING_RECONCILIATION');
+
+    const res = await cancel(expense.id, { reason: 'error de carga' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CASH_SESSION_NOT_OPEN');
+    expect((await expenseRow(expense.id)).status).toBe('ACTIVE');
+  });
+
+  it.each(['CLOSED', 'AUDITED'])('jornada %s → 409 BUSINESS_DAY_CLOSED', async (dayStatus) => {
+    const session = await cashSessionsService.open({ opening_amount: 1000 }, asUser(admin));
+    const expense = await dailyExpense();
+    await setSession(session.id, 'PENDING_RECONCILIATION');
+    await pool.query(`UPDATE business_days SET status = $2 WHERE id = $1`, [
+      session.business_day_id,
+      dayStatus,
+    ]);
+
+    const res = await cancel(expense.id, { reason: 'error de carga' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('BUSINESS_DAY_CLOSED');
+    expect((await expenseRow(expense.id)).status).toBe('ACTIVE');
+  });
+
+  it('carrera con el cierre: espera el lock de la caja y revalida su estado', async () => {
+    const session = await cashSessionsService.open({ opening_amount: 1000 }, asUser(admin));
+    const expense = await dailyExpense();
+
+    // Simula un cierre en curso: bloquea la caja y la deja PENDING_RECONCILIATION.
+    const closer = await pool.connect();
+    let pending;
+    try {
+      await closer.query('BEGIN');
+      await closer.query(`SELECT id FROM cash_sessions WHERE id = $1 FOR UPDATE`, [session.id]);
+      pending = cancel(expense.id, { reason: 'error de carga' }).then((r) => r);
+      await new Promise((r) => setTimeout(r, 300));
+      await closer.query(
+        `UPDATE cash_sessions SET status = 'PENDING_RECONCILIATION', pending_reconciliation_at = NOW(), pending_reconciliation_reason = 'test' WHERE id = $1`,
+        [session.id],
+      );
+      await closer.query('COMMIT');
+    } finally {
+      closer.release();
+    }
+
+    const res = await pending;
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CASH_SESSION_NOT_OPEN');
+    expect((await expenseRow(expense.id)).status).toBe('ACTIVE');
+  });
+});
