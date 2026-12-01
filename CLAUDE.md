@@ -79,7 +79,7 @@ src/
 - Solo ventas tipo SALE generan comisión: `total_amount × commission_rate` (default 8%).
 - Se registra en la misma transacción atómica que aprueba el crédito.
 - Ciclo semanal lunes-sábado. Liquidación el lunes por el Admin.
-- Mora en un crédito SALE genera registro de comisión negativa (REVERSED), nunca se borra.
+- La falta de pago de un crédito (mora, castigo) **no afecta** las comisiones: la venta genera la comisión, se liquida y listo. El cliente no definió otra regla; si la pide, se implementa aparte (#149). `REVERSED` queda en el CHECK de `commissions.status` reservado y sin uso (el filtro de `GET /commissions` lo sigue aceptando por compatibilidad y devuelve vacío).
 
 ### Caja — Modelo Operativo V4
 **Fuente de verdad arquitectónica:** `docs/cash-model-v4.md`. Resumen:

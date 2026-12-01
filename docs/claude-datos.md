@@ -20,7 +20,7 @@
 | 14 | `collection_sheet_details` | `sheet_id`, `installment_id`, `order_number`, `planned_amount`. |
 | 15 | `token_blacklist` | `token_jti`, `user_id` o `customer_id`, `expires_at`. |
 | 16 | `salaries` | `user_id`, `weekly_amount`, `active`. Solo para COLLECTOR/SELLER_COLLECTOR. |
-| 17 | `commissions` | `user_id`, `credit_id`, `amount`, `status` (PENDING/PAID/REVERSED), `week_start`, `week_end`. |
+| 17 | `commissions` | `user_id`, `credit_id`, `amount`, `status` (PENDING/PAID; REVERSED reservado sin uso, #149), `week_start`, `week_end`. |
 | 18 | `commission_liquidations` | `user_id`, `week_start`, `week_end`, `commissions_total`, `salary_amount`, `total_paid`. |
 | 19 | `expenses` | `amount`, `description`, `expense_date`, `payment_method`, `category_id`, `created_by`. |
 | 20 | `system_config` | `key` (PK), `value` (string), `description`, `updated_by`. |
