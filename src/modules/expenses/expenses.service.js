@@ -1,14 +1,13 @@
-const queries = require("./expenses.queries");
-const cashSessionsQueries = require("../cashSessions/cashSessions.queries");
+const queries = require('./expenses.queries');
+const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
 const {
   computeAvailableCash,
   computeExpectedTransfer,
-} = require("../cashSessions/cashSessions.calculations");
-const cashAccountsQueries = require("../cashAccounts/cashAccounts.queries");
-const cashAccountsService = require("../cashAccounts/cashAccounts.service");
-const {
-  getActiveJornadaDate,
-} = require("../businessDays/businessDays.service");
+} = require('../cashSessions/cashSessions.calculations');
+const cashAccountsQueries = require('../cashAccounts/cashAccounts.queries');
+const cashAccountsService = require('../cashAccounts/cashAccounts.service');
+const { getActiveJornadaDate } = require('../businessDays/businessDays.service');
+const { round2 } = require('../../utils/money');
 
 const getAll = async ({ dateFrom, dateTo, categoryId, page, limit } = {}) => {
   return queries.findAll({ dateFrom, dateTo, categoryId, page, limit });
@@ -16,7 +15,7 @@ const getAll = async ({ dateFrom, dateTo, categoryId, page, limit } = {}) => {
 
 const getById = async (id) => {
   const expense = await queries.findById(id);
-  if (!expense) throw { status: 404, message: "Gasto no encontrado." };
+  if (!expense) throw { status: 404, message: 'Gasto no encontrado.' };
   return expense;
 };
 
@@ -27,10 +26,7 @@ const getById = async (id) => {
  * @param {{createdBy:string, registerDate:string, cashSessionId:string|null, source:string}} context
  * @returns {object}
  */
-const buildExpensePayload = (
-  data,
-  { createdBy, registerDate, cashSessionId, source },
-) => ({
+const buildExpensePayload = (data, { createdBy, registerDate, cashSessionId, source }) => ({
   amount: parseFloat(data.amount),
   description: data.description,
   expenseDate: data.expense_date,
@@ -43,39 +39,77 @@ const buildExpensePayload = (
   source,
 });
 
+/**
+ * Valida que la caja operativa tenga saldo suficiente en el medio del gasto.
+ * Compartido por create y update (fix B): al editar, el monto actual del
+ * propio gasto vuelve a contar como disponible si conserva el mismo medio.
+ * @param {object} client - client transaccional
+ * @param {object} session - caja bloqueada (incluye opening_amount)
+ * @param {{ paymentMethod: string, amount: number, ownAmount?: number }} params
+ *   ownAmount: monto ya imputado por el gasto en ese mismo medio (default 0).
+ * @throws {{status:409, code:"INSUFFICIENT_CASH"|"INSUFFICIENT_TRANSFER"}}
+ */
+const assertSessionFunds = async (client, session, { paymentMethod, amount, ownAmount = 0 }) => {
+  if (paymentMethod !== 'CASH' && paymentMethod !== 'TRANSFER') return;
+  const totals = await cashSessionsQueries.computeSessionTotals(session.id, client);
+
+  if (paymentMethod === 'TRANSFER') {
+    const availableTransfer = computeExpectedTransfer(totals) + ownAmount;
+    if (amount > availableTransfer) {
+      throw {
+        status: 409,
+        message: `El monto supera el saldo en transferencia de la caja (${availableTransfer.toFixed(2)}).`,
+        code: 'INSUFFICIENT_TRANSFER',
+      };
+    }
+    return;
+  }
+
+  const availableCash = computeAvailableCash(session, totals) + ownAmount;
+  if (amount > availableCash) {
+    throw {
+      status: 409,
+      message: `El monto supera el efectivo disponible en caja ($${availableCash.toFixed(2)}).`,
+      code: 'INSUFFICIENT_CASH',
+    };
+  }
+};
+
 const create = async (data, requestingUser) => {
   if (data.category_id) {
     const category = await queries.findActiveCategoryById(data.category_id);
     if (!category)
       throw {
         status: 422,
-        message: "La categoría seleccionada no existe o está inactiva.",
+        message: 'La categoría seleccionada no existe o está inactiva.',
       };
   }
 
-  const source = data.source || "DAILY";
+  const source = data.source || 'DAILY';
   const registerDate = await getActiveJornadaDate();
   // #119: la fecha del gasto puede ser la de la jornada o el día calendario
   // actual (gasto post medianoche, CA-05); fuera de ese rango se rechaza.
-  const { localDate } = require("../../utils/date");
-  const expenseDate = data.expense_date
-    ? String(data.expense_date).slice(0, 10)
-    : null;
+  const { localDate } = require('../../utils/date');
+  const expenseDate = data.expense_date ? String(data.expense_date).slice(0, 10) : null;
   if (expenseDate && (expenseDate < registerDate || expenseDate > localDate()))
     throw {
       status: 400,
       message: `La fecha del gasto debe estar entre la jornada (${registerDate}) y hoy.`,
-      code: "INVALID_EXPENSE_DATE",
+      code: 'INVALID_EXPENSE_DATE',
     };
 
-  const { withTransaction } = require("../../utils/transaction");
+  const { withTransaction } = require('../../utils/transaction');
   return withTransaction(async (client) => {
     // Issue #48: serializa en la base los envíos idénticos concurrentes del
     // mismo usuario; sin este lock dos transacciones ven "sin duplicado" y
     // ambas insertan. Se libera al terminar la transacción.
+    // #186: la clave usa el monto redondeado a centavos, igual que lo guarda
+    // la columna NUMERIC(12,2); con el valor crudo, un monto con ruido de
+    // flotante (11.120000000000001) no chocaba contra el ya guardado (11.12).
+    const guardAmount = round2(data.amount);
     await queries.lockDuplicateGuard(
       {
-        amount: parseFloat(data.amount),
+        amount: guardAmount,
         categoryId: data.category_id || null,
         expenseDate: data.expense_date,
         createdBy: requestingUser.id,
@@ -84,7 +118,7 @@ const create = async (data, requestingUser) => {
     );
     const duplicate = await queries.findRecentDuplicate(
       {
-        amount: parseFloat(data.amount),
+        amount: guardAmount,
         categoryId: data.category_id || null,
         expenseDate: data.expense_date,
         createdBy: requestingUser.id,
@@ -95,18 +129,18 @@ const create = async (data, requestingUser) => {
       throw {
         status: 409,
         message:
-          "Ya existe un gasto idéntico registrado en los últimos 30 segundos. Verificá antes de reintentar.",
+          'Ya existe un gasto idéntico registrado en los últimos 30 segundos. Verificá antes de reintentar.',
       };
 
     // COMPANY: el gasto sale de Caja General, sin pasar por la caja operativa.
     // insertMovementWithBalance valida current_balance >= 0 (409 INSUFFICIENT_BALANCE).
-    if (source === "COMPANY") {
+    if (source === 'COMPANY') {
       const account = await cashAccountsQueries.findGeneralCashAccount(client);
       if (!account)
         throw {
           status: 409,
-          message: "No existe una Caja General activa.",
-          code: "NO_GENERAL_CASH_ACCOUNT",
+          message: 'No existe una Caja General activa.',
+          code: 'NO_GENERAL_CASH_ACCOUNT',
         };
 
       const expense = await queries.create(
@@ -121,16 +155,13 @@ const create = async (data, requestingUser) => {
 
       await cashAccountsService.insertMovementWithBalance(client, {
         cashAccountId: account.id,
-        movementType: "EXPENSE",
-        direction: "OUT",
+        movementType: 'EXPENSE',
+        direction: 'OUT',
         amount: parseFloat(data.amount),
         // Sale del medio declarado en el gasto (#93).
-        ...cashAccountsService.splitByMethod(
-          data.payment_method,
-          parseFloat(data.amount),
-        ),
+        ...cashAccountsService.splitByMethod(data.payment_method, parseFloat(data.amount)),
         description: data.description,
-        referenceType: "EXPENSE",
+        referenceType: 'EXPENSE',
         referenceId: expense.id,
         createdBy: requestingUser.id,
       });
@@ -139,45 +170,18 @@ const create = async (data, requestingUser) => {
     }
 
     // DAILY (default): V4.3, imputar a la caja activa de la jornada.
-    const activeSession =
-      await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
+    const activeSession = await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
     if (!activeSession)
       throw {
         status: 409,
-        message:
-          "No hay caja operativa abierta. Abrí una caja para registrar gastos.",
-        code: "NO_ACTIVE_SESSION",
+        message: 'No hay caja operativa abierta. Abrí una caja para registrar gastos.',
+        code: 'NO_ACTIVE_SESSION',
       };
 
-    if (data.payment_method === "TRANSFER") {
-      const totals = await cashSessionsQueries.computeSessionTotals(
-        activeSession.id,
-        client,
-      );
-      const availableTransfer = computeExpectedTransfer(totals);
-      if (parseFloat(data.amount) > availableTransfer) {
-        throw {
-          status: 409,
-          message: `El monto supera el saldo en transferencia de la caja (${availableTransfer.toFixed(2)}).`,
-          code: "INSUFFICIENT_TRANSFER",
-        };
-      }
-    }
-
-    if (data.payment_method === "CASH") {
-      const totals = await cashSessionsQueries.computeSessionTotals(
-        activeSession.id,
-        client,
-      );
-      const availableCash = computeAvailableCash(activeSession, totals);
-      if (parseFloat(data.amount) > availableCash) {
-        throw {
-          status: 409,
-          message: `El monto supera el efectivo disponible en caja ($${availableCash.toFixed(2)}).`,
-          code: "INSUFFICIENT_CASH",
-        };
-      }
-    }
+    await assertSessionFunds(client, activeSession, {
+      paymentMethod: data.payment_method,
+      amount: parseFloat(data.amount),
+    });
 
     return queries.create(
       buildExpensePayload(data, {
@@ -199,38 +203,76 @@ const create = async (data, requestingUser) => {
  * un gasto con cash_session_id ya queda cubierto por el estado de su sesión.
  */
 const assertExpenseMutable = async (expense) => {
-  if (expense.cash_session_id && expense.cash_session_status === "CLOSED")
+  if (expense.status === 'CANCELLED')
+    throw { status: 409, message: 'El gasto está anulado.', code: 'EXPENSE_CANCELLED' };
+  if (expense.cash_session_id && expense.cash_session_status === 'CLOSED')
     throw {
       status: 409,
-      message: "No se puede modificar un gasto cuya caja ya fue cerrada.",
+      message: 'No se puede modificar un gasto cuya caja ya fue cerrada.',
     };
-  if (expense.cash_session_id || expense.source === "COMPANY") return;
-  const closedLegacy = await queries.hasCashRegister(
-    expense.expense_date || expense.created_at,
-  );
+  // #171: la caja puede seguir PENDING_RECONCILIATION tras un cierre forzado,
+  // pero su jornada CLOSED/AUDITED ya no acepta movimientos de dinero.
+  if (expense.cash_session_id && ['CLOSED', 'AUDITED'].includes(expense.business_day_status))
+    throw {
+      status: 409,
+      message: `La jornada de la caja de este gasto está ${expense.business_day_status}: no se puede modificar.`,
+      code: 'BUSINESS_DAY_CLOSED',
+    };
+  if (expense.cash_session_id || expense.source === 'COMPANY') return;
+  const closedLegacy = await queries.hasCashRegister(expense.expense_date || expense.created_at);
   if (closedLegacy)
     throw {
       status: 409,
-      message:
-        "No se puede modificar un gasto que ya fue incluido en un cierre de caja.",
+      message: 'No se puede modificar un gasto que ya fue incluido en un cierre de caja.',
     };
 };
 
 /**
- * Issue #50: compensa en la Caja General la diferencia de monto de un gasto
- * COMPANY con un movimiento ADJUSTMENT (OUT si aumenta, IN si disminuye).
- * insertMovementWithBalance bloquea la cuenta y rechaza saldo negativo (409).
+ * Issue #50 + fix A: compensa en la Caja General la diferencia POR MEDIO entre
+ * lo que el gasto COMPANY tenía registrado y lo que pasa a tener, con
+ * movimientos ADJUSTMENT. Si cambia el medio, devuelve (IN) el medio viejo y
+ * descuenta (OUT) el nuevo; primero los IN para no rechazar un egreso que el
+ * propio reintegro cubre. insertMovementWithBalance bloquea la cuenta y
+ * rechaza saldo negativo (409).
  * @param {object} client - client transaccional
- * @param {{ expense: object, delta: number, description: string, userId: string, paymentMethod?: string }} params
- *   expense: gasto original bloqueado; delta: nuevo monto menos monto original;
- *   paymentMethod: medio del ajuste (default: el del gasto original).
+ * @param {{ expense: object, newAmount: number, newMethod?: string, description: string, userId: string }} params
+ *   expense: gasto original bloqueado; newAmount: monto final (0 al eliminar);
+ *   newMethod: medio final (default: el del gasto original).
  */
 const adjustCompanyLedger = async (
   client,
-  { expense, delta, description, userId, paymentMethod },
+  { expense, newAmount, newMethod, description, userId },
 ) => {
-  const amount = Number(Math.abs(delta).toFixed(2));
-  if (expense.source !== "COMPANY" || amount === 0) return;
+  if (expense.source !== 'COMPANY') return;
+
+  const oldSplit = cashAccountsService.splitByMethod(
+    expense.payment_method,
+    Number(expense.amount),
+  );
+  const newSplit = cashAccountsService.splitByMethod(
+    newMethod || expense.payment_method,
+    newAmount,
+  );
+  // delta > 0: sale más dinero de ese medio (OUT); delta < 0: vuelve (IN).
+  const deltas = {
+    amountCash: Number((newSplit.amountCash - oldSplit.amountCash).toFixed(2)),
+    amountTransfer: Number((newSplit.amountTransfer - oldSplit.amountTransfer).toFixed(2)),
+  };
+
+  const legs = ['IN', 'OUT']
+    .map((direction) => {
+      const pick = (d) => ((direction === 'OUT' ? d > 0 : d < 0) ? Math.abs(d) : 0);
+      const amountCash = pick(deltas.amountCash);
+      const amountTransfer = pick(deltas.amountTransfer);
+      return {
+        direction,
+        amountCash,
+        amountTransfer,
+        amount: Number((amountCash + amountTransfer).toFixed(2)),
+      };
+    })
+    .filter((leg) => leg.amount > 0);
+  if (legs.length === 0) return;
 
   const accountId =
     (await queries.findCompanyExpenseAccountId(expense.id, client)) ||
@@ -238,25 +280,21 @@ const adjustCompanyLedger = async (
   if (!accountId)
     throw {
       status: 409,
-      message: "No existe una Caja General activa.",
-      code: "NO_GENERAL_CASH_ACCOUNT",
+      message: 'No existe una Caja General activa.',
+      code: 'NO_GENERAL_CASH_ACCOUNT',
     };
 
-  await cashAccountsService.insertMovementWithBalance(client, {
-    cashAccountId: accountId,
-    movementType: "ADJUSTMENT",
-    direction: delta > 0 ? "OUT" : "IN",
-    amount,
-    // Todo movimiento declara su medio (#93): el egreso valida ese saldo.
-    ...cashAccountsService.splitByMethod(
-      paymentMethod || expense.payment_method,
-      amount,
-    ),
-    description,
-    referenceType: "EXPENSE",
-    referenceId: expense.id,
-    createdBy: userId,
-  });
+  for (const leg of legs) {
+    await cashAccountsService.insertMovementWithBalance(client, {
+      cashAccountId: accountId,
+      movementType: 'ADJUSTMENT',
+      ...leg,
+      description,
+      referenceType: 'EXPENSE',
+      referenceId: expense.id,
+      createdBy: userId,
+    });
+  }
 };
 
 /**
@@ -273,24 +311,35 @@ const update = async (id, data, requestingUser) => {
     if (!category)
       throw {
         status: 422,
-        message: "La categoría seleccionada no existe o está inactiva.",
+        message: 'La categoría seleccionada no existe o está inactiva.',
       };
   }
 
-  const { withTransaction } = require("../../utils/transaction");
+  const { withTransaction } = require('../../utils/transaction');
   return withTransaction(async (client) => {
     const expense = await queries.findById(id, client, { forUpdate: true });
-    if (!expense) throw { status: 404, message: "Gasto no encontrado." };
+    if (!expense) throw { status: 404, message: 'Gasto no encontrado.' };
 
     await assertExpenseMutable(expense);
 
     const amount = parseFloat(data.amount);
+
+    // Fix B: un gasto DAILY editado revalida el saldo de su caja.
+    if (expense.source !== 'COMPANY' && expense.cash_session_id) {
+      const session = await cashSessionsQueries.lockAndGetById(client, expense.cash_session_id);
+      await assertSessionFunds(client, session, {
+        paymentMethod: data.payment_method,
+        amount,
+        ownAmount: expense.payment_method === data.payment_method ? Number(expense.amount) : 0,
+      });
+    }
+
     await adjustCompanyLedger(client, {
       expense,
-      delta: amount - expense.amount,
+      newAmount: amount,
+      newMethod: data.payment_method,
       description: `Ajuste por edición de gasto: ${data.description}`,
       userId: requestingUser.id,
-      paymentMethod: data.payment_method,
     });
 
     return queries.update(
@@ -309,28 +358,51 @@ const update = async (id, data, requestingUser) => {
 };
 
 /**
- * Elimina un gasto. Si es COMPANY, devuelve su monto a la Caja General en la
- * misma transacción.
+ * Anula un gasto (baja lógica, #172): la fila queda con status CANCELLED, quién,
+ * cuándo y el motivo. Si es COMPANY, devuelve su monto a la Caja General en la
+ * misma transacción; el ADJUSTMENT sigue apuntando a un gasto que existe.
  * @param {string} id
+ * @param {{ reason: string }} data
  * @param {{ id: string }} requestingUser
+ * @returns {Promise<object>} El gasto anulado.
  */
-const remove = async (id, requestingUser) => {
-  const { withTransaction } = require("../../utils/transaction");
+const cancel = async (id, data, requestingUser) => {
+  // El validador ya exige el motivo (3 a 255 caracteres, recortado).
+  const reason = data.reason;
+
+  const { withTransaction } = require('../../utils/transaction');
   await withTransaction(async (client) => {
-    const expense = await queries.findById(id, client, { forUpdate: true });
-    if (!expense) throw { status: 404, message: "Gasto no encontrado." };
+    let expense = await queries.findById(id, client, { forUpdate: true });
+    if (!expense) throw { status: 404, message: 'Gasto no encontrado.' };
 
     await assertExpenseMutable(expense);
 
+    // #179: bloquea la caja (mismo orden que el cierre: caja → jornada) y
+    // revalida con datos frescos; sin el lock, un cierre concurrente podía
+    // declarar el arqueo mientras se anulaba el gasto.
+    if (expense.cash_session_id) {
+      await cashSessionsQueries.lockAndGetById(client, expense.cash_session_id);
+      expense = await queries.findById(id, client);
+      await assertExpenseMutable(expense);
+      if (expense.cash_session_status === 'PENDING_RECONCILIATION')
+        throw {
+          status: 409,
+          message: 'La caja de este gasto ya tiene el arqueo declarado: no se puede anular.',
+          code: 'CASH_SESSION_NOT_OPEN',
+        };
+    }
+
     await adjustCompanyLedger(client, {
       expense,
-      delta: -expense.amount,
-      description: `Ajuste por eliminación de gasto: ${expense.description}`,
+      newAmount: 0,
+      description: `Ajuste por anulación de gasto: ${expense.description} (${reason})`,
       userId: requestingUser.id,
     });
 
-    await queries.remove(id, client);
+    const ok = await queries.cancel(id, { cancelledBy: requestingUser.id, reason }, client);
+    if (!ok) throw { status: 409, message: 'El gasto está anulado.', code: 'EXPENSE_CANCELLED' };
   });
+  return queries.findById(id);
 };
 
-module.exports = { getAll, getById, create, update, remove };
+module.exports = { getAll, getById, create, update, cancel };

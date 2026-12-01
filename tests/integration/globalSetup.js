@@ -108,6 +108,16 @@ module.exports = async (globalConfig) => {
     password: process.env.DB_PASSWORD,
   });
   try {
+    // Bases descartables que idempotent-setup.test.js deja de corridas
+    // anteriores (no las borra al terminar para no cortar conexiones, #162).
+    // Acá todavía no hay ningún test conectado.
+    const leftovers = await admin.query(
+      String.raw`SELECT datname FROM pg_database WHERE datname LIKE 'p27\_setup\_%\_test'`,
+    );
+    for (const { datname } of leftovers.rows) {
+      await admin.query(`DROP DATABASE IF EXISTS "${datname}" WITH (FORCE)`);
+    }
+
     for (let id = 1; id <= workers; id++) {
       const name = workerDbName(process.env.DB_NAME, id);
       await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);

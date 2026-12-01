@@ -1,18 +1,18 @@
-const { randomUUID } = require("crypto");
-const pool = require("../../config/db");
-const queries = require("./credits.queries");
-const irQueries = require("../interestRates/interestRates.queries");
-const prQueries = require("../productRates/productRates.queries");
-const puQueries = require("../productUnits/productUnits.queries");
-const usersQueries = require("../users/users.queries");
-const { getValue } = require("../systemConfig/systemConfig.queries");
-const { getGraceDays } = require("../systemConfig/graceDays");
-const { withTransaction } = require("../../utils/transaction");
-const { localDate } = require("../../utils/date");
-const businessDaysService = require("../businessDays/businessDays.service");
-const paymentsService = require("../payments/payments.service");
-const notificationsService = require("../notifications/notifications.service");
-const notificationsQueries = require("../notifications/notifications.queries");
+const { randomUUID } = require('crypto');
+const pool = require('../../config/db');
+const queries = require('./credits.queries');
+const irQueries = require('../interestRates/interestRates.queries');
+const prQueries = require('../productRates/productRates.queries');
+const puQueries = require('../productUnits/productUnits.queries');
+const usersQueries = require('../users/users.queries');
+const { getValue } = require('../systemConfig/systemConfig.queries');
+const { getGraceDays } = require('../systemConfig/graceDays');
+const { withTransaction } = require('../../utils/transaction');
+const { localDate } = require('../../utils/date');
+const businessDaysService = require('../businessDays/businessDays.service');
+const paymentsService = require('../payments/payments.service');
+const notificationsService = require('../notifications/notifications.service');
+const notificationsQueries = require('../notifications/notifications.queries');
 const {
   getInstallmentAmount,
   getTotalToReturn,
@@ -23,22 +23,13 @@ const {
   getProductInstallmentContribution,
   buildScheduleAmounts,
   buildSaleScheduleAmounts,
-} = require("../../utils/creditCalculator");
-const {
-  round2,
-  toCents,
-  fromCents,
-  parseMoneyInput,
-} = require("../../utils/money");
-const {
-  moveToNextBusinessDay,
-  getActiveHolidayKeysInRange,
-} = require("../../utils/businessDay");
+} = require('../../utils/creditCalculator');
+const { round2, toCents, fromCents, parseMoneyInput } = require('../../utils/money');
+const { moveToNextBusinessDay, getActiveHolidayKeysInRange } = require('../../utils/businessDay');
 
 const { getActiveJornadaDate } = businessDaysService;
 
-const hasValue = (v) =>
-  v !== undefined && v !== null && String(v).trim() !== "";
+const hasValue = (v) => v !== undefined && v !== null && String(v).trim() !== '';
 
 /**
  * Normaliza un ingreso inicial persistido en credits aceptando formato legacy o split.
@@ -51,21 +42,21 @@ const normalizeCreditIntake = ({ total, cash, transfer, method }) => {
     const amount = round2(amountCash + amountTransfer);
     const paymentMethod =
       amountCash > 0 && amountTransfer > 0
-        ? "MIXED"
+        ? 'MIXED'
         : amountTransfer > 0
-          ? "TRANSFER"
+          ? 'TRANSFER'
           : amount > 0
-            ? "CASH"
+            ? 'CASH'
             : null;
     return { amount, amountCash, amountTransfer, paymentMethod };
   }
 
   const amount = round2(parseFloat(total || 0));
-  const paymentMethod = amount > 0 ? method || "CASH" : null;
+  const paymentMethod = amount > 0 ? method || 'CASH' : null;
   return {
     amount,
-    amountCash: paymentMethod === "CASH" ? amount : 0,
-    amountTransfer: paymentMethod === "TRANSFER" ? amount : 0,
+    amountCash: paymentMethod === 'CASH' ? amount : 0,
+    amountTransfer: paymentMethod === 'TRANSFER' ? amount : 0,
     paymentMethod,
   };
 };
@@ -73,19 +64,14 @@ const normalizeCreditIntake = ({ total, cash, transfer, method }) => {
 /**
  * Ajusta un desglose declarado al monto final calculado o bloquea inconsistencias.
  */
-const resolveStoredSplitForFinalAmount = ({
-  amount,
-  cash,
-  transfer,
-  method,
-}) => {
+const resolveStoredSplitForFinalAmount = ({ amount, cash, transfer, method }) => {
   const finalAmount = round2(parseFloat(amount || 0));
   const hasSplit = parseFloat(cash || 0) > 0 || parseFloat(transfer || 0) > 0;
   if (!hasSplit) {
-    const paymentMethod = method || "CASH";
+    const paymentMethod = method || 'CASH';
     return {
-      amountCash: paymentMethod === "CASH" ? finalAmount : 0,
-      amountTransfer: paymentMethod === "TRANSFER" ? finalAmount : 0,
+      amountCash: paymentMethod === 'CASH' ? finalAmount : 0,
+      amountTransfer: paymentMethod === 'TRANSFER' ? finalAmount : 0,
       paymentMethod,
     };
   }
@@ -97,18 +83,14 @@ const resolveStoredSplitForFinalAmount = ({
     throw {
       status: 409,
       message:
-        "El desglose de cuotas adelantadas no coincide con el total calculado al aprobar. Revisá las condiciones o la pre-operación.",
+        'El desglose de cuotas adelantadas no coincide con el total calculado al aprobar. Revisá las condiciones o la pre-operación.',
     };
   }
   return {
     amountCash,
     amountTransfer,
     paymentMethod:
-      amountCash > 0 && amountTransfer > 0
-        ? "MIXED"
-        : amountTransfer > 0
-          ? "TRANSFER"
-          : "CASH",
+      amountCash > 0 && amountTransfer > 0 ? 'MIXED' : amountTransfer > 0 ? 'TRANSFER' : 'CASH',
   };
 };
 
@@ -131,11 +113,8 @@ const getFinancedAmount = (totalAmount, downPayment = 0) => {
  * @returns {object|null} Crédito enriquecido para respuesta.
  */
 const decorateSaleCredit = (credit) => {
-  if (!credit || credit.type !== "SALE") return credit;
-  credit.financed_amount = getFinancedAmount(
-    credit.total_amount,
-    credit.down_payment,
-  );
+  if (!credit || credit.type !== 'SALE') return credit;
+  credit.financed_amount = getFinancedAmount(credit.total_amount, credit.down_payment);
   return credit;
 };
 
@@ -157,13 +136,10 @@ const toApiDate = (date) => localDate(date);
 const applyBusinessDayRuleToDueDates = async (baseDueDates, frequency) => {
   if (!baseDueDates.length) return [];
   // DIARIA no aplica corrimiento hábil: días corridos, sin solapamiento.
-  if (frequency === "DAILY") return baseDueDates;
+  if (frequency === 'DAILY') return baseDueDates;
   const holidayKeys = await getActiveHolidayKeysInRange(
     baseDueDates[0],
-    new Date(
-      baseDueDates[baseDueDates.length - 1].getTime() +
-        10 * 24 * 60 * 60 * 1000,
-    ),
+    new Date(baseDueDates[baseDueDates.length - 1].getTime() + 10 * 24 * 60 * 60 * 1000),
   );
   return adjustDueDatesWithBusinessDayRule(baseDueDates, (date) =>
     moveToNextBusinessDay(date, holidayKeys),
@@ -186,15 +162,8 @@ const buildSimulationSchedule = async ({
   const count = parseInt(installmentsCount || 0);
   if (count <= 0 || installmentAmount <= 0) return [];
 
-  const baseDueDates = getDueDatesFromFirstPayment(
-    firstPaymentDate,
-    count,
-    paymentFrequency,
-  );
-  const dueDates = await applyBusinessDayRuleToDueDates(
-    baseDueDates,
-    paymentFrequency,
-  );
+  const baseDueDates = getDueDatesFromFirstPayment(firstPaymentDate, count, paymentFrequency);
+  const dueDates = await applyBusinessDayRuleToDueDates(baseDueDates, paymentFrequency);
   // Montos en centavos: la suma del capital es exactamente el financiado.
   const amounts = buildScheduleAmounts({
     financedAmount,
@@ -224,15 +193,8 @@ const buildSaleSimulationSchedule = async ({
   const count = parseInt(installmentsCount || 0);
   if (count <= 0) return [];
 
-  const baseDueDates = getDueDatesFromFirstPayment(
-    firstPaymentDate,
-    count,
-    paymentFrequency,
-  );
-  const dueDates = await applyBusinessDayRuleToDueDates(
-    baseDueDates,
-    paymentFrequency,
-  );
+  const baseDueDates = getDueDatesFromFirstPayment(firstPaymentDate, count, paymentFrequency);
+  const dueDates = await applyBusinessDayRuleToDueDates(baseDueDates, paymentFrequency);
 
   // Montos en centavos: capital exacto por línea e interés nunca negativo.
   const amounts = buildSaleScheduleAmounts(groups, dueDates.length);
@@ -263,7 +225,7 @@ const buildSaleSimulationSchedule = async ({
  */
 const sanitizeCredit = (credit) => {
   if (!credit) return credit;
-  if (credit.type === "LOAN") {
+  if (credit.type === 'LOAN') {
     delete credit.down_payment;
     delete credit.down_payment_method;
     delete credit.down_payment_cash;
@@ -275,7 +237,7 @@ const sanitizeCredit = (credit) => {
     delete credit.prepaid_installments_transfer;
     delete credit.prepaid_installments_transfer_reference;
   }
-  if (credit.type === "SALE") {
+  if (credit.type === 'SALE') {
     delete credit.interest_rate;
   }
   return decorateSaleCredit(credit);
@@ -292,19 +254,16 @@ const _notifyApprovalRequest = async (credit, creditType) => {
   try {
     const adminIds = await notificationsQueries.getActiveAdminUserIds();
     await notificationsService.notify({
-      type: "APPROVAL_REQUEST",
-      title: "Nueva solicitud de aprobación",
+      type: 'APPROVAL_REQUEST',
+      title: 'Nueva solicitud de aprobación',
       message: `Se generó una nueva operación de tipo ${creditType} pendiente de aprobación (ID: ${credit.id}).`,
       targetUserIds: adminIds,
-      channels: ["push"],
-      entityType: "credit",
+      channels: ['push'],
+      entityType: 'credit',
       entityId: credit.id,
     });
   } catch (err) {
-    console.error(
-      "🔴  [notifications] Falló el hook de APPROVAL_REQUEST (crédito):",
-      err,
-    );
+    console.error('🔴  [notifications] Falló el hook de APPROVAL_REQUEST (crédito):', err);
   }
 };
 
@@ -326,11 +285,10 @@ const getAll = async (filters) => {
  */
 const assertCreditVisible = async (creditId, requestingUser) => {
   // Falla cerrado: sin usuario no hay alcance que evaluar.
-  if (!requestingUser?.role)
-    throw { status: 404, message: "Crédito no encontrado." };
-  if (requestingUser.role !== "COLLECTOR") return;
+  if (!requestingUser?.role) throw { status: 404, message: 'Crédito no encontrado.' };
+  if (requestingUser.role !== 'COLLECTOR') return;
   if (!(await queries.isVisibleToCollector(creditId, requestingUser.id)))
-    throw { status: 404, message: "Crédito no encontrado." };
+    throw { status: 404, message: 'Crédito no encontrado.' };
 };
 
 /**
@@ -341,7 +299,7 @@ const assertCreditVisible = async (creditId, requestingUser) => {
 const getById = async (id, requestingUser) => {
   await assertCreditVisible(id, requestingUser);
   const credit = await queries.findById(id);
-  if (!credit) throw { status: 404, message: "Crédito no encontrado." };
+  if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
   const chain = await queries.getRefinancingChain(id);
   credit.refinancing_chain = chain;
   return sanitizeCredit(credit);
@@ -355,25 +313,23 @@ const getById = async (id, requestingUser) => {
  * @returns {Promise<object>} Crédito pendiente listo para aprobación.
  */
 const create = async (data, requestingUser) => {
-  const customerCheck = await pool.query(
-    `SELECT id, status FROM customers WHERE id = $1`,
-    [data.customer_id],
-  );
-  if (!customerCheck.rows.length)
-    throw { status: 404, message: "Cliente no encontrado." };
-  if (customerCheck.rows[0].status !== "ACTIVE")
+  const customerCheck = await pool.query(`SELECT id, status FROM customers WHERE id = $1`, [
+    data.customer_id,
+  ]);
+  if (!customerCheck.rows.length) throw { status: 404, message: 'Cliente no encontrado.' };
+  if (customerCheck.rows[0].status !== 'ACTIVE')
     throw {
       status: 409,
-      message: "No se puede generar una operación para un cliente inactivo.",
+      message: 'No se puede generar una operación para un cliente inactivo.',
     };
 
   // ── LOAN ─────────────────────────────────────────────────────
-  if (data.type === "LOAN") {
+  if (data.type === 'LOAN') {
     const credit = await withTransaction(async (client) => {
       const newCredit = await queries.create(client, {
         customer_id: data.customer_id,
         created_by: requestingUser.id,
-        type: "LOAN",
+        type: 'LOAN',
         total_amount: data.total_amount,
         down_payment: 0,
         installments_count: data.installments_count,
@@ -393,7 +349,7 @@ const create = async (data, requestingUser) => {
       delete newCredit.prepaid_installments_transfer_reference;
       return newCredit;
     });
-    await _notifyApprovalRequest(credit, "LOAN");
+    await _notifyApprovalRequest(credit, 'LOAN');
     return credit;
   }
 
@@ -401,8 +357,7 @@ const create = async (data, requestingUser) => {
   if (!data.unit_ids || data.unit_ids.length === 0)
     throw {
       status: 400,
-      message:
-        "Las ventas a crédito deben incluir al menos una unidad de producto.",
+      message: 'Las ventas a crédito deben incluir al menos una unidad de producto.',
     };
 
   // Dedupe defensivo: si el frontend manda el mismo unitId dos veces, evita
@@ -412,7 +367,7 @@ const create = async (data, requestingUser) => {
   if (uniqueUnitIds.length !== data.unit_ids.length)
     throw {
       status: 400,
-      message: "No se pueden repetir unidades en una misma venta.",
+      message: 'No se pueden repetir unidades en una misma venta.',
     };
 
   const saleCredit = await withTransaction(async (client) => {
@@ -442,19 +397,18 @@ const create = async (data, requestingUser) => {
         [unitId],
       );
       const unit = unitRes.rows[0];
-      if (!unit)
-        throw { status: 404, message: `Unidad ${unitId} no encontrada.` };
-      if (unit.product_status !== "ACTIVE")
+      if (!unit) throw { status: 404, message: `Unidad ${unitId} no encontrada.` };
+      if (unit.product_status !== 'ACTIVE')
         throw {
           status: 409,
           message: `El producto "${unit.title}" no está activo.`,
         };
-      if (unit.variant_status !== "ACTIVE")
+      if (unit.variant_status !== 'ACTIVE')
         throw {
           status: 409,
           message: `La variante del producto "${unit.title}" no está activa.`,
         };
-      if (unit.status !== "AVAILABLE")
+      if (unit.status !== 'AVAILABLE')
         throw {
           status: 409,
           message: `La unidad "${unit.title}" (ID: ${unitId}) no está disponible (estado: ${unit.status}).`,
@@ -462,7 +416,7 @@ const create = async (data, requestingUser) => {
 
       // Verificar tasa para el producto padre de esta variante. La venta de
       // contado no se financia (no hay interés), así que NO requiere tasa.
-      if (data.payment_condition !== "CASH") {
+      if (data.payment_condition !== 'CASH') {
         const rateRecord = await prQueries.findActiveRate(
           unit.product_id,
           data.payment_frequency,
@@ -482,7 +436,7 @@ const create = async (data, requestingUser) => {
     }
 
     let creditData;
-    if (data.payment_condition === "CASH") {
+    if (data.payment_condition === 'CASH') {
       // ── Venta de CONTADO ─────────────────────────────────────────
       // El precio total se cobra de una vez al aprobar. El vendedor declara el
       // split (efectivo/transferencia/mixto) al crear, igual que en la venta
@@ -501,14 +455,14 @@ const create = async (data, requestingUser) => {
         throw {
           status: 400,
           message:
-            "El detalle de pago (efectivo/transferencia) no coincide con el total de la venta de contado.",
+            'El detalle de pago (efectivo/transferencia) no coincide con el total de la venta de contado.',
         };
 
       creditData = {
         customer_id: data.customer_id,
         created_by: requestingUser.id,
-        type: "SALE",
-        payment_condition: "CASH",
+        type: 'SALE',
+        payment_condition: 'CASH',
         total_amount: totalAmount,
         down_payment: 0,
         prepaid_installments: 0,
@@ -517,7 +471,7 @@ const create = async (data, requestingUser) => {
         prepaid_installments_transfer: saleSplit.amountTransfer,
         prepaid_installments_transfer_reference: data.transfer_reference || null,
         installments_count: 1,
-        payment_frequency: "WEEKLY",
+        payment_frequency: 'WEEKLY',
         first_payment_date: localDate(new Date()),
         notes: data.notes,
       };
@@ -543,34 +497,29 @@ const create = async (data, requestingUser) => {
       // persistir el método declarado en el alta para no perderlo antes de aprobar.
       const prepaidPaymentMethod =
         prepaidInstallments > 0
-          ? prepaidSplit.paymentMethod ||
-            data.prepaid_installments_method ||
-            "CASH"
+          ? prepaidSplit.paymentMethod || data.prepaid_installments_method || 'CASH'
           : prepaidSplit.paymentMethod;
       if (downPayment >= totalAmount)
         throw {
           status: 400,
-          message:
-            "El enganche no puede ser igual o mayor al monto total del crédito.",
+          message: 'El enganche no puede ser igual o mayor al monto total del crédito.',
         };
       if (prepaidInstallments >= data.installments_count)
         throw {
           status: 400,
-          message:
-            "Las cuotas adelantadas deben ser menores a la cantidad total de cuotas.",
+          message: 'Las cuotas adelantadas deben ser menores a la cantidad total de cuotas.',
         };
 
       creditData = {
         customer_id: data.customer_id,
         created_by: requestingUser.id,
-        type: "SALE",
+        type: 'SALE',
         total_amount: totalAmount,
         down_payment: downPayment,
         down_payment_method: downPaymentSplit.paymentMethod,
         down_payment_cash: downPaymentSplit.amountCash,
         down_payment_transfer: downPaymentSplit.amountTransfer,
-        down_payment_transfer_reference:
-          data.down_payment_transfer_reference || null,
+        down_payment_transfer_reference: data.down_payment_transfer_reference || null,
         prepaid_installments: prepaidInstallments,
         prepaid_installments_method: prepaidPaymentMethod,
         prepaid_installments_cash: prepaidSplit.amountCash,
@@ -591,18 +540,8 @@ const create = async (data, requestingUser) => {
     // razón la fila ya no está AVAILABLE, transitionStatus devuelve false y
     // abortamos con 409 (la transacción rollback libera todo lo previo).
     for (const unitId of uniqueUnitIds) {
-      await queries.createCreditUnit(
-        client,
-        credit.id,
-        unitId,
-        priceByUnit.get(unitId),
-      );
-      const reserved = await puQueries.transitionStatus(
-        client,
-        unitId,
-        "AVAILABLE",
-        "RESERVED",
-      );
+      await queries.createCreditUnit(client, credit.id, unitId, priceByUnit.get(unitId));
+      const reserved = await puQueries.transitionStatus(client, unitId, 'AVAILABLE', 'RESERVED');
       if (!reserved) {
         throw {
           status: 409,
@@ -613,7 +552,7 @@ const create = async (data, requestingUser) => {
 
     return sanitizeCredit(credit);
   });
-  await _notifyApprovalRequest(saleCredit, "SALE");
+  await _notifyApprovalRequest(saleCredit, 'SALE');
   return saleCredit;
 };
 
@@ -634,7 +573,7 @@ const simulate = async ({
   first_payment_date,
 }) => {
   // ── LOAN ─────────────────────────────────────────────────────
-  if (type === "LOAN") {
+  if (type === 'LOAN') {
     const amount = parseFloat(total_amount);
     const rateRecord = await irQueries.findActiveRate(
       payment_frequency,
@@ -644,16 +583,11 @@ const simulate = async ({
     if (!rateRecord)
       throw {
         status: 404,
-        message:
-          "No existe una tasa configurada para esta combinación y monto.",
+        message: 'No existe una tasa configurada para esta combinación y monto.',
       };
 
     const coef = parseFloat(rateRecord.rate);
-    const installmentAmount = getInstallmentAmount(
-      amount,
-      coef,
-      installments_count,
-    );
+    const installmentAmount = getInstallmentAmount(amount, coef, installments_count);
     const totalToReturn = getTotalToReturn(amount, coef, installments_count);
     return {
       type,
@@ -663,17 +597,11 @@ const simulate = async ({
       rate: coef,
       installment_amount: installmentAmount,
       total_to_return: totalToReturn,
-      interest_amount: Math.max(
-        0,
-        round2(totalToReturn - amount),
-      ),
+      interest_amount: Math.max(0, round2(totalToReturn - amount)),
       summary: {
         financed_amount: amount,
         down_payment: 0,
-        interest_amount: Math.max(
-          0,
-          round2(totalToReturn - amount),
-        ),
+        interest_amount: Math.max(0, round2(totalToReturn - amount)),
       },
       schedule: await buildSimulationSchedule({
         financedAmount: amount,
@@ -683,7 +611,7 @@ const simulate = async ({
         firstPaymentDate: first_payment_date,
         totalToReturn,
       }),
-      note: "Los valores son orientativos. La operación queda sujeta a aprobación.",
+      note: 'Los valores son orientativos. La operación queda sujeta a aprobación.',
     };
   }
 
@@ -707,20 +635,18 @@ const simulate = async ({
         status: 404,
         message: `Variante ${item.variant_id} no encontrada.`,
       };
-    if (v.product_status !== "ACTIVE")
+    if (v.product_status !== 'ACTIVE')
       throw {
         status: 409,
         message: `El producto "${v.title}" no está disponible.`,
       };
-    if (v.variant_status !== "ACTIVE")
+    if (v.variant_status !== 'ACTIVE')
       throw {
         status: 409,
         message: `La variante de "${v.title}" no está activa.`,
       };
 
-    const lineInstallmentsCount = parseInt(
-      item.installments_count || installments_count,
-    );
+    const lineInstallmentsCount = parseInt(item.installments_count || installments_count);
     const rateRecord = await prQueries.findActiveRate(
       v.product_id,
       payment_frequency,
@@ -755,8 +681,7 @@ const simulate = async ({
   if (downPayment >= totalBase)
     throw {
       status: 400,
-      message:
-        "El enganche no puede ser igual o mayor al monto total del crédito.",
+      message: 'El enganche no puede ser igual o mayor al monto total del crédito.',
     };
 
   const capitalRatio = downPayment > 0 ? financedAmount / totalBase : 1;
@@ -784,13 +709,9 @@ const simulate = async ({
     paymentFrequency: payment_frequency,
     firstPaymentDate: first_payment_date,
   });
-  const scheduledTotal =
-    fromCents(schedule.reduce((acc, row) => acc + toCents(row.amount), 0));
+  const scheduledTotal = fromCents(schedule.reduce((acc, row) => acc + toCents(row.amount), 0));
   const totalToReturn = round2(scheduledTotal + downPayment);
-  const interestAmount = Math.max(
-    0,
-    round2(totalToReturn - totalBase),
-  );
+  const interestAmount = Math.max(0, round2(totalToReturn - totalBase));
 
   const result = {
     type,
@@ -807,7 +728,7 @@ const simulate = async ({
     },
     schedule,
     items: groups,
-    note: "Los valores son orientativos. La operación queda sujeta a aprobación.",
+    note: 'Los valores son orientativos. La operación queda sujeta a aprobación.',
   };
 
   if (downPayment > 0) {
@@ -829,22 +750,19 @@ const simulate = async ({
  */
 const approve = async (id, adminId, newInstallmentsCount) => {
   const credit = await queries.findById(id);
-  if (!credit) throw { status: 404, message: "Crédito no encontrado." };
-  if (credit.status !== "PENDING_APPROVAL")
+  if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
+  if (credit.status !== 'PENDING_APPROVAL')
     throw {
       status: 409,
-      message:
-        "Solo se pueden aprobar créditos en estado PENDIENTE DE APROBACIÓN.",
+      message: 'Solo se pueden aprobar créditos en estado PENDIENTE DE APROBACIÓN.',
     };
 
   const installmentsCount = newInstallmentsCount || credit.installments_count;
-  const commissionRate = parseFloat(
-    (await getValue("commission_rate")) || "0.08",
-  );
+  const commissionRate = parseFloat((await getValue('commission_rate')) || '0.08');
   const { week_start, week_end } = getWeekBounds();
 
   // ── LOAN ─────────────────────────────────────────────────────
-  if (credit.type === "LOAN") {
+  if (credit.type === 'LOAN') {
     const rateRecord = await irQueries.findActiveRate(
       credit.payment_frequency,
       installmentsCount,
@@ -853,8 +771,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
     if (!rateRecord)
       throw {
         status: 409,
-        message:
-          "No existe tasa de interés activa para esta combinación y monto.",
+        message: 'No existe tasa de interés activa para esta combinación y monto.',
       };
 
     const installmentAmount = getInstallmentAmount(
@@ -870,41 +787,31 @@ const approve = async (id, adminId, newInstallmentsCount) => {
       installmentsCount,
       credit.payment_frequency,
     );
-    const dueDates = await applyBusinessDayRuleToDueDates(
-      baseDueDates,
-      credit.payment_frequency,
-    );
+    const dueDates = await applyBusinessDayRuleToDueDates(baseDueDates, credit.payment_frequency);
 
     await withTransaction(async (client) => {
-      const cashSessionsQueries = require("../cashSessions/cashSessions.queries");
-      const {
-        computeAvailableCash,
-      } = require("../cashSessions/cashSessions.calculations");
+      const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
+      const { computeAvailableCash } = require('../cashSessions/cashSessions.calculations');
 
       // El préstamo se entrega en efectivo al cliente al aprobarlo: requiere
       // caja operativa activa de la jornada (rama DAILY — la única implementada
       // por ahora; ver disbursement_source en migración 044).
-      const activeSession =
-        await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
+      const activeSession = await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
       if (!activeSession)
         throw {
           status: 409,
-          message:
-            "No hay caja operativa abierta. Abrí una caja para aprobar un préstamo.",
-          code: "NO_ACTIVE_SESSION",
+          message: 'No hay caja operativa abierta. Abrí una caja para aprobar un préstamo.',
+          code: 'NO_ACTIVE_SESSION',
         };
 
-      const totals = await cashSessionsQueries.computeSessionTotals(
-        activeSession.id,
-        client,
-      );
+      const totals = await cashSessionsQueries.computeSessionTotals(activeSession.id, client);
       const availableCash = computeAvailableCash(activeSession, totals);
       const loanAmount = parseFloat(credit.total_amount);
       if (loanAmount > availableCash) {
         throw {
           status: 409,
           message: `El monto del préstamo supera el efectivo disponible en caja ($${availableCash.toFixed(2)}).`,
-          code: "INSUFFICIENT_CASH",
+          code: 'INSUFFICIENT_CASH',
         };
       }
 
@@ -934,12 +841,12 @@ const approve = async (id, adminId, newInstallmentsCount) => {
   // mecanismo de cuotas prepagas. Stock y comisión idénticos a la venta
   // financiada. El resto del flujo financiero (cuotas reales, cobranzas, mora,
   // tasas) queda fuera por el estado SETTLED + cuota PAID, sin tocarse.
-  if (credit.payment_condition === "CASH") {
+  if (credit.payment_condition === 'CASH') {
     const creditUnits = await queries.findCreditUnits(id);
     if (!creditUnits.length)
-      throw { status: 409, message: "El crédito no tiene unidades asociadas." };
+      throw { status: 409, message: 'El crédito no tiene unidades asociadas.' };
     for (const u of creditUnits) {
-      if (u.unit_status !== "RESERVED")
+      if (u.unit_status !== 'RESERVED')
         throw {
           status: 409,
           message: `La unidad del producto "${u.title}" ya no está disponible (estado: ${u.unit_status}).`,
@@ -957,15 +864,14 @@ const approve = async (id, adminId, newInstallmentsCount) => {
     });
 
     await withTransaction(async (client) => {
-      const cashSessionsQueries = require("../cashSessions/cashSessions.queries");
-      const activeSession =
-        await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
+      const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
+      const activeSession = await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
       if (!activeSession)
         throw {
           status: 409,
           message:
-            "No hay caja operativa abierta. Abrí una caja para aprobar una venta de contado.",
-          code: "NO_ACTIVE_SESSION",
+            'No hay caja operativa abierta. Abrí una caja para aprobar una venta de contado.',
+          code: 'NO_ACTIVE_SESSION',
         };
 
       // Aprobar sin tasa, con una única cuota.
@@ -993,8 +899,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
         })),
         amountCash: saleSplit.amountCash,
         amountTransfer: saleSplit.amountTransfer,
-        transferReference:
-          credit.prepaid_installments_transfer_reference || null,
+        transferReference: credit.prepaid_installments_transfer_reference || null,
         adminId,
         cashSessionId: activeSession.id,
         batchId,
@@ -1002,7 +907,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
 
       // Unidades vendidas.
       const unitIds = creditUnits.map((u) => u.unit_id);
-      await puQueries.updateStatusBulk(client, unitIds, "SOLD");
+      await puQueries.updateStatusBulk(client, unitIds, 'SOLD');
 
       // Comisión: igual que la venta financiada (total × tasa de comisión).
       if (credit.created_by) {
@@ -1027,7 +932,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
   // ── SALE ─────────────────────────────────────────────────────
   const creditUnits = await queries.findCreditUnits(id);
   if (!creditUnits.length)
-    throw { status: 409, message: "El crédito no tiene unidades asociadas." };
+    throw { status: 409, message: 'El crédito no tiene unidades asociadas.' };
 
   const downPayment = parseFloat(credit.down_payment || 0);
   const totalBase = parseFloat(credit.total_amount);
@@ -1035,7 +940,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
   const capitalRatio = downPayment > 0 ? financedAmount / totalBase : 1;
 
   for (const u of creditUnits) {
-    if (u.unit_status !== "RESERVED")
+    if (u.unit_status !== 'RESERVED')
       throw {
         status: 409,
         message: `La unidad del producto "${u.title}" ya no está disponible (estado: ${u.unit_status}).`,
@@ -1071,11 +976,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
   let totalInstallment = 0;
   for (const g of productGroups.values()) {
     const netLine = g.lineTotal * capitalRatio;
-    totalInstallment += getProductInstallmentContribution(
-      netLine,
-      g.rate,
-      installmentsCount,
-    );
+    totalInstallment += getProductInstallmentContribution(netLine, g.rate, installmentsCount);
   }
 
   // Ancla del cronograma: si el credito tiene first_payment_date persistido
@@ -1086,10 +987,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
     installmentsCount,
     credit.payment_frequency,
   );
-  const dueDates = await applyBusinessDayRuleToDueDates(
-    baseDueDates,
-    credit.payment_frequency,
-  );
+  const dueDates = await applyBusinessDayRuleToDueDates(baseDueDates, credit.payment_frequency);
   const registerDate = await getActiveJornadaDate();
 
   // V4.3: si el crédito implica un movimiento de caja (downPayment o prepaid),
@@ -1099,15 +997,14 @@ const approve = async (id, adminId, newInstallmentsCount) => {
   await withTransaction(async (client) => {
     let activeCashSessionId = null;
     if (needsActiveSession) {
-      const cashSessionsQueries = require("../cashSessions/cashSessions.queries");
-      const activeSession =
-        await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
+      const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
+      const activeSession = await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
       if (!activeSession)
         throw {
           status: 409,
           message:
-            "No hay caja operativa abierta. Abrí una caja para aprobar un crédito con enganche o cuotas adelantadas.",
-          code: "NO_ACTIVE_SESSION",
+            'No hay caja operativa abierta. Abrí una caja para aprobar un crédito con enganche o cuotas adelantadas.',
+          code: 'NO_ACTIVE_SESSION',
         };
       activeCashSessionId = activeSession.id;
     }
@@ -1135,9 +1032,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
       const prepaidInstallments = generatedInstallments
         .filter((i) => i.installment_number <= n)
         .map((i) => ({ id: i.id, amountDue: i.amount_due }));
-      const prepaidTotal = round2(
-        prepaidInstallments.reduce((sum, i) => sum + i.amountDue, 0),
-      );
+      const prepaidTotal = round2(prepaidInstallments.reduce((sum, i) => sum + i.amountDue, 0));
       const prepaidSplit = resolveStoredSplitForFinalAmount({
         amount: prepaidTotal,
         cash: credit.prepaid_installments_cash,
@@ -1156,8 +1051,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
         installments: prepaidInstallments,
         amountCash: prepaidSplit.amountCash,
         amountTransfer: prepaidSplit.amountTransfer,
-        transferReference:
-          credit.prepaid_installments_transfer_reference || null,
+        transferReference: credit.prepaid_installments_transfer_reference || null,
         adminId,
         cashSessionId: activeCashSessionId,
         batchId,
@@ -1176,7 +1070,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
       // hay adelanto, las cuotas restantes ocupan los huecos liberados.
       // GREATEST(baseDueDate, CURRENT_DATE) del helper protege si el approve
       // ocurre despues de first_payment_date (fecha en el pasado).
-      const paymentsQueries = require("../payments/payments.queries");
+      const paymentsQueries = require('../payments/payments.queries');
       await paymentsQueries.shiftInstallmentDates(
         client,
         id,
@@ -1186,16 +1080,16 @@ const approve = async (id, adminId, newInstallmentsCount) => {
     }
 
     const unitIds = creditUnits.map((u) => u.unit_id);
-    await puQueries.updateStatusBulk(client, unitIds, "SOLD");
+    await puQueries.updateStatusBulk(client, unitIds, 'SOLD');
 
     if (downPayment > 0) {
       const downPaymentMethod =
         parseFloat(credit.down_payment_cash || 0) > 0 &&
         parseFloat(credit.down_payment_transfer || 0) > 0
-          ? "MIXED"
+          ? 'MIXED'
           : parseFloat(credit.down_payment_transfer || 0) > 0
-            ? "TRANSFER"
-            : credit.down_payment_method || "CASH";
+            ? 'TRANSFER'
+            : credit.down_payment_method || 'CASH';
       await queries.createDownPayment(client, {
         creditId: id,
         amount: downPayment,
@@ -1203,14 +1097,14 @@ const approve = async (id, adminId, newInstallmentsCount) => {
           parseFloat(credit.down_payment_cash || 0) > 0 ||
           parseFloat(credit.down_payment_transfer || 0) > 0
             ? credit.down_payment_cash
-            : downPaymentMethod === "CASH"
+            : downPaymentMethod === 'CASH'
               ? downPayment
               : 0,
         amountTransfer:
           parseFloat(credit.down_payment_cash || 0) > 0 ||
           parseFloat(credit.down_payment_transfer || 0) > 0
             ? credit.down_payment_transfer
-            : downPaymentMethod === "TRANSFER"
+            : downPaymentMethod === 'TRANSFER'
               ? downPayment
               : 0,
         paymentMethod: downPaymentMethod,
@@ -1249,22 +1143,22 @@ const approve = async (id, adminId, newInstallmentsCount) => {
  */
 const changeSeller = async (creditId, sellerId, _adminId) => {
   const credit = await queries.findById(creditId);
-  if (!credit) throw { status: 404, message: "Crédito no encontrado." };
-  if (credit.status !== "PENDING_APPROVAL")
+  if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
+  if (credit.status !== 'PENDING_APPROVAL')
     throw {
       status: 409,
-      message: "Solo se puede cambiar el vendedor antes de aprobar el crédito.",
+      message: 'Solo se puede cambiar el vendedor antes de aprobar el crédito.',
     };
   if (credit.created_by === sellerId)
-    throw { status: 409, message: "El crédito ya pertenece a ese vendedor." };
+    throw { status: 409, message: 'El crédito ya pertenece a ese vendedor.' };
 
   const seller = await usersQueries.findById(sellerId);
-  if (!seller || seller.status !== "ACTIVE")
-    throw { status: 404, message: "El vendedor no existe o está inactivo." };
-  if (!["SELLER", "SELLER_COLLECTOR"].includes(seller.role))
+  if (!seller || seller.status !== 'ACTIVE')
+    throw { status: 404, message: 'El vendedor no existe o está inactivo.' };
+  if (!['SELLER', 'SELLER_COLLECTOR'].includes(seller.role))
     throw {
       status: 400,
-      message: "El usuario seleccionado no tiene rol de vendedor.",
+      message: 'El usuario seleccionado no tiene rol de vendedor.',
     };
 
   await withTransaction(async (client) => {
@@ -1273,8 +1167,7 @@ const changeSeller = async (creditId, sellerId, _adminId) => {
     if (updated === 0)
       throw {
         status: 409,
-        message:
-          "Solo se puede cambiar el vendedor antes de aprobar el crédito.",
+        message: 'Solo se puede cambiar el vendedor antes de aprobar el crédito.',
       };
   });
 
@@ -1283,19 +1176,17 @@ const changeSeller = async (creditId, sellerId, _adminId) => {
 
 const reject = async (id, rejectionReason, adminId) => {
   const credit = await queries.findById(id);
-  if (!credit) throw { status: 404, message: "Crédito no encontrado." };
-  if (credit.status !== "PENDING_APPROVAL")
+  if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
+  if (credit.status !== 'PENDING_APPROVAL')
     throw {
       status: 409,
-      message:
-        "Solo se pueden rechazar créditos en estado PENDIENTE DE APROBACIÓN.",
+      message: 'Solo se pueden rechazar créditos en estado PENDIENTE DE APROBACIÓN.',
     };
 
   await withTransaction(async (client) => {
-    if (credit.type === "SALE") {
+    if (credit.type === 'SALE') {
       const unitIds = await queries.findCreditUnitIds(id);
-      if (unitIds.length)
-        await puQueries.updateStatusBulk(client, unitIds, "AVAILABLE");
+      if (unitIds.length) await puQueries.updateStatusBulk(client, unitIds, 'AVAILABLE');
     }
     await client.query(
       `UPDATE credits
@@ -1307,7 +1198,7 @@ const reject = async (id, rejectionReason, adminId) => {
     // Si es una refinanciación rechazada, revertir el crédito original a ACTIVE
     // y restaurar sus cuotas al estado correcto según vencimiento y pagos parciales.
     if (credit.refinanced_from_credit_id) {
-      const rejectedNote = `Refinanciación rechazada (${new Date().toLocaleDateString("es-AR")}): ${rejectionReason}`;
+      const rejectedNote = `Refinanciación rechazada (${new Date().toLocaleDateString('es-AR')}): ${rejectionReason}`;
       await client.query(
         `UPDATE credits
          SET status            = 'ACTIVE',
@@ -1354,22 +1245,17 @@ const earlySettlement = async (id, paymentData, adminId) =>
     adminId,
     paymentData.client_request_id || null,
     async (existing) => {
-      const rows = await queries.findEarlySettlementPaymentsByAnchor(
-        id,
-        existing.id,
-      );
+      const rows = await queries.findEarlySettlementPaymentsByAnchor(id, existing.id);
       if (!rows.length) throw paymentsService._idempotencyKeyReused();
-      const sum = (field) =>
-        fromCents(rows.reduce((acc, r) => acc + toCents(r[field]), 0));
+      const sum = (field) => fromCents(rows.reduce((acc, r) => acc + toCents(r[field]), 0));
       return {
         credit_id: id,
-        settlement_amount: sum("amount_received"),
+        settlement_amount: sum('amount_received'),
         payment_method: rows[0].payment_method,
-        amount_cash: sum("amount_cash"),
-        amount_transfer: sum("amount_transfer"),
+        amount_cash: sum('amount_cash'),
+        amount_transfer: sum('amount_transfer'),
         payment_ids: rows.map((r) => r.id),
-        message:
-          "Cancelación anticipada creada. Los pagos están pendientes de aprobación.",
+        message: 'Cancelación anticipada creada. Los pagos están pendientes de aprobación.',
         idempotent_replay: true,
       };
     },
@@ -1384,16 +1270,16 @@ const earlySettlement = async (id, paymentData, adminId) =>
  */
 const _earlySettlementOnce = async (id, paymentData, adminId) => {
   const credit = await queries.findById(id);
-  if (!credit) throw { status: 404, message: "Crédito no encontrado." };
-  if (credit.status !== "ACTIVE")
+  if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
+  if (credit.status !== 'ACTIVE')
     throw {
       status: 409,
-      message: "Solo se puede cancelar anticipadamente un crédito ACTIVO.",
+      message: 'Solo se puede cancelar anticipadamente un crédito ACTIVO.',
     };
 
   const pendingInstallments = await queries.getPendingInstallments(id);
   if (!pendingInstallments.length)
-    throw { status: 409, message: "Este crédito no tiene cuotas pendientes." };
+    throw { status: 409, message: 'Este crédito no tiene cuotas pendientes.' };
 
   // Validar que no haya pagos pendientes de aprobación
   const pendingPaymentsResult = await pool.query(
@@ -1406,17 +1292,15 @@ const _earlySettlementOnce = async (id, paymentData, adminId) => {
     throw {
       status: 409,
       message:
-        "El crédito tiene pagos pendientes de aprobación. Apruébalos o rechazalos antes de cancelar anticipadamente.",
+        'El crédito tiene pagos pendientes de aprobación. Apruébalos o rechazalos antes de cancelar anticipadamente.',
     };
 
-  const settlementAmount =
-    fromCents(
-      pendingInstallments.reduce(
-        (sum, inst) =>
-          sum + toCents(inst.amount_due) - toCents(inst.amount_paid),
-        0,
-      ),
-    );
+  const settlementAmount = fromCents(
+    pendingInstallments.reduce(
+      (sum, inst) => sum + toCents(inst.amount_due) - toCents(inst.amount_paid),
+      0,
+    ),
+  );
   const normalizedPayment = paymentsService._normalizePaymentAmounts({
     ...paymentData,
     amount_received:
@@ -1427,12 +1311,10 @@ const _earlySettlementOnce = async (id, paymentData, adminId) => {
   if (normalizedPayment.amountReceived !== settlementAmount) {
     throw {
       status: 409,
-      message:
-        "El desglose de pago no coincide con el saldo de cancelación anticipada.",
+      message: 'El desglose de pago no coincide con el saldo de cancelación anticipada.',
     };
   }
-  const cashRatio =
-    settlementAmount > 0 ? normalizedPayment.amountCash / settlementAmount : 0;
+  const cashRatio = settlementAmount > 0 ? normalizedPayment.amountCash / settlementAmount : 0;
 
   return withTransaction(async (client) => {
     // Un payment por cuota para mantener trazabilidad completa en reportes y auditoría
@@ -1441,8 +1323,7 @@ const _earlySettlementOnce = async (id, paymentData, adminId) => {
     let remainingCash = normalizedPayment.amountCash;
     for (let i = 0; i < pendingInstallments.length; i++) {
       const inst = pendingInstallments[i];
-      const instAmount =
-        round2(inst.amount_due - inst.amount_paid);
+      const instAmount = round2(inst.amount_due - inst.amount_paid);
       const instCash =
         i === pendingInstallments.length - 1
           ? round2(remainingCash)
@@ -1487,8 +1368,7 @@ const _earlySettlementOnce = async (id, paymentData, adminId) => {
       amount_cash: normalizedPayment.amountCash,
       amount_transfer: normalizedPayment.amountTransfer,
       payment_ids: paymentIds,
-      message:
-        "Cancelación anticipada creada. Los pagos están pendientes de aprobación.",
+      message: 'Cancelación anticipada creada. Los pagos están pendientes de aprobación.',
     };
   });
 };
@@ -1503,12 +1383,10 @@ const _earlySettlementOnce = async (id, paymentData, adminId) => {
  * @returns {Promise<object[]>} Array con los resultados de todas las simulaciones válidas.
  */
 const simulateAll = async ({ type, total_amount, products }) => {
-  if (type === "LOAN") {
+  if (type === 'LOAN') {
     const options = await irQueries.findActiveInstallmentOptions();
     const results = [];
-    for (const [payment_frequency, installments_counts] of Object.entries(
-      options,
-    )) {
+    for (const [payment_frequency, installments_counts] of Object.entries(options)) {
       for (const installments_count of installments_counts) {
         try {
           const result = await simulate({
@@ -1535,26 +1413,22 @@ const simulateAll = async ({ type, total_amount, products }) => {
      WHERE pv.id = $1`,
     [variantId],
   );
-  if (!varRes.rows[0])
-    throw { status: 404, message: "Variante no encontrada." };
-  if (varRes.rows[0].variant_status !== "ACTIVE")
+  if (!varRes.rows[0]) throw { status: 404, message: 'Variante no encontrada.' };
+  if (varRes.rows[0].variant_status !== 'ACTIVE')
     throw {
       status: 409,
-      message: "La variante seleccionada no está disponible.",
+      message: 'La variante seleccionada no está disponible.',
     };
-  if (varRes.rows[0].product_status !== "ACTIVE")
+  if (varRes.rows[0].product_status !== 'ACTIVE')
     throw {
       status: 409,
-      message: "El producto seleccionado no está disponible.",
+      message: 'El producto seleccionado no está disponible.',
     };
   const productId = varRes.rows[0].product_id;
 
-  const options =
-    await prQueries.findActiveInstallmentOptionsForProduct(productId);
+  const options = await prQueries.findActiveInstallmentOptionsForProduct(productId);
   const results = [];
-  for (const [payment_frequency, installments_counts] of Object.entries(
-    options,
-  )) {
+  for (const [payment_frequency, installments_counts] of Object.entries(options)) {
     for (const installments_count of installments_counts) {
       try {
         const result = await simulate({
@@ -1599,32 +1473,31 @@ const refinance = async (creditId, data, adminId) => {
   const result = await withTransaction(async (client) => {
     // ── 1. Lock exclusivo: impide doble refinanciación y race conditions ─────
     const credit = await queries.lockCredit(client, creditId);
-    if (!credit) throw { status: 404, message: "Crédito no encontrado." };
-    if (credit.status !== "ACTIVE")
+    if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
+    if (credit.status !== 'ACTIVE')
       throw {
         status: 409,
-        message: "Solo se pueden refinanciar créditos en estado ACTIVO.",
+        message: 'Solo se pueden refinanciar créditos en estado ACTIVO.',
       };
 
     // ── 2. Lock de cuotas + validación de saldo ──────────────────────────────
     const installments = await queries.lockInstallments(client, creditId);
 
     const pendingInstallments = installments.filter((i) =>
-      ["PENDING", "PARTIAL", "OVERDUE"].includes(i.status),
+      ['PENDING', 'PARTIAL', 'OVERDUE'].includes(i.status),
     );
     if (!pendingInstallments.length)
       throw {
         status: 409,
-        message: "El crédito no tiene saldo pendiente para refinanciar.",
+        message: 'El crédito no tiene saldo pendiente para refinanciar.',
       };
 
-    const pendingBalance =
-      fromCents(
-        pendingInstallments.reduce(
-          (sum, i) => sum + (toCents(i.amount_due) - toCents(i.amount_paid)),
-          0,
-        ),
-      );
+    const pendingBalance = fromCents(
+      pendingInstallments.reduce(
+        (sum, i) => sum + (toCents(i.amount_due) - toCents(i.amount_paid)),
+        0,
+      ),
+    );
 
     // ── 3. Validación de pagos PENDING (cobros sin confirmar) ────────────────
     const hasPending = await queries.hasPendingPayments(client, creditId);
@@ -1632,19 +1505,17 @@ const refinance = async (creditId, data, adminId) => {
       throw {
         status: 409,
         message:
-          "El crédito tiene cobros pendientes de aprobación. Resolvalos antes de refinanciar.",
+          'El crédito tiene cobros pendientes de aprobación. Resolvalos antes de refinanciar.',
       };
 
     // ── 4. Calcular monto total trasladado ───────────────────────────────────
-    const extraCharges =
-      parseMoneyInput(data.extra_charges, "Los cargos adicionales");
+    const extraCharges = parseMoneyInput(data.extra_charges, 'Los cargos adicionales');
     if (extraCharges < 0)
       throw {
         status: 400,
-        message: "Los cargos adicionales no pueden ser negativos.",
+        message: 'Los cargos adicionales no pueden ser negativos.',
       };
-    const totalTransferred =
-      round2(pendingBalance + extraCharges);
+    const totalTransferred = round2(pendingBalance + extraCharges);
 
     // ── 5. Crear nuevo crédito LOAN en PENDING_APPROVAL ──────────────────────
     const newCredit = await queries.createRefinancing(client, {
@@ -1667,7 +1538,7 @@ const refinance = async (creditId, data, adminId) => {
       pending_balance: pendingBalance,
       extra_charges: extraCharges,
       total_transferred: totalTransferred,
-      refinancing_type: "STANDARD",
+      refinancing_type: 'STANDARD',
       reason: data.reason,
       notes: data.notes || null,
       executed_by: adminId,
@@ -1679,11 +1550,10 @@ const refinance = async (creditId, data, adminId) => {
       pending_balance: pendingBalance,
       extra_charges: extraCharges,
       total_transferred: totalTransferred,
-      message:
-        "Refinanciación creada. El nuevo crédito está pendiente de aprobación.",
+      message: 'Refinanciación creada. El nuevo crédito está pendiente de aprobación.',
     };
   });
-  await _notifyApprovalRequest(result.new_credit, "LOAN");
+  await _notifyApprovalRequest(result.new_credit, 'LOAN');
   return result;
 };
 
@@ -1710,10 +1580,10 @@ const refinance = async (creditId, data, adminId) => {
  *   simulación; `plan` = datos internos para ejecutar/auditar.
  */
 const _resolvePlanChange = async (credit, rawInstallments, db = pool) => {
-  if (credit.status !== "ACTIVE")
+  if (credit.status !== 'ACTIVE')
     throw {
       status: 409,
-      message: "Solo se puede cambiar el plan de un crédito ACTIVO.",
+      message: 'Solo se puede cambiar el plan de un crédito ACTIVO.',
     };
 
   const installments = (rawInstallments || [])
@@ -1721,20 +1591,18 @@ const _resolvePlanChange = async (credit, rawInstallments, db = pool) => {
     .sort((a, b) => a.installment_number - b.installment_number);
 
   // La cuota sobreviviente es la primera no pagada.
-  const firstUnpaidIdx = installments.findIndex((i) => i.status !== "PAID");
+  const firstUnpaidIdx = installments.findIndex((i) => i.status !== 'PAID');
   if (firstUnpaidIdx === -1)
-    throw { status: 409, message: "El crédito no tiene cuotas pendientes." };
+    throw { status: 409, message: 'El crédito no tiene cuotas pendientes.' };
 
   // Las cuotas pagadas deben ser un prefijo contiguo: no puede haber una PAID
   // después de la sobreviviente (pagos fuera de orden invalidan el modelo).
-  const paidAfter = installments
-    .slice(firstUnpaidIdx + 1)
-    .some((i) => i.status === "PAID");
+  const paidAfter = installments.slice(firstUnpaidIdx + 1).some((i) => i.status === 'PAID');
   if (paidAfter)
     throw {
       status: 409,
       message:
-        "El crédito tiene cuotas pagadas fuera de orden; no es elegible para cambio de plan.",
+        'El crédito tiene cuotas pagadas fuera de orden; no es elegible para cambio de plan.',
     };
 
   const surviving = installments[firstUnpaidIdx];
@@ -1745,26 +1613,21 @@ const _resolvePlanChange = async (credit, rawInstallments, db = pool) => {
     throw {
       status: 409,
       message:
-        "El cambio de plan requiere un plan más corto que el actual; este crédito no es elegible.",
+        'El cambio de plan requiere un plan más corto que el actual; este crédito no es elegible.',
     };
 
   const capital = getFinancedAmount(credit.total_amount, credit.down_payment);
-  const totalPaid = round2(
-    installments.reduce((sum, i) => sum + parseFloat(i.amount_paid), 0),
-  );
+  const totalPaid = round2(installments.reduce((sum, i) => sum + parseFloat(i.amount_paid), 0));
   const pendingBefore = round2(
     installments
-      .filter((i) => i.status !== "PAID")
-      .reduce(
-        (s, i) => s + (parseFloat(i.amount_due) - parseFloat(i.amount_paid)),
-        0,
-      ),
+      .filter((i) => i.status !== 'PAID')
+      .reduce((s, i) => s + (parseFloat(i.amount_due) - parseFloat(i.amount_paid)), 0),
   );
 
   // Tasa del plan destino, según el tipo (misma fuente que simulate/approve).
   let newCoef;
   let originalCoef;
-  if (credit.type === "LOAN") {
+  if (credit.type === 'LOAN') {
     const rateRecord = await irQueries.findActiveRate(
       credit.payment_frequency,
       newInstallmentsCount,
@@ -1783,8 +1646,7 @@ const _resolvePlanChange = async (credit, rawInstallments, db = pool) => {
     if (products.length !== 1)
       throw {
         status: 409,
-        message:
-          "El crédito no tiene exactamente un producto; no es elegible para cambio de plan.",
+        message: 'El crédito no tiene exactamente un producto; no es elegible para cambio de plan.',
       };
     const { product_id, historical_rate, product_name } = products[0];
     const rateRecord = await prQueries.findActiveRate(
@@ -1809,9 +1671,7 @@ const _resolvePlanChange = async (credit, rawInstallments, db = pool) => {
   const cancelledAfter = installments.slice(firstUnpaidIdx + 1);
   // Al ejecutar: si el crédito se cancela (saldo ≤ 0) también se anula la
   // sobreviviente; si no, solo las posteriores.
-  const cancelledForExecute = willSettle
-    ? [surviving, ...cancelledAfter]
-    : cancelledAfter;
+  const cancelledForExecute = willSettle ? [surviving, ...cancelledAfter] : cancelledAfter;
 
   const toPct = (coef) => Math.round(parseFloat(coef) * 10000) / 100;
 
@@ -1863,18 +1723,22 @@ const _resolvePlanChange = async (credit, rawInstallments, db = pool) => {
  */
 const simulatePlanChange = async (creditId) => {
   const credit = await queries.findById(creditId);
-  if (!credit) throw { status: 404, message: "Crédito no encontrado." };
+  if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
   if (await queries.hasPlanChange(pool, creditId))
     throw {
       status: 409,
-      message: "Este crédito ya tuvo un cambio de plan; solo se permite uno.",
+      message: 'Este crédito ya tuvo un cambio de plan; solo se permite uno.',
     };
   const { result } = await _resolvePlanChange(credit, credit.installments);
   return result;
 };
 
-/** Destinos válidos del sobrepago en un cambio de plan (elige el cliente). */
-const EXCESS_DISPOSITIONS = ["CREDIT_BALANCE", "REFUND"];
+/**
+ * Destinos válidos del sobrepago en un cambio de plan. Solo REFUND (#136): con
+ * sobrepago el crédito siempre queda cancelado, así que un saldo a favor no
+ * tendría cuotas donde aplicarse. credits.credit_balance queda sin uso (sin migración).
+ */
+const EXCESS_DISPOSITIONS = ['REFUND'];
 
 /**
  * CAMBIO DE PLAN — Etapa 2: EJECUCIÓN (admin-only, sin doble aprobación).
@@ -1883,10 +1747,9 @@ const EXCESS_DISPOSITIONS = ["CREDIT_BALANCE", "REFUND"];
  * simulación), aplica el recálculo y registra la auditoría. Sin estado PENDING.
  * Definitiva (sin reversión en V1).
  *
- * Sobrepago (saldo recalculado < 0): el cliente elige el destino del excedente.
- *  - CREDIT_BALANCE: queda como saldo a favor en credits.credit_balance (sin caja).
- *  - REFUND: se devuelve en efectivo desde la caja operativa activa de la
- *    jornada (409 NO_ACTIVE_SESSION si no hay).
+ * Sobrepago (saldo recalculado < 0): el crédito se cancela y el excedente se
+ * devuelve en efectivo (REFUND, único destino desde #136) desde la caja operativa
+ * activa de la jornada (409 NO_ACTIVE_SESSION si no hay).
  * Si hay excedente y excess_disposition falta o es inválido → 422
  * EXCESS_DISPOSITION_REQUIRED.
  *
@@ -1895,23 +1758,19 @@ const EXCESS_DISPOSITIONS = ["CREDIT_BALANCE", "REFUND"];
  * @param {string} adminId
  * @returns {Promise<object>} Resultado del cambio + id de auditoría.
  */
-const changePlan = async (
-  creditId,
-  { reason, excess_disposition } = {},
-  adminId,
-) => {
+const changePlan = async (creditId, { reason, excess_disposition } = {}, adminId) => {
   const graceDays = await getGraceDays();
 
   return withTransaction(async (client) => {
     const credit = await queries.lockCredit(client, creditId);
-    if (!credit) throw { status: 404, message: "Crédito no encontrado." };
+    if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
 
     // Solo se permite UN cambio de plan por crédito. Se verifica bajo el lock
     // del crédito para serializar intentos concurrentes.
     if (await queries.hasPlanChange(client, creditId))
       throw {
         status: 409,
-        message: "Este crédito ya tuvo un cambio de plan; solo se permite uno.",
+        message: 'Este crédito ya tuvo un cambio de plan; solo se permite uno.',
       };
 
     // Un cobro sin aprobar invalidaría el cálculo del saldo → bloquear.
@@ -1920,68 +1779,45 @@ const changePlan = async (
       throw {
         status: 409,
         message:
-          "El crédito tiene cobros pendientes de aprobación. Resolvelos antes de cambiar el plan.",
+          'El crédito tiene cobros pendientes de aprobación. Resolvelos antes de cambiar el plan.',
       };
 
     const installments = await queries.lockInstallments(client, creditId);
-    const { result, plan } = await _resolvePlanChange(
-      credit,
-      installments,
-      client,
-    );
+    const { result, plan } = await _resolvePlanChange(credit, installments, client);
 
     // El excedente nunca se descarta: el cliente debe elegir su destino.
-    if (
-      plan.excessAmount > 0 &&
-      !EXCESS_DISPOSITIONS.includes(excess_disposition)
-    )
+    if (plan.excessAmount > 0 && !EXCESS_DISPOSITIONS.includes(excess_disposition))
       throw {
         status: 422,
-        code: "EXCESS_DISPOSITION_REQUIRED",
-        message: `El cliente pagó $${plan.excessAmount.toFixed(2)} de más. Indicá excess_disposition: CREDIT_BALANCE (saldo a favor) o REFUND (devolución en efectivo).`,
+        code: 'EXCESS_DISPOSITION_REQUIRED',
+        message: `El cliente pagó $${plan.excessAmount.toFixed(2)} de más. Se devuelve en efectivo desde la caja: indicá excess_disposition: REFUND.`,
       };
-    const excessDisposition =
-      plan.excessAmount > 0 ? excess_disposition : null;
+    const excessDisposition = plan.excessAmount > 0 ? excess_disposition : null;
 
     // Devolución: egreso de efectivo imputado a la caja activa de la jornada.
     let refundCashSessionId = null;
-    if (excessDisposition === "REFUND") {
-      const cashSessionsQueries = require("../cashSessions/cashSessions.queries");
-      const activeSession =
-        await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
+    if (excessDisposition === 'REFUND') {
+      const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
+      const activeSession = await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
       if (!activeSession)
         throw {
           status: 409,
-          code: "NO_ACTIVE_SESSION",
+          code: 'NO_ACTIVE_SESSION',
           message:
-            "No hay caja operativa abierta. Abrí una caja para devolver el excedente al cliente.",
+            'No hay caja operativa abierta. Abrí una caja para devolver el excedente al cliente.',
         };
       refundCashSessionId = activeSession.id;
     }
 
     if (plan.willSettle) {
       // Saldo ≤ 0: se anulan todas las pendientes y el crédito queda cancelado.
-      await queries.cancelInstallmentsForPlanChange(
-        client,
-        plan.cancelledForExecuteIds,
-      );
-      await queries.settleCreditByPlanChange(
-        client,
-        creditId,
-        excessDisposition === "CREDIT_BALANCE" ? plan.excessAmount : 0,
-      );
+      await queries.cancelInstallmentsForPlanChange(client, plan.cancelledForExecuteIds);
+      // Sin saldo a favor (#136): el excedente, si hay, se devolvió en efectivo.
+      await queries.settleCreditByPlanChange(client, creditId, 0);
     } else {
       // Saldo > 0: la sobreviviente toma el nuevo saldo; las futuras se anulan.
-      await queries.setSurvivingInstallment(
-        client,
-        plan.surviving.id,
-        plan.newBalance,
-        graceDays,
-      );
-      await queries.cancelInstallmentsForPlanChange(
-        client,
-        plan.cancelledForExecuteIds,
-      );
+      await queries.setSurvivingInstallment(client, plan.surviving.id, plan.newBalance, graceDays);
+      await queries.cancelInstallmentsForPlanChange(client, plan.cancelledForExecuteIds);
     }
 
     // El plan vigente del crédito pasa a ser el nuevo (cuotas + tasa), para que
@@ -1989,20 +1825,15 @@ const changePlan = async (
     // reportes) refleje el cambio. El plan original queda en credit_plan_changes.
     // LOAN: la tasa vive en credits.interest_rate. SALE: interest_rate sigue NULL
     // y la tasa por producto se actualiza en credit_products.
-    const newInterestRate =
-      credit.type === "LOAN" ? plan.snapshot.new_rate : null;
+    const newInterestRate = credit.type === 'LOAN' ? plan.snapshot.new_rate : null;
     await queries.updateCreditPlanColumns(
       client,
       creditId,
       plan.snapshot.new_installments_count,
       newInterestRate,
     );
-    if (credit.type === "SALE") {
-      await queries.updateSaleCreditProductRate(
-        client,
-        creditId,
-        plan.snapshot.new_rate,
-      );
+    if (credit.type === 'SALE') {
+      await queries.updateSaleCreditProductRate(client, creditId, plan.snapshot.new_rate);
     }
 
     const record = await queries.createPlanChangeRecord(client, {
@@ -2024,8 +1855,8 @@ const changePlan = async (
       plan_change_id: record.id,
       executed_at: record.executed_at,
       message: plan.willSettle
-        ? "Cambio de plan aplicado. El saldo resultó ≤ 0 y el crédito quedó cancelado."
-        : "Cambio de plan aplicado. Quedó una única cuota viva con el saldo recalculado.",
+        ? 'Cambio de plan aplicado. El saldo resultó ≤ 0 y el crédito quedó cancelado.'
+        : 'Cambio de plan aplicado. Quedó una única cuota viva con el saldo recalculado.',
     };
   });
 };
@@ -2046,18 +1877,14 @@ const changePlan = async (
  * @param {string} adminId
  * @returns {Promise<object>} Resumen del castigo + id de auditoría.
  */
-const writeOffCredit = async (
-  creditId,
-  { reason, observations } = {},
-  adminId,
-) => {
+const writeOffCredit = async (creditId, { reason, observations } = {}, adminId) => {
   return withTransaction(async (client) => {
     const credit = await queries.lockCredit(client, creditId);
-    if (!credit) throw { status: 404, message: "Crédito no encontrado." };
-    if (credit.status !== "ACTIVE")
+    if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
+    if (credit.status !== 'ACTIVE')
       throw {
         status: 409,
-        message: "Solo se puede castigar un crédito ACTIVO.",
+        message: 'Solo se puede castigar un crédito ACTIVO.',
       };
 
     // Un cobro sin aprobar dejaría dinero a medio imputar sobre un crédito que
@@ -2067,27 +1894,26 @@ const writeOffCredit = async (
       throw {
         status: 409,
         message:
-          "El crédito tiene cobros pendientes de aprobación. Resolvelos antes de castigarlo.",
+          'El crédito tiene cobros pendientes de aprobación. Resolvelos antes de castigarlo.',
       };
 
     const installments = await queries.lockInstallments(client, creditId);
     const openInstallments = installments.filter((i) =>
-      ["PENDING", "PARTIAL", "OVERDUE"].includes(i.status),
+      ['PENDING', 'PARTIAL', 'OVERDUE'].includes(i.status),
     );
     if (!openInstallments.length)
       throw {
         status: 409,
-        message: "El crédito no tiene saldo pendiente para castigar.",
+        message: 'El crédito no tiene saldo pendiente para castigar.',
       };
 
     // Saldo que se deja de cobrar (snapshot para auditoría / cartera castigada).
-    const writtenOffBalance =
-      fromCents(
-        openInstallments.reduce(
-          (sum, i) => sum + (toCents(i.amount_due) - toCents(i.amount_paid)),
-          0,
-        ),
-      );
+    const writtenOffBalance = fromCents(
+      openInstallments.reduce(
+        (sum, i) => sum + (toCents(i.amount_due) - toCents(i.amount_paid)),
+        0,
+      ),
+    );
 
     await queries.writeOffInstallments(client, creditId);
     await queries.writeOffCredit(client, creditId);
@@ -2105,7 +1931,7 @@ const writeOffCredit = async (
       written_off_balance: writtenOffBalance,
       write_off_id: record.id,
       executed_at: record.executed_at,
-      message: "Crédito castigado y retirado de la operatoria de cobranza.",
+      message: 'Crédito castigado y retirado de la operatoria de cobranza.',
     };
   });
 };
