@@ -292,6 +292,25 @@ const markPending = async (client, id, { reason }) => {
 };
 
 /**
+ * Bloquea (FOR UPDATE) las cajas OPEN de una jornada. El cierre forzado lo
+ * llama ANTES de bloquear la jornada para respetar el orden caja → jornada
+ * que usan cierre, drops e ingresos, y evitar deadlocks.
+ * @param {import('pg').PoolClient} client - Cliente transaccional.
+ * @param {string} businessDayId - Jornada cuyas cajas se bloquean.
+ * @returns {Promise<string[]>} Ids de las cajas bloqueadas.
+ */
+const lockOpenSessionsByBusinessDay = async (client, businessDayId) => {
+  const r = await client.query(
+    `SELECT id FROM cash_sessions
+     WHERE business_day_id = $1 AND status = 'OPEN'
+     ORDER BY id
+     FOR UPDATE`,
+    [businessDayId],
+  );
+  return r.rows.map((row) => row.id);
+};
+
+/**
  * Cierre forzado de la jornada (#171): pasa sus cajas OPEN a
  * PENDING_RECONCILIATION para que solo quede la conciliación tardía.
  * @param {import('pg').PoolClient} client - Cliente transaccional.
@@ -887,6 +906,7 @@ module.exports = {
   create,
   close,
   markPending,
+  lockOpenSessionsByBusinessDay,
   markOpenSessionsPendingByBusinessDay,
   reconcile,
   insertClosureDetails,

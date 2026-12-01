@@ -96,6 +96,9 @@ const forceClose = async (id, data, requestingUser) => {
     };
 
   await withTransaction(async (client) => {
+    // Orden de locks caja → jornada (igual que cashSessions.close) para no
+    // generar deadlocks con un cierre de caja concurrente.
+    await csQueries.lockOpenSessionsByBusinessDay(client, id);
     const day = await queries.lockAndGetById(client, id);
     if (!day) throw { status: 404, message: 'Jornada no encontrada.' };
     if (!['OPEN', 'READY_TO_CLOSE'].includes(day.status))
