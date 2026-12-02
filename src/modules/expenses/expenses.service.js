@@ -228,8 +228,8 @@ const assertExpenseMutable = async (expense) => {
 };
 
 /**
- * #179 / #193: bloquea la caja del gasto (mismo orden que el cierre: caja →
- * jornada) y revalida con datos frescos. Sin el lock, un cierre concurrente
+ * #179 / #193: bloquea la caja del gasto (el mismo lock que el cierre toma
+ * primero; la jornada no se bloquea acá) y revalida con datos frescos. Sin el lock, un cierre concurrente
  * podía declarar el arqueo mientras se editaba o anulaba el gasto. Con el
  * arqueo ya declarado (PENDING_RECONCILIATION) el gasto no se toca: cambiaría
  * el esperado por detrás de lo que se declaró.

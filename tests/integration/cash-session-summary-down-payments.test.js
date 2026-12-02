@@ -29,7 +29,7 @@ describe('#190 — resumen de la caja: cobros y enganches por separado', () => {
     const customer = await createCustomerFixture();
     const credit = await createCreditFixture({
       customer_id: customer.id,
-      type: 'LOAN',
+      type: 'SALE',
       total_amount: 1000,
     });
     const inst = await createInstallmentFixture({
