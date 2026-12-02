@@ -301,7 +301,7 @@ Esto cierra un gap real que existía antes de V4.9: gasto y conversión `COMPANY
 
 ## 8. Legacy — dado de baja (#150)
 
-El módulo `cashRegister` (`/api/cash-register/*`) se eliminó. Las tablas `cash_registers` y `cash_movements` se archivaron en el schema `archive` (migración 060): conservan sus datos pero la app no las usa. Antes de archivarlas, la 060 pasa a jornada AUDITED + caja sintética los cierres legacy que la 024 no había migrado. Sus reemplazos:
+El módulo `cashRegister` (`/api/cash-register/*`) se eliminó. Las tablas `cash_registers` y `cash_movements` se archivaron en el schema `archive` (migración 060): conservan sus datos pero la app no las usa. Antes de archivarlas, la 060 pasa a jornada AUDITED + caja sintética los cierres legacy de días anteriores a hoy que la 024 no había migrado. Los que quedan solo en `archive` (su fecha ya tenía jornada, o son de hoy) marcan sus gastos DAILY sin caja en `expenses.legacy_cash_register_id`, y esos gastos quedan inmutables. Sus reemplazos:
 
 | Antes | Ahora |
 |---|---|
