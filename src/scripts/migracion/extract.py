@@ -285,10 +285,9 @@ def construir_creditos(fichas):
         if freq is None:
             anomalias.append((f["fila"], f["nombre"], f"PLAN ilegible: {plan!r} (¿día de pago?) — bloqueante"))
             continue
+        # Un día de semana manda aunque la ficha esté bajo MENSUALES: es semanal
+        # (decisión del cliente, 2026-12-02).
         frecuencia, dia_pago, proximo_venc = freq
-        if f["seccion"] == "MENSUAL" and frecuencia == "WEEKLY":
-            anomalias.append((f["fila"], f["nombre"], "día de semana en sección MENSUALES — revisar"))
-            continue
 
         cuotas_pagadas = math.floor(round(pagado / imp, 6))
         base.update({
@@ -376,6 +375,23 @@ def asignar_zonas(creditos, maestro):
         c = creditos[ci]
         c["zona"], c["fila_excel"], c["nombre_planilla"] = m["zona"], fila, m["nombre"]
         c["parecido_nombre"] = round(score, 2)
+
+    # Segunda pasada: el cliente confirmó que cada ficha es un crédito distinto y
+    # se cargan todas. Una ficha sin pareja por nombre toma la fila con sus
+    # mismos números que nadie usó, si es una sola (ej. "carlos flores
+    # lavarropa" ↔ "laura gym lava"). Queda en zonas_revision.csv.
+    for ci, c in enumerate(creditos):
+        if ci in usados_c:
+            continue
+        clave = (c["tipo"], c["ctas"], round(c["imp"]), round(c["saldo"]))
+        libres = [m for m in por_clave.get(clave, []) if m["fila"] not in usados_m]
+        if len(libres) != 1:
+            continue
+        m = libres[0]
+        usados_c.add(ci)
+        usados_m.add(m["fila"])
+        c["zona"], c["fila_excel"], c["nombre_planilla"] = m["zona"], m["fila"], m["nombre"]
+        c["parecido_nombre"] = round(parecido_nombre(c["nombre"], m["nombre"]), 2)
 
     sin_zona = [c for c in creditos if "zona" not in c]
     a_revisar = [c for c in creditos if "zona" in c and c["parecido_nombre"] < UMBRAL_REVISAR]
