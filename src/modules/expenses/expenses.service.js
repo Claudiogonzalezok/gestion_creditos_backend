@@ -231,6 +231,31 @@ const assertExpenseMutable = async (expense) => {
 };
 
 /**
+ * #179 / #193: bloquea la caja del gasto (el mismo lock que el cierre toma
+ * primero; la jornada no se bloquea acá) y revalida con datos frescos. Sin el lock, un cierre concurrente
+ * podía declarar el arqueo mientras se editaba o anulaba el gasto. Con el
+ * arqueo ya declarado (PENDING_RECONCILIATION) el gasto no se toca: cambiaría
+ * el esperado por detrás de lo que se declaró.
+ * @param {object} client - client transaccional
+ * @param {object} expense - gasto ya bloqueado con findById(..., { forUpdate: true })
+ * @param {string} action - verbo para el mensaje ('modificar' | 'anular')
+ * @returns {Promise<{ expense: object, session: object|null }>} gasto fresco y su caja bloqueada (null si no tiene).
+ */
+const lockSessionAndRecheck = async (client, expense, action) => {
+  if (!expense.cash_session_id) return { expense, session: null };
+  const session = await cashSessionsQueries.lockAndGetById(client, expense.cash_session_id);
+  const fresh = await queries.findById(expense.id, client);
+  await assertExpenseMutable(fresh);
+  if (fresh.cash_session_status === 'PENDING_RECONCILIATION')
+    throw {
+      status: 409,
+      message: `La caja de este gasto ya tiene el arqueo declarado: no se puede ${action}.`,
+      code: 'CASH_SESSION_NOT_OPEN',
+    };
+  return { expense: fresh, session };
+};
+
+/**
  * Issue #50 + fix A: compensa en la Caja General la diferencia POR MEDIO entre
  * lo que el gasto COMPANY tenía registrado y lo que pasa a tener, con
  * movimientos ADJUSTMENT. Si cambia el medio, devuelve (IN) el medio viejo y
@@ -320,16 +345,16 @@ const update = async (id, data, requestingUser) => {
 
   const { withTransaction } = require('../../utils/transaction');
   return withTransaction(async (client) => {
-    const expense = await queries.findById(id, client, { forUpdate: true });
-    if (!expense) throw { status: 404, message: 'Gasto no encontrado.' };
+    const found = await queries.findById(id, client, { forUpdate: true });
+    if (!found) throw { status: 404, message: 'Gasto no encontrado.' };
 
-    await assertExpenseMutable(expense);
+    await assertExpenseMutable(found);
+    const { expense, session } = await lockSessionAndRecheck(client, found, 'modificar');
 
     const amount = parseFloat(data.amount);
 
     // Fix B: un gasto DAILY editado revalida el saldo de su caja.
-    if (expense.source !== 'COMPANY' && expense.cash_session_id) {
-      const session = await cashSessionsQueries.lockAndGetById(client, expense.cash_session_id);
+    if (expense.source !== 'COMPANY' && session) {
       await assertSessionFunds(client, session, {
         paymentMethod: data.payment_method,
         amount,
@@ -375,25 +400,11 @@ const cancel = async (id, data, requestingUser) => {
 
   const { withTransaction } = require('../../utils/transaction');
   await withTransaction(async (client) => {
-    let expense = await queries.findById(id, client, { forUpdate: true });
-    if (!expense) throw { status: 404, message: 'Gasto no encontrado.' };
+    const found = await queries.findById(id, client, { forUpdate: true });
+    if (!found) throw { status: 404, message: 'Gasto no encontrado.' };
 
-    await assertExpenseMutable(expense);
-
-    // #179: bloquea la caja (mismo orden que el cierre: caja → jornada) y
-    // revalida con datos frescos; sin el lock, un cierre concurrente podía
-    // declarar el arqueo mientras se anulaba el gasto.
-    if (expense.cash_session_id) {
-      await cashSessionsQueries.lockAndGetById(client, expense.cash_session_id);
-      expense = await queries.findById(id, client);
-      await assertExpenseMutable(expense);
-      if (expense.cash_session_status === 'PENDING_RECONCILIATION')
-        throw {
-          status: 409,
-          message: 'La caja de este gasto ya tiene el arqueo declarado: no se puede anular.',
-          code: 'CASH_SESSION_NOT_OPEN',
-        };
-    }
+    await assertExpenseMutable(found);
+    const { expense } = await lockSessionAndRecheck(client, found, 'anular');
 
     await adjustCompanyLedger(client, {
       expense,

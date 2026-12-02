@@ -769,6 +769,9 @@ const addFunding = async (id, data, requestingUser) => {
           status: 409,
           message: `Solo se fondean cajas OPEN (estado actual: ${session.status}).`,
         };
+      // #195: una jornada CLOSED/AUDITED no acepta movimientos (#171), tampoco
+      // un fondeo que saca plata de Caja General.
+      await assertDayAcceptsMovements(client, session);
 
       const general = await cashAccountsQueries.findGeneralCashAccount(client);
       if (!general)
@@ -777,20 +780,6 @@ const addFunding = async (id, data, requestingUser) => {
           message: 'No existe una Caja General activa.',
           code: 'NO_GENERAL_CASH_ACCOUNT',
         };
-
-      // Saldo del medio elegido, bajo el lock de la cuenta. Se responde con el
-      // mismo código que usa la caja del día (INSUFFICIENT_CASH / _TRANSFER).
-      try {
-        await cashAccountsService.assertMethodAvailable(client, general.id, method, amount);
-      } catch (e) {
-        if (e && ['INSUFFICIENT_METHOD_BALANCE', 'INSUFFICIENT_BALANCE'].includes(e.code))
-          throw {
-            ...e,
-            message: `Caja General: ${e.message}`,
-            code: FUNDING_INSUFFICIENT_CODE[method],
-          };
-        throw e;
-      }
 
       const { amountCash, amountTransfer } = cashAccountsService.splitByMethod(method, amount);
       const income = await queries.createManualIncome(client, session.id, {
@@ -804,20 +793,34 @@ const addFunding = async (id, data, requestingUser) => {
         clientRequestId,
       });
 
+      // insertMovementWithBalance bloquea la cuenta y valida el saldo total y el
+      // del medio bajo ese mismo lock (#195: antes se bloqueaba dos veces). Si no
+      // alcanza, la transacción revierte también el ingreso de arriba. Se responde
+      // con el código que usa la caja del día (INSUFFICIENT_CASH / _TRANSFER).
       const ownerName = await queries.findUserFullName(client, session.owner_user_id);
-      await cashAccountsService.insertMovementWithBalance(client, {
-        cashAccountId: general.id,
-        movementType: 'SESSION_FUNDING',
-        direction: 'OUT',
-        amount,
-        amountCash,
-        amountTransfer,
-        description: `Fondeo de caja ${session.id}${notes ? ` · ${notes}` : ''}`,
-        beneficiaryName: ownerName,
-        referenceType: 'CASH_SESSION_FUNDING',
-        referenceId: income.id,
-        createdBy: requestingUser.id,
-      });
+      try {
+        await cashAccountsService.insertMovementWithBalance(client, {
+          cashAccountId: general.id,
+          movementType: 'SESSION_FUNDING',
+          direction: 'OUT',
+          amount,
+          amountCash,
+          amountTransfer,
+          description: `Fondeo de caja ${session.id}${notes ? ` · ${notes}` : ''}`,
+          beneficiaryName: ownerName,
+          referenceType: 'CASH_SESSION_FUNDING',
+          referenceId: income.id,
+          createdBy: requestingUser.id,
+        });
+      } catch (e) {
+        if (e && ['INSUFFICIENT_METHOD_BALANCE', 'INSUFFICIENT_BALANCE'].includes(e.code))
+          throw {
+            ...e,
+            message: `Caja General: ${e.message}`,
+            code: FUNDING_INSUFFICIENT_CODE[method],
+          };
+        throw e;
+      }
 
       return { income, replayed: false };
     });
