@@ -174,7 +174,7 @@ Cache con TTL sin dependencias externas (no requiere Redis). Vive en el proceso 
 | `cash_accounts`                | Cuentas de tesorería / Caja General. Balance cacheado con CHECK >= 0                                                                  |
 | `cash_account_movements`       | Movimientos de tesorería: `DROP_IN`, `SALARY_PAYMENT`, `SUPPLIER_PAYMENT`, `EXPENSE`, `ADJUSTMENT`, `MANUAL_INCOME`                   |
 
-Las tablas legacy `cash_registers` y `cash_movements` se borraron en la migración 060 (#150).
+Las tablas legacy `cash_registers` y `cash_movements` se archivaron en el schema `archive` en la migración 060 (#150); la app no las usa.
 
 ### Campos clave en `credits`
 

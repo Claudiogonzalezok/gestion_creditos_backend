@@ -3,7 +3,7 @@
 **Estado:** vigente.
 **Implementado en:** rama `feat/cash-model-v4` (commits V4.1 → V4.7), extendido en sesiones posteriores (V4.8: una sola caja por jornada — migración 037; V4.9: operar Caja General sin jornada abierta + `MANUAL_INCOME` — migración 038).
 **Fuente original de directivas:** `analisis-caja.md` (V4).
-**Caja vieja:** dada de baja en #150 (módulo `cashRegister` y tablas `cash_registers` / `cash_movements`, migración 060).
+**Caja vieja:** dada de baja en #150 (módulo `cashRegister` retirado; tablas `cash_registers` / `cash_movements` archivadas en el schema `archive`, migración 060).
 
 Este documento es la fuente de verdad arquitectónica del módulo de Caja. Toda implementación futura debe respetarlo. Si una decisión técnica contradice este documento, debe modificarse la implementación — no el modelo.
 
@@ -301,7 +301,7 @@ Esto cierra un gap real que existía antes de V4.9: gasto y conversión `COMPANY
 
 ## 8. Legacy — dado de baja (#150)
 
-El módulo `cashRegister` (`/api/cash-register/*`) y las tablas `cash_registers` y `cash_movements` se eliminaron (migración 060, con backup previo en producción). Sus reemplazos:
+El módulo `cashRegister` (`/api/cash-register/*`) se eliminó. Las tablas `cash_registers` y `cash_movements` se archivaron en el schema `archive` (migración 060): conservan sus datos pero la app no las usa. Antes de archivarlas, la 060 pasa a jornada AUDITED + caja sintética los cierres legacy que la 024 no había migrado. Sus reemplazos:
 
 | Antes | Ahora |
 |---|---|
@@ -309,6 +309,7 @@ El módulo `cashRegister` (`/api/cash-register/*`) y las tablas `cash_registers`
 | `POST /api/cash-register/conversions` | `POST /api/cash-sessions/conversions` |
 | Dashboard / pre-close / cierre diario | Jornada + caja (`business_days`, `cash_sessions`) |
 | `cash_movements` (copia de cada cobro) | `payments.cash_session_id` + `amount_cash` / `amount_transfer` |
+| `cash_movements.register_date` (jornada de un cobro sin caja) | `payments.legacy_register_date` |
 | Gasto DAILY sin caja: chequeo contra `cash_registers` | Chequeo contra la jornada de su fecha (`business_days` CLOSED/AUDITED) |
 
 ---

@@ -92,7 +92,7 @@ src/
 - **Caja General (`cash_accounts`)** = tesorería consolidada. Recibe drops, paga sueldos/comisiones/proveedores. `current_balance` cacheado con CHECK `>= 0` en DB.
 - **Fondeo de la caja del día desde Caja General** (`POST /cash-sessions/:id/funding`, #128): baja Caja General (`SESSION_FUNDING` OUT, en efectivo o transferencia) y suma a la caja como ingreso con `source = 'GENERAL_CASH'`, en una transacción. No es capital nuevo, a diferencia de `opening_amount` y del ingreso manual (`source = 'MANUAL'`). Sin saldo en el medio → `409 INSUFFICIENT_CASH`/`INSUFFICIENT_TRANSFER`; idempotente por `client_request_id`.
 - **Sueldos, comisiones, proveedores → SOLO Caja General** (vía endpoint público de `cash-accounts/:id/movements` o liquidate auto). Nunca caja operativa.
-- **Caja vieja dada de baja (#150):** el módulo `cashRegister`, las rutas `/api/cash-register` y las tablas `cash_registers` / `cash_movements` ya no existen (migración 060). La jornada de un cobro sale de `payments.cash_session_id`; el desglose por medio, de `payments.amount_cash` / `amount_transfer`.
+- **Caja vieja dada de baja (#150):** el módulo `cashRegister`, las rutas `/api/cash-register` y las tablas `cash_registers` / `cash_movements` quedaron archivadas en el schema `archive` (migración 060; la app no las usa). La jornada de un cobro sale de `payments.cash_session_id` (o de `payments.legacy_register_date` si es anterior a las cajas, nunca de `approved_at`); el desglose por medio, de `payments.amount_cash` / `amount_transfer`.
 
 ### Configuración
 - Parámetros del sistema en tabla `system_config` (leer siempre desde BD, no hardcodear).

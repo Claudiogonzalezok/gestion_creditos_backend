@@ -15,7 +15,7 @@
 | 9 | `installments` | `credit_id`, `installment_number`, `due_date`, `original_due_date`, `amount_due`, `amount_paid`, `penalty_amount`, `status`. |
 | 10 | `payments` | Pre-cargas de cobro. `installment_id`, `collector_id`, `amount_received`, `payment_method`, `status` (PENDING/APPROVED/REJECTED). |
 | 11 | `credit_down_payments` | Enganches y prepagos. `credit_id`, `payment_type` (DOWN_PAYMENT/PREPAID_INSTALLMENT), `amount`, `payment_method`. |
-| 12 | ~~`cash_registers`~~ | Borrada en la migración 060 (#150); los cierres viven en `business_days` / `cash_sessions`. |
+| 12 | ~~`cash_registers`~~ | Archivada en `archive.cash_registers` (migración 060, #150); la app no la usa. Los cierres viven en `business_days` / `cash_sessions`. |
 | 13 | `collection_sheets` | `collector_id`, `sheet_date`, `filter_used`, `status` (ACTIVE/REGENERATED). Una sola ACTIVE por (collector, date) — índice parcial, migración 014. |
 | 14 | `collection_sheet_details` | `sheet_id`, `installment_id`, `order_number`, `planned_amount`. |
 | 15 | `token_blacklist` | `token_jti`, `user_id` o `customer_id`, `expires_at`. |
