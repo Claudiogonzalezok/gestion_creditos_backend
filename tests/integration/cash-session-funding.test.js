@@ -341,3 +341,79 @@ describe('POST /api/cash-sessions/:id/funding — fondeo desde Caja General (#12
     expect(rows[0].closure_snapshot.expected.cash).toBe(4100);
   });
 });
+
+describe('fondeo — pendientes de la revisión de #176', () => {
+  /** Ingreso de caja con la clave dada, sembrado directo en otra caja (otra jornada). */
+  const seedIncomeElsewhere = async (clientRequestId, source) => {
+    const branch = (await pool.query(`SELECT id FROM branches WHERE code = 'HQ'`)).rows[0].id;
+    const day = await pool.query(
+      `INSERT INTO business_days (business_date, branch_id, status)
+       VALUES (CURRENT_DATE - 1, $1, 'OPEN') RETURNING id`,
+      [branch],
+    );
+    const other = await pool.query(
+      `INSERT INTO cash_sessions (business_day_id, owner_user_id, opened_by, opening_amount, status)
+       VALUES ($1, $2, $2, 0, 'OPEN') RETURNING id`,
+      [day.rows[0].id, admin.id],
+    );
+    await pool.query(
+      `INSERT INTO cash_session_manual_incomes
+         (cash_session_id, amount, amount_cash, amount_transfer, payment_method, description,
+          created_by, source, client_request_id)
+       VALUES ($1, 1000, 1000, 0, 'CASH', 'otro ingreso', $2, $3, $4)`,
+      [other.rows[0].id, admin.id, source, clientRequestId],
+    );
+  };
+
+  it('caja OPEN de una jornada CLOSED → 409 BUSINESS_DAY_CLOSED y Caja General no cambia', async () => {
+    await seedGeneral(5000, 0);
+    const session = await cashSessionsService.open({ opening_amount: 0 }, asUser(admin));
+    await pool.query(`UPDATE business_days SET status = 'CLOSED' WHERE id = $1`, [
+      session.business_day_id,
+    ]);
+
+    const res = await fund(session.id, { amount: 1000, payment_method: 'CASH' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('BUSINESS_DAY_CLOSED');
+    expect((await cashAccountsService.getBalance(acc.id)).current_balance).toBe(5000);
+    expect(await countFundingMovements()).toBe(0);
+  });
+
+  it.each(['SELLER', 'COLLECTOR', 'SELLER_COLLECTOR'])(
+    'un usuario %s no puede fondear → 403',
+    async (role) => {
+      await seedGeneral(5000, 0);
+      const session = await cashSessionsService.open({ opening_amount: 0 }, asUser(admin));
+      const user = await createUserFixture({ role });
+
+      const res = await request(app)
+        .post(`/api/cash-sessions/${session.id}/funding`)
+        .set(auth(user))
+        .send({ amount: 1000, payment_method: 'CASH' });
+
+      expect(res.status).toBe(403);
+      expect((await cashAccountsService.getBalance(acc.id)).current_balance).toBe(5000);
+    },
+  );
+
+  it.each([
+    ['un fondeo de otra caja', 'GENERAL_CASH'],
+    ['un ingreso manual', 'MANUAL'],
+  ])('client_request_id ya usado en %s → 409 CLIENT_REQUEST_ID_REUSED', async (_label, source) => {
+    await seedGeneral(5000, 0);
+    const session = await cashSessionsService.open({ opening_amount: 0 }, asUser(admin));
+    const key = randomUUID();
+    await seedIncomeElsewhere(key, source);
+
+    const res = await fund(session.id, {
+      amount: 1000,
+      payment_method: 'CASH',
+      client_request_id: key,
+    });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CLIENT_REQUEST_ID_REUSED');
+    expect((await cashAccountsService.getBalance(acc.id)).current_balance).toBe(5000);
+  });
+});
