@@ -149,7 +149,9 @@ const findLiquidations = async ({ userId } = {}) => {
 };
 
 // Resumen de lo pendiente de liquidar: todo usuario con comisiones PENDING y
-// los usuarios activos con sueldo sin liquidar en la semana.
+// los usuarios activos con sueldo sin liquidar en la semana. El sueldo solo se
+// suma a vendedores y cobradores activos, igual que en service.liquidate (#189):
+// un inactivo con comisiones muestra solo lo que se le va a pagar.
 // Muestra todas las comisiones PENDING (puede abarcar varios ciclos si no se liquidó el lunes anterior).
 const getWeeklySummary = async () => {
   const r = await pool.query(
@@ -160,7 +162,8 @@ const getWeeklySummary = async () => {
        COALESCE(SUM(cm.amount), 0)::float8          AS commissions_total,
        MIN(cm.week_start)                            AS earliest_week,
        MAX(cm.week_end)                              AS latest_week,
-       COALESCE(s.weekly_amount, 0)::float8          AS salary_amount
+       CASE WHEN u.status = 'ACTIVE' AND u.role IN ('SELLER','COLLECTOR','SELLER_COLLECTOR')
+            THEN COALESCE(s.weekly_amount, 0) ELSE 0 END::float8 AS salary_amount
      FROM users u
      LEFT JOIN commissions cm ON cm.user_id = u.id AND cm.status = 'PENDING'
      LEFT JOIN salaries s     ON s.user_id  = u.id AND s.active = true
@@ -180,7 +183,7 @@ const getWeeklySummary = async () => {
            )
          )
        )
-     GROUP BY u.id, u.full_name, u.role, s.weekly_amount
+     GROUP BY u.id, u.full_name, u.role, u.status, s.weekly_amount
      ORDER BY u.full_name`,
   );
   return r.rows.map((row) => ({

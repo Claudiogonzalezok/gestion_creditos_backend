@@ -46,23 +46,44 @@ const getWeeklySummary = async () => {
 
 // ── Liquidación ───────────────────────────────────────────────
 
+/** Roles que cobran sueldo semanal (además de comisiones). */
+const SALARY_ROLES = ['SELLER', 'COLLECTOR', 'SELLER_COLLECTOR'];
+
+/**
+ * true si al usuario se le liquida sueldo: activo y con rol de venta/cobranza.
+ * Las comisiones PENDING se liquidan siempre (#189); el sueldo, solo con esto.
+ * @param {{ status: string, role: string }} user
+ * @returns {boolean}
+ */
+const isSalaryEligible = (user) => user.status === 'ACTIVE' && SALARY_ROLES.includes(user.role);
+
 const liquidate = async (data, adminId) => {
   const { user_id, payment_method, transfer_reference } = data;
 
   // Verificar usuario (full_name necesario como beneficiary_name del movimiento)
   const userCheck = await pool.query(
-    `SELECT id, role, full_name FROM users WHERE id = $1 AND status = 'ACTIVE'`,
+    `SELECT id, role, status, full_name FROM users WHERE id = $1`,
     [user_id],
   );
-  if (!userCheck.rows.length) throw { status: 404, message: 'Usuario no encontrado o inactivo.' };
+  if (!userCheck.rows.length) throw { status: 404, message: 'Usuario no encontrado.' };
   const user = userCheck.rows[0];
-  if (!['SELLER', 'COLLECTOR', 'SELLER_COLLECTOR'].includes(user.role))
-    throw { status: 409, message: 'Solo se pueden liquidar Vendedores y Cobradores.' };
+
+  // #189: las comisiones PENDING se liquidan aunque el usuario esté inactivo o
+  // haya cambiado de rol (la venta generó la comisión y el resumen semanal las
+  // muestra). El sueldo, en cambio, es solo para vendedores y cobradores activos,
+  // el mismo criterio que usa queries.getWeeklySummary.
+  const salaryEligible = isSalaryEligible(user);
 
   // Pre-check rápido fuera de la transacción para fallo temprano
-  const salaryRecord = await queries.findSalary(user_id);
+  const salaryRecord = salaryEligible ? await queries.findSalary(user_id) : null;
   const salaryAmount = salaryRecord ? parseFloat(salaryRecord.weekly_amount) : 0;
   const preTotal = await queries.getPendingTotal(user_id);
+  if (!salaryEligible && preTotal <= 0)
+    throw {
+      status: 409,
+      message:
+        'El usuario no tiene comisiones pendientes. El sueldo solo se liquida a vendedores y cobradores activos.',
+    };
   if (preTotal + salaryAmount <= 0)
     throw {
       status: 409,
