@@ -220,9 +220,12 @@ const assertExpenseMutable = async (expense) => {
       code: 'BUSINESS_DAY_CLOSED',
     };
   if (expense.cash_session_id || expense.source === 'COMPANY') return;
-  const closedLegacy = await queries.isBusinessDayClosed(
-    expense.expense_date || expense.created_at,
-  );
+  // Ya entró en un cierre legacy que la 060 dejó solo en archive (#150).
+  // La jornada del gasto es la de su registro (register_date), no expense_date,
+  // que el usuario elige y puede cambiar.
+  const closedLegacy =
+    Boolean(expense.legacy_cash_register_id) ||
+    (await queries.isBusinessDayClosed(expense.register_date || expense.created_at));
   if (closedLegacy)
     throw {
       status: 409,

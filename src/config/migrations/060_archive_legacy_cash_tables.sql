@@ -10,9 +10,20 @@
 --      cash_registers que existían cuando corrió; POST /api/cash-register/close
 --      siguió vivo hasta #150. Cada cierre sin migrar pasa a una jornada AUDITED
 --      + caja sintética CLOSED, igual que en la 024, y se le vinculan los
---      movimientos de su día. Si la fecha ya tiene jornada, esa jornada manda y
---      el cierre queda solo en archive (no se puede crear una segunda caja en la
---      jornada, y meter una caja CLOSED en una jornada viva la bloquearía).
+--      movimientos de su día (salvo los sub-pagos por distribución y sus
+--      reversas, que nunca tuvieron caja: su plata ya está en el pago padre).
+--      Quedan solo en archive, sin jornada nueva:
+--        · los cierres de una fecha que ya tiene jornada: esa jornada manda (no
+--          se puede crear una segunda caja en ella, y meter una caja CLOSED en
+--          una jornada viva la bloquearía);
+--        · los cierres de hoy o posteriores: una jornada AUDITED de hoy impediría
+--          abrir la caja en todo el día. "Hoy" es la fecha local de Argentina
+--          (el runner de migraciones no fija la zona horaria de la sesión).
+--      Los gastos DAILY sin caja de esos cierres quedan marcados en
+--      expenses.legacy_cash_register_id: ya entraron en un cierre, así que no
+--      se pueden editar ni anular (antes los bloqueaba hasCashRegister). No se
+--      vinculan a la caja de la jornada: si está abierta, le cambiarían el
+--      esperado.
 --   2. La fecha de jornada de los cobros sin caja (anteriores a la Fase 2):
 --      cash_movements.register_date pasa a payments.legacy_register_date. Al
 --      revertir un cobro, su jornada sale de ahí y no de approved_at, que es
@@ -40,9 +51,17 @@ COMMENT ON SCHEMA archive IS
   'Tablas retiradas que se conservan por sus datos históricos (#150). La app no las usa.';
 
 -- ── 1. Cierres legacy sin migrar → jornada AUDITED + caja sintética ─────────
+ALTER TABLE public.expenses
+  ADD COLUMN IF NOT EXISTS legacy_cash_register_id UUID NULL
+    REFERENCES archive.cash_registers(id);
+
+COMMENT ON COLUMN public.expenses.legacy_cash_register_id IS
+  'Cierre legacy (archive.cash_registers) que incluyó este gasto DAILY sin caja y que la 060 no pasó a jornada. Con valor, el gasto es inmutable.';
+
 DO $$
 DECLARE
   v_branch_id       UUID;
+  v_cutoff          DATE;
   v_register        RECORD;
   v_business_day_id UUID;
   v_session_id      UUID;
@@ -59,6 +78,11 @@ BEGIN
     RAISE EXCEPTION '060: no se encontró la sucursal HQ (migración 023).';
   END IF;
 
+  -- Solo se migran cierres de fechas anteriores a hoy. LEAST cubre un servidor
+  -- en UTC (que ya pasó a mañana) y uno en una zona atrasada respecto de Argentina.
+  v_cutoff := LEAST(CURRENT_DATE,
+                    (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date);
+
   FOR v_register IN
     SELECT r.*
       FROM archive.cash_registers r
@@ -67,8 +91,15 @@ BEGIN
               WHERE cs.closure_snapshot ->> 'migrated_from_cash_register_id' = r.id::text)
      ORDER BY r.register_date
   LOOP
-    IF EXISTS (SELECT 1 FROM public.business_days
-                WHERE business_date = v_register.register_date AND branch_id = v_branch_id) THEN
+    IF v_register.register_date >= v_cutoff
+       OR EXISTS (SELECT 1 FROM public.business_days
+                   WHERE business_date = v_register.register_date AND branch_id = v_branch_id) THEN
+      UPDATE public.expenses
+         SET legacy_cash_register_id = v_register.id
+       WHERE cash_session_id IS NULL
+         AND source IS DISTINCT FROM 'COMPANY'
+         AND register_date = v_register.register_date
+         AND legacy_cash_register_id IS NULL;
       v_skipped := v_skipped + 1;
       CONTINUE;
     END IF;
@@ -123,11 +154,17 @@ BEGIN
     RETURNING id INTO v_session_id;
 
     -- Cobros del día: por la fecha contable de su movimiento legacy; los que no
-    -- tienen movimiento, por approved_at (mismo criterio que la 024).
+    -- tienen movimiento, por approved_at (mismo criterio que la 024). Los
+    -- sub-pagos por distribución y sus reversas quedan sin caja: su plata ya
+    -- está en el amount_received del padre (reverse() también los deja así).
     UPDATE public.payments p
        SET cash_session_id = v_session_id
      WHERE p.cash_session_id IS NULL
        AND p.status = 'APPROVED'
+       AND p.parent_payment_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM public.payments o
+                        WHERE o.id = p.reversed_by_payment_id
+                          AND o.parent_payment_id IS NOT NULL)
        AND (EXISTS (SELECT 1 FROM archive.cash_movements m
                      WHERE m.payment_id = p.id AND m.register_date = v_register.register_date)
             OR (NOT EXISTS (SELECT 1 FROM archive.cash_movements m WHERE m.payment_id = p.id)
@@ -158,7 +195,7 @@ BEGIN
   END LOOP;
 
   IF v_migrated > 0 OR v_skipped > 0 THEN
-    RAISE NOTICE '060: % cierre(s) legacy migrado(s); % quedan solo en archive (su fecha ya tenía jornada).',
+    RAISE NOTICE '060: % cierre(s) legacy migrado(s); % quedan solo en archive (su fecha ya tenía jornada o es de hoy).',
       v_migrated, v_skipped;
   END IF;
 END $$;
