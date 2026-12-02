@@ -304,4 +304,125 @@ describe('#150 — baja de la caja vieja', () => {
       ),
     ).resolves.toBeDefined();
   });
+
+  // ── Revisión de la 060 (Dante, 2026-12-02) ──────────────────────────────────
+
+  it('la 060 no migra un cierre legacy de hoy: la caja de hoy se puede abrir igual', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    await pool.query(
+      `INSERT INTO archive.cash_registers (register_date, closed_by) VALUES ($1, $2)`,
+      [today(), admin.id],
+    );
+
+    await rerun060();
+
+    const day = await pool.query(`SELECT status FROM business_days WHERE business_date = $1`, [
+      today(),
+    ]);
+    expect(day.rows).toEqual([]);
+    await expect(
+      cashSessionsService.open({ opening_amount: 0 }, asUser(admin)),
+    ).resolves.toMatchObject({ status: 'OPEN' });
+  });
+
+  it('un gasto DAILY sin caja de un cierre legacy salteado por la 060 sigue inmutable', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    await cashSessionsService.open({ opening_amount: 1000 }, asUser(admin));
+    const expense = await expensesService.create(
+      { amount: 100, description: 'gasto viejo', expense_date: today(), payment_method: 'CASH' },
+      asUser(admin),
+    );
+    // Gasto anterior a la Fase 2 de un día con cierre legacy, cuya jornada quedó
+    // colgada en READY_TO_CLOSE: la 060 saltea el cierre (la fecha ya tiene jornada).
+    const date = daysAgo(3);
+    await pool.query(
+      `UPDATE expenses SET cash_session_id = NULL, expense_date = $2, register_date = $2 WHERE id = $1`,
+      [expense.id, date],
+    );
+    await insertBusinessDay(date, 'READY_TO_CLOSE');
+    await pool.query(
+      `INSERT INTO archive.cash_registers (register_date, closed_by) VALUES ($1, $2)`,
+      [date, admin.id],
+    );
+
+    await rerun060();
+
+    await expect(
+      expensesService.update(
+        expense.id,
+        { amount: 150, description: 'editado', expense_date: date, payment_method: 'CASH' },
+        asUser(admin),
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: 'No se puede modificar un gasto que ya fue incluido en un cierre de caja.',
+    });
+    await expect(
+      expensesService.cancel(expense.id, { reason: 'anular' }, asUser(admin)),
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('la 060 no vincula a la caja sintética los sub-pagos por distribución ni sus reversas', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const date = daysAgo(6);
+    await pool.query(
+      `INSERT INTO archive.cash_registers (register_date, closed_by) VALUES ($1, $2)`,
+      [date, admin.id],
+    );
+    const parent = await legacyApprovedPayment({
+      admin,
+      approvedAt: `${date} 15:00`,
+      registerDate: date,
+    });
+    // Sub-pago: sin movimiento legacy, aprobado el mismo día. Su plata ya está
+    // dentro del amount_received del padre.
+    const child = await legacyApprovedPayment({ admin, approvedAt: `${date} 15:00` });
+    await pool.query(`UPDATE payments SET parent_payment_id = $2 WHERE id = $1`, [
+      child.id,
+      parent.id,
+    ]);
+    // Reversa del sub-pago (reverse() la crea sin caja, espejo del original).
+    const childReversal = await legacyApprovedPayment({ admin, approvedAt: `${date} 18:00` });
+    await pool.query(
+      `UPDATE payments SET is_reversal = TRUE, reversed_by_payment_id = $2 WHERE id = $1`,
+      [childReversal.id, child.id],
+    );
+
+    await rerun060();
+
+    const rows = await pool.query(
+      `SELECT id, cash_session_id FROM payments WHERE id = ANY($1::uuid[])`,
+      [[parent.id, child.id, childReversal.id]],
+    );
+    const byId = Object.fromEntries(rows.rows.map((r) => [r.id, r.cash_session_id]));
+    expect(byId[parent.id]).not.toBeNull();
+    expect(byId[child.id]).toBeNull();
+    expect(byId[childReversal.id]).toBeNull();
+  });
+
+  it('un gasto DAILY sin caja se bloquea por la jornada de su register_date, no por expense_date', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    await cashSessionsService.open({ opening_amount: 1000 }, asUser(admin));
+    const expense = await expensesService.create(
+      { amount: 100, description: 'gasto viejo', expense_date: today(), payment_method: 'CASH' },
+      asUser(admin),
+    );
+    // Entró en la jornada D-4 (cerrada), pero el usuario le puso fecha D-1 (abierta).
+    await pool.query(
+      `UPDATE expenses SET cash_session_id = NULL, register_date = $2, expense_date = $3 WHERE id = $1`,
+      [expense.id, daysAgo(4), daysAgo(1)],
+    );
+    await insertBusinessDay(daysAgo(4), 'CLOSED');
+
+    await expect(
+      expensesService.update(
+        expense.id,
+        { amount: 150, description: 'editado', expense_date: daysAgo(1), payment_method: 'CASH' },
+        asUser(admin),
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: 'No se puede modificar un gasto que ya fue incluido en un cierre de caja.',
+    });
+  });
 });
