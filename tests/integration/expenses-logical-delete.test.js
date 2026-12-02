@@ -211,3 +211,67 @@ describe('#179 — anulación respeta el estado de la caja y su jornada', () => 
     expect((await expenseRow(expense.id)).status).toBe('ACTIVE');
   });
 });
+
+describe('#193 — edición respeta el arqueo declarado, igual que la anulación', () => {
+  const edit = (id) =>
+    expensesService.update(
+      id,
+      { amount: 250, description: 'editado', expense_date: today(), payment_method: 'CASH' },
+      asUser(admin),
+    );
+  const amountOf = async (id) =>
+    (await pool.query(`SELECT amount::float8 AS a FROM expenses WHERE id = $1`, [id])).rows[0].a;
+
+  it('caja PENDING_RECONCILIATION (arqueo ya declarado) → 409 CASH_SESSION_NOT_OPEN', async () => {
+    const session = await cashSessionsService.open({ opening_amount: 1000 }, asUser(admin));
+    const expense = await dailyExpense();
+    await pool.query(
+      `UPDATE cash_sessions SET status = 'PENDING_RECONCILIATION', pending_reconciliation_at = NOW(),
+              pending_reconciliation_reason = 'test' WHERE id = $1`,
+      [session.id],
+    );
+
+    await expect(edit(expense.id)).rejects.toMatchObject({
+      status: 409,
+      code: 'CASH_SESSION_NOT_OPEN',
+    });
+    expect(await amountOf(expense.id)).toBe(100);
+  });
+
+  it('carrera con el cierre: espera el lock de la caja y revalida su estado', async () => {
+    const session = await cashSessionsService.open({ opening_amount: 1000 }, asUser(admin));
+    const expense = await dailyExpense();
+
+    // Simula un cierre en curso: bloquea la caja y la deja PENDING_RECONCILIATION.
+    const closer = await pool.connect();
+    let pending;
+    try {
+      await closer.query('BEGIN');
+      await closer.query(`SELECT id FROM cash_sessions WHERE id = $1 FOR UPDATE`, [session.id]);
+      pending = edit(expense.id).then(
+        (r) => ({ ok: r }),
+        (e) => ({ err: e }),
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      await closer.query(
+        `UPDATE cash_sessions SET status = 'PENDING_RECONCILIATION', pending_reconciliation_at = NOW(), pending_reconciliation_reason = 'test' WHERE id = $1`,
+        [session.id],
+      );
+      await closer.query('COMMIT');
+    } finally {
+      closer.release();
+    }
+
+    const res = await pending;
+    expect(res.err).toMatchObject({ status: 409, code: 'CASH_SESSION_NOT_OPEN' });
+    expect(await amountOf(expense.id)).toBe(100);
+  });
+
+  it('con la caja OPEN la edición sigue funcionando', async () => {
+    await cashSessionsService.open({ opening_amount: 1000 }, asUser(admin));
+    const expense = await dailyExpense();
+
+    await expect(edit(expense.id)).resolves.toBeDefined();
+    expect(await amountOf(expense.id)).toBe(250);
+  });
+});
