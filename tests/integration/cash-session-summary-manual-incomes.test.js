@@ -1,7 +1,8 @@
 // Integración — #182: el resumen de la caja separa cobros de ingresos manuales.
 //
-// `summary.collections` (Reportes > Cajas, "Cobros") son pagos + enganches,
-// igual que el "Cobros" de Reportes > Movimientos de caja. Los ingresos
+// `summary.collections` (Reportes > Cajas, "Cobros") son los cobros de cuotas,
+// igual que el "Cobros" de Reportes > Movimientos de caja (los enganches van
+// en `summary.down_payments`, #190). Los ingresos
 // manuales (incluido el fondeo desde Caja General, #128) van en
 // `summary.manual_incomes`.
 
