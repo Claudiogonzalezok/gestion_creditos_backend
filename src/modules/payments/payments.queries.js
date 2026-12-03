@@ -1,7 +1,7 @@
-const pool = require("../../config/db");
-const { runListQuery } = require("../../utils/pagination");
-const { movementConceptCase } = require("../../utils/movementConcept");
-const { toCents, fromCents } = require("../../utils/money");
+const pool = require('../../config/db');
+const { runListQuery } = require('../../utils/pagination');
+const { movementConceptCase } = require('../../utils/movementConcept');
+const { toCents, fromCents } = require('../../utils/money');
 
 const findAll = async ({
   status,
@@ -22,7 +22,7 @@ const findAll = async ({
            (SELECT id FROM payments rev WHERE rev.reversed_by_payment_id = p.id LIMIT 1) AS reversal_payment_id,
            i.installment_number, i.amount_due::float8, i.due_date,
            c.id AS credit_id, c.type AS credit_type,
-           ${movementConceptCase("p", "c")} AS concepto,
+           ${movementConceptCase('p', 'c')} AS concepto,
            cu.full_name AS customer_name, cu.dni AS customer_dni,
            u.full_name  AS collector_name
     FROM payments p
@@ -144,7 +144,7 @@ const create = async (
       notes || null,
       next_visit_date || null,
       cash_session_id || null,
-      generation_type || "COLLECTION",
+      generation_type || 'COLLECTION',
       client_request_id || null,
     ],
   );
@@ -167,6 +167,27 @@ const findByClientRequestId = async (collectorId, clientRequestId, db = pool) =>
     [collectorId, clientRequestId],
   );
   return r.rows[0] || null;
+};
+
+/**
+ * Fecha de la jornada en que se aprobó un cobro: la de su caja o, si es anterior
+ * a la Fase 2 (sin caja), la que tenía en cash_movements, guardada por la 060 en
+ * payments.legacy_register_date (#150). Nunca approved_at: es fecha calendario y
+ * un cobro aprobado 00:30 de D+1 con la jornada D abierta es de la jornada D.
+ * @param {object} client
+ * @param {string} paymentId
+ * @returns {Promise<string|null>} 'YYYY-MM-DD', o null si no se puede saber.
+ */
+const findPaymentJornadaDate = async (client, paymentId) => {
+  const r = await client.query(
+    `SELECT COALESCE(bd.business_date, p.legacy_register_date)::text AS jornada_date
+       FROM payments p
+       LEFT JOIN cash_sessions cs ON cs.id = p.cash_session_id
+       LEFT JOIN business_days bd ON bd.id = cs.business_day_id
+      WHERE p.id = $1`,
+    [paymentId],
+  );
+  return r.rows[0]?.jornada_date || null;
 };
 
 // ── Locks transaccionales (SELECT FOR UPDATE) ─────────────────────────────────
@@ -234,10 +255,9 @@ const lockAndGetInstallment = async (client, installmentId) => {
  * @returns {Promise<object|null>}
  */
 const lockAndGetCredit = async (client, creditId) => {
-  const r = await client.query(
-    `SELECT id, status FROM credits WHERE id = $1 FOR UPDATE`,
-    [creditId],
-  );
+  const r = await client.query(`SELECT id, status FROM credits WHERE id = $1 FOR UPDATE`, [
+    creditId,
+  ]);
   return r.rows[0] || null;
 };
 
@@ -351,6 +371,34 @@ const reject = async (client, id, rejectionReason, adminId) => {
 };
 
 /**
+ * Tras rechazar una pre-carga RENEWAL, fija last_penalty_applied_at de su cuota
+ * en hoy para no cobrar los días en que la mora estuvo congelada (#170). Solo
+ * actúa si no queda otra renovación PENDING sobre la misma cuota; la mora
+ * sigue normalmente desde el próximo cron.
+ * @param {object} client - Cliente de transacción pg.
+ * @param {string} paymentId - Pre-carga recién rechazada.
+ * @returns {Promise<void>}
+ */
+const resetPenaltyClockAfterRenewalRejection = async (client, paymentId) => {
+  await client.query(
+    `UPDATE installments i
+     SET last_penalty_applied_at = GREATEST(COALESCE(i.last_penalty_applied_at, CURRENT_DATE), CURRENT_DATE)
+     FROM payments p
+     WHERE p.id = $1
+       AND p.generation_type = 'RENEWAL'
+       AND i.id = p.installment_id
+       AND NOT EXISTS (
+         SELECT 1 FROM payments o
+         WHERE o.installment_id = p.installment_id
+           AND o.id <> p.id
+           AND o.status = 'PENDING'
+           AND o.generation_type = 'RENEWAL'
+       )`,
+    [paymentId],
+  );
+};
+
+/**
  * Saldo pendiente total de todas las cuotas no pagadas del crédito, neto de pre-cargas PENDING.
  * @param {string} creditId - ID del crédito.
  * @param {object} [db=pool] - Pool o cliente de transacción.
@@ -375,11 +423,7 @@ const getTotalPendingBalance = async (creditId, db = pool) => {
 };
 
 // Cuotas pendientes/vencidas/parciales ordenadas desde un número de cuota dado
-const getPendingInstallmentsFrom = async (
-  client,
-  creditId,
-  fromInstallmentNumber,
-) => {
+const getPendingInstallmentsFrom = async (client, creditId, fromInstallmentNumber) => {
   const r = await client.query(
     `SELECT id, installment_number, due_date,
             amount_due::float8, amount_paid::float8, penalty_amount::float8, status
@@ -402,10 +446,10 @@ const getPendingInstallmentsFrom = async (
  * @returns {string} '1 day' | '1 week' | '2 weeks' | '1 month'.
  */
 const frequencyToInterval = (paymentFrequency) => {
-  if (paymentFrequency === "DAILY") return "1 day";
-  if (paymentFrequency === "WEEKLY") return "1 week";
-  if (paymentFrequency === "BIWEEKLY") return "2 weeks";
-  if (paymentFrequency === "MONTHLY") return "1 month";
+  if (paymentFrequency === 'DAILY') return '1 day';
+  if (paymentFrequency === 'WEEKLY') return '1 week';
+  if (paymentFrequency === 'BIWEEKLY') return '2 weeks';
+  if (paymentFrequency === 'MONTHLY') return '1 month';
   throw new Error(`Frecuencia de pago no soportada: ${paymentFrequency}`);
 };
 
@@ -424,12 +468,7 @@ const frequencyToInterval = (paymentFrequency) => {
  *   Estado PREVIO al corrimiento de cada cuota corrida (y la fecha que le quedó
  *   después), para poder restaurarlo si el cobro que lo provocó se revierte.
  */
-const shiftInstallmentDates = async (
-  client,
-  creditId,
-  paymentFrequency,
-  baseDueDate,
-) => {
+const shiftInstallmentDates = async (client, creditId, paymentFrequency, baseDueDate) => {
   const interval = frequencyToInterval(paymentFrequency);
 
   // Las cuotas restantes toman las fechas de las cuotas adelantadas:
@@ -465,10 +504,10 @@ const shiftInstallmentDates = async (
  * @param {Array<object>} snapshot - Filas devueltas por shiftInstallmentDates.
  */
 const saveAdvanceDueDatesSnapshot = async (client, paymentId, snapshot) => {
-  await client.query(
-    `UPDATE payments SET advance_due_dates_snapshot = $1::jsonb WHERE id = $2`,
-    [JSON.stringify(snapshot), paymentId],
-  );
+  await client.query(`UPDATE payments SET advance_due_dates_snapshot = $1::jsonb WHERE id = $2`, [
+    JSON.stringify(snapshot),
+    paymentId,
+  ]);
 };
 
 /**
@@ -572,18 +611,17 @@ const createPartialAdvancePayment = async (
  *   · status por la nueva fecha con la misma regla que updateInstallment (OVERDUE
  *     si venció + gracia, sino PENDING).
  *   · original_due_date se guarda solo la primera vez.
+ *   · last_penalty_applied_at = hoy (#170): la mora ya se cobró dentro de la
+ *     renovación, y si venía de una pre-carga la demora en aprobarla es de la
+ *     empresa. El cron arranca a contar mora recién desde mañana, nunca
+ *     retroactiva por los días que la renovación estuvo pendiente.
  * El capital efectivamente debido (amount_paid) NO se toca: sigue debiéndose igual.
  * @param {object} client - Cliente de transacción.
  * @param {string} installmentId - Cuota a renovar.
  * @param {string} paymentFrequency - Frecuencia del crédito.
  * @param {number} graceDays - Días de gracia del system_config.
  */
-const renewInstallment = async (
-  client,
-  installmentId,
-  paymentFrequency,
-  graceDays,
-) => {
+const renewInstallment = async (client, installmentId, paymentFrequency, graceDays) => {
   const interval = frequencyToInterval(paymentFrequency);
   await client.query(
     `UPDATE installments
@@ -591,6 +629,7 @@ const renewInstallment = async (
            due_date          = (due_date + $2::interval)::date,
            amount_due        = COALESCE(original_amount, amount_due - penalty_amount),
            penalty_amount    = 0,
+           last_penalty_applied_at = CURRENT_DATE,
            status            = CASE
                                  WHEN (due_date + $2::interval)::date < (CURRENT_DATE - ($3)::int * INTERVAL '1 day')
                                    THEN 'OVERDUE'
@@ -650,7 +689,7 @@ const markInstallmentAsPrepaid = async (
       installmentId,
       parentPaymentId || null,
       // Fallback por método si no se pasó ratio (llamadas legacy de un solo medio).
-      cashRatio != null ? cashRatio : paymentMethod === "CASH" ? 1 : 0,
+      cashRatio != null ? cashRatio : paymentMethod === 'CASH' ? 1 : 0,
     ],
   );
   await client.query(
@@ -667,7 +706,8 @@ const markInstallmentAsPrepaid = async (
  * penalty intacta). Recibe la cuota YA resuelta por el flujo de aprobación: no
  * re-consulta ni lockea, porque la misma transacción que la creó ya la posee de
  * forma exclusiva. Imputa a la caja activa vía cash_session_id (el dinero se
- * recibe al aprobar) y agrupa la operación con batch_id para trazabilidad futura.
+ * recibe al aprobar) y agrupa la operación con batch_id para trazabilidad futura
+ * (#138: hoy nada lo lee; queda reservado para listar o revertir un lote de adelantos).
  * @param {object} client - Cliente de transacción.
  * @param {object} data - installmentId, amountReceived, amountCash, amountTransfer,
  *   paymentMethod, transferReference, adminId, cashSessionId, batchId.
@@ -748,7 +788,7 @@ const createApproved = async (
       transferReference || null,
       notes || null,
       cashSessionId || null,
-      generationType || "COLLECTION",
+      generationType || 'COLLECTION',
       clientRequestId || null,
     ],
   );
@@ -919,6 +959,7 @@ const getRenewableLoan = async (creditId, db = pool) => {
 };
 
 module.exports = {
+  findPaymentJornadaDate,
   findAll,
   findById,
   getPendingCommittedAmount,
@@ -932,6 +973,7 @@ module.exports = {
   countPendingInstallments,
   settleCredit,
   reject,
+  resetPenaltyClockAfterRenewalRejection,
   getTotalPendingBalance,
   getPendingInstallmentsFrom,
   shiftInstallmentDates,

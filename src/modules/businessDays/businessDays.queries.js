@@ -1,4 +1,4 @@
-const pool = require("../../config/db");
+const pool = require('../../config/db');
 
 // ── Branches (helpers livianos; el módulo de branches per se se hará luego) ─
 
@@ -112,12 +112,11 @@ const countSessionsByStatus = async (businessDayId, db = pool) => {
 const maybeTransitionToReadyToClose = async (client, businessDayId) => {
   const day = await lockAndGetById(client, businessDayId);
   if (!day) return { transitioned: false, status: null };
-  if (day.status !== "OPEN") return { transitioned: false, status: day.status };
+  if (day.status !== 'OPEN') return { transitioned: false, status: day.status };
 
   const counts = await countSessionsByStatus(businessDayId, client);
   // Necesita al menos una caja y NINGUNA OPEN ni PENDING.
-  if (counts.total_count === 0)
-    return { transitioned: false, status: day.status };
+  if (counts.total_count === 0) return { transitioned: false, status: day.status };
   if (counts.open_count > 0 || counts.pending_count > 0)
     return { transitioned: false, status: day.status };
 
@@ -210,8 +209,8 @@ const audit = async (client, id, { auditedBy, observations }) => {
 
 /**
  * IMP-1: devuelve la fecha (`business_date`) de la jornada activa más reciente
- * de la sucursal — autoridad operativa post-rediseño. Reemplaza a
- * cashRegisterQueries.findUnclosedJornadaDate (legacy).
+ * de la sucursal — autoridad operativa post-rediseño.
+ * Reemplaza a la query legacy de cashRegister (eliminada en #151).
  *
  * Una jornada está "activa" mientras su status sea OPEN o READY_TO_CLOSE.
  * Cuando se cierra (CLOSED/AUDITED) deja de aceptar movimientos nuevos.
@@ -268,7 +267,7 @@ const isJornadaMutable = async (businessDate, branchId, db = pool) => {
     [businessDate, branchId],
   );
   if (!r.rows.length) return false;
-  return ["OPEN", "READY_TO_CLOSE"].includes(r.rows[0].status);
+  return ['OPEN', 'READY_TO_CLOSE'].includes(r.rows[0].status);
 };
 
 const findAll = async ({ status, branchId, dateFrom, dateTo } = {}) => {

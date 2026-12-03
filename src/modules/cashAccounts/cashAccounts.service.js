@@ -1,22 +1,22 @@
-const queries = require("./cashAccounts.queries");
-const { withTransaction } = require("../../utils/transaction");
-const { round2 } = require("../../utils/money");
+const queries = require('./cashAccounts.queries');
+const { withTransaction } = require('../../utils/transaction');
+const { round2 } = require('../../utils/money');
 
 // Dirección fija para tipos no-ADJUSTMENT. ADJUSTMENT requiere direction
 // explícito desde el caller.
 const FIXED_DIRECTION = {
-  DROP_IN: "IN",
-  SUPPLIER_PAYMENT: "OUT",
-  SALARY_PAYMENT: "OUT",
-  EXPENSE: "OUT",
-  MANUAL_INCOME: "IN",
+  DROP_IN: 'IN',
+  SUPPLIER_PAYMENT: 'OUT',
+  SALARY_PAYMENT: 'OUT',
+  EXPENSE: 'OUT',
+  MANUAL_INCOME: 'IN',
+  SESSION_FUNDING: 'OUT',
 };
 
 // IMP-6: SALARY_PAYMENT no es público (ver cashAccounts.constants).
-const { PUBLIC_MOVEMENT_TYPES } = require("./cashAccounts.constants");
+const { PUBLIC_MOVEMENT_TYPES } = require('./cashAccounts.constants');
 
-const hasValue = (v) =>
-  v !== undefined && v !== null && String(v).trim() !== "";
+const hasValue = (v) => v !== undefined && v !== null && String(v).trim() !== '';
 
 const err = (status, message, code) => {
   const e = new Error(message);
@@ -26,13 +26,9 @@ const err = (status, message, code) => {
 };
 
 const resolveDirection = (movementType, requestedDirection) => {
-  if (movementType === "ADJUSTMENT") {
-    if (!["IN", "OUT"].includes(requestedDirection)) {
-      throw err(
-        422,
-        "ADJUSTMENT requiere direction IN u OUT.",
-        "INVALID_DIRECTION",
-      );
+  if (movementType === 'ADJUSTMENT') {
+    if (!['IN', 'OUT'].includes(requestedDirection)) {
+      throw err(422, 'ADJUSTMENT requiere direction IN u OUT.', 'INVALID_DIRECTION');
     }
     return requestedDirection;
   }
@@ -62,20 +58,16 @@ const getMethodBalances = async (db, account) => {
  * @returns {{amountCash:number, amountTransfer:number}}
  */
 const splitByMethod = (method, amount) => {
-  if (method !== "CASH" && method !== "TRANSFER") {
-    throw err(
-      422,
-      "payment_method debe ser CASH o TRANSFER.",
-      "INVALID_PAYMENT_METHOD",
-    );
+  if (method !== 'CASH' && method !== 'TRANSFER') {
+    throw err(422, 'payment_method debe ser CASH o TRANSFER.', 'INVALID_PAYMENT_METHOD');
   }
   return {
-    amountCash: method === "CASH" ? amount : 0,
-    amountTransfer: method === "TRANSFER" ? amount : 0,
+    amountCash: method === 'CASH' ? amount : 0,
+    amountTransfer: method === 'TRANSFER' ? amount : 0,
   };
 };
 
-const METHOD_LABEL = { CASH: "efectivo", TRANSFER: "transferencia" };
+const METHOD_LABEL = { CASH: 'efectivo', TRANSFER: 'transferencia' };
 
 /**
  * Rechaza con 409 INSUFFICIENT_METHOD_BALANCE si algún medio no alcanza.
@@ -90,13 +82,13 @@ const assertMethodBalances = async (client, account, required) => {
     CASH: balances.cash_balance,
     TRANSFER: balances.transfer_balance,
   };
-  for (const method of ["CASH", "TRANSFER"]) {
+  for (const method of ['CASH', 'TRANSFER']) {
     const need = round2(required[method] || 0);
     if (need > 0 && need > available[method]) {
       throw err(
         409,
         `Saldo insuficiente en ${METHOD_LABEL[method]}. Disponible: ${available[method]}. Monto requerido: ${need}.`,
-        "INSUFFICIENT_METHOD_BALANCE",
+        'INSUFFICIENT_METHOD_BALANCE',
       );
     }
   }
@@ -114,7 +106,7 @@ const assertMethodBalances = async (client, account, required) => {
  */
 const assertMethodAvailable = async (client, accountId, method, amount) => {
   const account = await queries.lockAndGetBalance(client, accountId);
-  if (!account) throw err(404, "Cuenta no encontrada.", "NOT_FOUND");
+  if (!account) throw err(404, 'Cuenta no encontrada.', 'NOT_FOUND');
   return assertMethodBalances(client, account, { [method]: amount });
 };
 
@@ -143,16 +135,16 @@ const insertMovementWithBalance = async (client, params) => {
 
   // 1) Lock fila de la cuenta + leer balance fresco.
   const account = await queries.lockAndGetBalance(client, cashAccountId);
-  if (!account) throw err(404, "Cuenta no encontrada.", "NOT_FOUND");
+  if (!account) throw err(404, 'Cuenta no encontrada.', 'NOT_FOUND');
   if (!account.is_active)
     throw err(
       409,
-      "La cuenta está inactiva. No se pueden registrar movimientos.",
-      "ACCOUNT_INACTIVE",
+      'La cuenta está inactiva. No se pueden registrar movimientos.',
+      'ACCOUNT_INACTIVE',
     );
 
   // 2) Calcular nuevo saldo según direction.
-  const delta = direction === "IN" ? amount : -amount;
+  const delta = direction === 'IN' ? amount : -amount;
   const newBalance = Number((account.current_balance + delta).toFixed(2));
 
   // 3) Validar regla universal: saldo nunca negativo.
@@ -160,26 +152,26 @@ const insertMovementWithBalance = async (client, params) => {
     throw err(
       409,
       `Saldo insuficiente en la cuenta. Saldo actual: ${account.current_balance}. Monto requerido: ${amount}.`,
-      "INSUFFICIENT_BALANCE",
+      'INSUFFICIENT_BALANCE',
     );
   }
 
   // 3b) Todo egreso debe declarar su medio (efectivo/transferencia) y se
   // valida el saldo de cada medio bajo el mismo lock FOR UPDATE (issue #93).
-  const outSplit = direction === "OUT";
+  const outSplit = direction === 'OUT';
   if (outSplit) {
     if (amountCash === undefined && amountTransfer === undefined) {
       throw err(
         422,
-        "Todo egreso de Caja General debe declarar su medio de pago (efectivo o transferencia).",
-        "PAYMENT_METHOD_REQUIRED",
+        'Todo egreso de Caja General debe declarar su medio de pago (efectivo o transferencia).',
+        'PAYMENT_METHOD_REQUIRED',
       );
     }
     if (round2((amountCash || 0) + (amountTransfer || 0)) !== round2(amount)) {
       throw err(
         422,
-        "amount debe coincidir con amount_cash + amount_transfer.",
-        "INVALID_SPLIT_TOTAL",
+        'amount debe coincidir con amount_cash + amount_transfer.',
+        'INVALID_SPLIT_TOTAL',
       );
     }
     await assertMethodBalances(client, account, {
@@ -190,7 +182,7 @@ const insertMovementWithBalance = async (client, params) => {
 
   let splitCash = 0;
   let splitTransfer = 0;
-  if (direction === "IN") {
+  if (direction === 'IN') {
     splitCash = amountCash ?? amount;
     splitTransfer = amountTransfer ?? 0;
   } else if (outSplit) {
@@ -225,7 +217,7 @@ const getAll = async () => queries.findAllActive();
 
 const getById = async (id) => {
   const account = await queries.findById(id);
-  if (!account) throw err(404, "Cuenta no encontrada.", "NOT_FOUND");
+  if (!account) throw err(404, 'Cuenta no encontrada.', 'NOT_FOUND');
   return account;
 };
 
@@ -290,62 +282,49 @@ const listMovements = async (
  * tesorería, no de caja operativa.
  */
 const registerMovement = async (accountId, body, user) => {
-  const {
-    movementType,
-    direction: requestedDirection,
-    description,
-    beneficiaryName,
-  } = body;
+  const { movementType, direction: requestedDirection, description, beneficiaryName } = body;
 
   if (!PUBLIC_MOVEMENT_TYPES.includes(movementType)) {
     throw err(
       422,
-      `movement_type inválido. Permitidos: ${PUBLIC_MOVEMENT_TYPES.join(", ")}.`,
-      "INVALID_MOVEMENT_TYPE",
+      `movement_type inválido. Permitidos: ${PUBLIC_MOVEMENT_TYPES.join(', ')}.`,
+      'INVALID_MOVEMENT_TYPE',
     );
   }
   const direction = resolveDirection(movementType, requestedDirection);
   let hasSplit = hasValue(body.amount_cash) || hasValue(body.amount_transfer);
   let amountCash = hasSplit ? round2(parseFloat(body.amount_cash) || 0) : null;
-  let amountTransfer = hasSplit
-    ? round2(parseFloat(body.amount_transfer) || 0)
-    : null;
+  let amountTransfer = hasSplit ? round2(parseFloat(body.amount_transfer) || 0) : null;
   // Formato simple: amount + payment_method (un solo medio).
   if (!hasSplit && hasValue(body.payment_method)) {
     const total = round2(parseFloat(body.amount));
     ({ amountCash, amountTransfer } = splitByMethod(body.payment_method, total));
     hasSplit = true;
   }
-  if (direction === "OUT" && !hasSplit) {
+  if (direction === 'OUT' && !hasSplit) {
     throw err(
       422,
-      "Todo egreso debe declarar su medio: payment_method o amount_cash/amount_transfer.",
-      "PAYMENT_METHOD_REQUIRED",
+      'Todo egreso debe declarar su medio: payment_method o amount_cash/amount_transfer.',
+      'PAYMENT_METHOD_REQUIRED',
     );
   }
-  const amount = hasSplit
-    ? round2(amountCash + amountTransfer)
-    : round2(parseFloat(body.amount));
+  const amount = hasSplit ? round2(amountCash + amountTransfer) : round2(parseFloat(body.amount));
 
   if (!(amount > 0)) {
-    throw err(422, "amount debe ser > 0.", "INVALID_AMOUNT");
+    throw err(422, 'amount debe ser > 0.', 'INVALID_AMOUNT');
   }
   if (hasSplit && (amountCash < 0 || amountTransfer < 0)) {
     throw err(
       422,
-      "amount_cash y amount_transfer no pueden ser negativos.",
-      "INVALID_SPLIT_AMOUNT",
+      'amount_cash y amount_transfer no pueden ser negativos.',
+      'INVALID_SPLIT_AMOUNT',
     );
   }
-  if (
-    hasSplit &&
-    hasValue(body.amount) &&
-    round2(parseFloat(body.amount)) !== amount
-  ) {
+  if (hasSplit && hasValue(body.amount) && round2(parseFloat(body.amount)) !== amount) {
     throw err(
       422,
-      "amount debe coincidir con amount_cash + amount_transfer.",
-      "INVALID_SPLIT_TOTAL",
+      'amount debe coincidir con amount_cash + amount_transfer.',
+      'INVALID_SPLIT_TOTAL',
     );
   }
 

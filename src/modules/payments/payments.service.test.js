@@ -15,15 +15,6 @@ jest.mock('./payments.queries', () => ({
   findById: jest.fn(),
 }));
 
-jest.mock('./cash_movements.queries', () => ({
-  create: jest.fn(),
-}));
-
-jest.mock('../cashRegister/cashRegister.queries', () => ({
-  findByDate:              jest.fn(),
-  findUnclosedJornadaDate: jest.fn().mockResolvedValue(null),
-}));
-
 jest.mock('../businessDays/businessDays.queries', () => ({
   findDefaultBranch: jest.fn(),
   findActiveJornadaDate: jest.fn(),
@@ -54,8 +45,6 @@ jest.mock('../../utils/date', () => ({
 }));
 
 const queries = require('./payments.queries');
-const cashMovementsQueries = require('./cash_movements.queries');
-const cashRegisterQueries = require('../cashRegister/cashRegister.queries');
 const businessDaysQueries = require('../businessDays/businessDays.queries');
 const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
 const { withTransaction } = require('../../utils/transaction');
@@ -69,16 +58,21 @@ describe('payments.service holiday-related behavior', () => {
     withTransaction.mockImplementation(async (callback) => callback(client));
     // Devuelve { rows: [] } para cualquier client.query (ej: SELECT status FROM installments)
     client.query.mockResolvedValue({ rows: [] });
-    cashRegisterQueries.findByDate.mockResolvedValue(null);
     businessDaysQueries.findDefaultBranch.mockResolvedValue({ id: 'branch-hq' });
     businessDaysQueries.findActiveJornadaDate.mockResolvedValue('2026-05-01');
     businessDaysQueries.findActiveBusinessDay.mockResolvedValue({
-      id: 'bday-1', business_date: '2026-05-01', branch_id: 'branch-hq', status: 'OPEN',
+      id: 'bday-1',
+      business_date: '2026-05-01',
+      branch_id: 'branch-hq',
+      status: 'OPEN',
     });
     businessDaysQueries.isJornadaMutable.mockResolvedValue(true);
     cashSessionsQueries.lockActiveSessionForCurrentJornada.mockResolvedValue({
-      id: 'cs-1', business_day_id: 'bday-1', owner_user_id: 'admin-1',
-      opening_amount: 0, status: 'OPEN',
+      id: 'cs-1',
+      business_day_id: 'bday-1',
+      owner_user_id: 'admin-1',
+      opening_amount: 0,
+      status: 'OPEN',
     });
     queries.lockAndGetCredit.mockResolvedValue({ id: 'credit-1', status: 'ACTIVE' });
     queries.countPendingInstallments.mockResolvedValue(1);
@@ -89,15 +83,15 @@ describe('payments.service holiday-related behavior', () => {
   // conditions, _applyPaymentToInstallments usa estos valores (no los del
   // payment.amount_*), así que los mocks deben reflejarlos correctamente.
   const freshInstShape = (overrides = {}) => ({
-    id:                 'inst-1',
-    credit_id:          'credit-1',
+    id: 'inst-1',
+    credit_id: 'credit-1',
     installment_number: 1,
-    due_date:           '2026-05-04',
-    amount_due:         1000,
-    amount_paid:        0,
-    penalty_amount:     0,
-    status:             'OVERDUE',
-    payment_frequency:  'WEEKLY',
+    due_date: '2026-05-04',
+    amount_due: 1000,
+    amount_paid: 0,
+    penalty_amount: 0,
+    status: 'OVERDUE',
+    payment_frequency: 'WEEKLY',
     ...overrides,
   });
 
@@ -126,7 +120,6 @@ describe('payments.service holiday-related behavior', () => {
 
     expect(queries.approve).toHaveBeenCalledWith(client, 'payment-1', 'admin-1', 'cs-1');
     expect(queries.shiftInstallmentDates).not.toHaveBeenCalled();
-    expect(cashMovementsQueries.create).toHaveBeenCalled();
   });
 
   it('si un cobro adelanta cuotas, corre fechas restantes tomando como base el due_date ajustado', async () => {

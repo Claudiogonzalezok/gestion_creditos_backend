@@ -59,7 +59,6 @@ src/
 │   ├── businessDays/                    # Jornadas contables (Caja V4)
 │   ├── cashSessions/                    # Cajas operativas + drops + ingresos manuales (Caja V4)
 │   ├── cashAccounts/                    # Tesorería / Caja General (Caja V4)
-│   ├── cashRegister/                    # [LEGACY] — no agregar lógica nueva
 │   ├── expenses/
 │   ├── expenseCategories/               # Categorías de gastos
 │   ├── holidays/                        # Feriados y días no hábiles
@@ -175,12 +174,7 @@ Cache con TTL sin dependencias externas (no requiere Redis). Vive en el proceso 
 | `cash_accounts`                | Cuentas de tesorería / Caja General. Balance cacheado con CHECK >= 0                                                                  |
 | `cash_account_movements`       | Movimientos de tesorería: `DROP_IN`, `SALARY_PAYMENT`, `SUPPLIER_PAYMENT`, `EXPENSE`, `ADJUSTMENT`, `MANUAL_INCOME`                   |
 
-### Tablas legacy (deprecated)
-
-| Tabla            | Estado                                             |
-| ---------------- | -------------------------------------------------- |
-| `cash_registers` | Deprecated — no agregar lógica nueva. Ver Caja V4. |
-| `cash_movements` | Deprecated — no agregar lógica nueva. Ver Caja V4. |
+Las tablas legacy `cash_registers` y `cash_movements` se archivaron en el schema `archive` en la migración 060 (#150); la app no las usa.
 
 ### Campos clave en `credits`
 

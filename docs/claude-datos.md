@@ -15,12 +15,12 @@
 | 9 | `installments` | `credit_id`, `installment_number`, `due_date`, `original_due_date`, `amount_due`, `amount_paid`, `penalty_amount`, `status`. |
 | 10 | `payments` | Pre-cargas de cobro. `installment_id`, `collector_id`, `amount_received`, `payment_method`, `status` (PENDING/APPROVED/REJECTED). |
 | 11 | `credit_down_payments` | Enganches y prepagos. `credit_id`, `payment_type` (DOWN_PAYMENT/PREPAID_INSTALLMENT), `amount`, `payment_method`. |
-| 12 | `cash_registers` | Cierres diarios. `register_date` (UNIQUE), `total_collected`, `declared_cash`, `difference`, `difference_status`. |
+| 12 | ~~`cash_registers`~~ | Archivada en `archive.cash_registers` (migración 060, #150); la app no la usa. Los cierres viven en `business_days` / `cash_sessions`. |
 | 13 | `collection_sheets` | `collector_id`, `sheet_date`, `filter_used`, `status` (ACTIVE/REGENERATED). Una sola ACTIVE por (collector, date) — índice parcial, migración 014. |
 | 14 | `collection_sheet_details` | `sheet_id`, `installment_id`, `order_number`, `planned_amount`. |
 | 15 | `token_blacklist` | `token_jti`, `user_id` o `customer_id`, `expires_at`. |
 | 16 | `salaries` | `user_id`, `weekly_amount`, `active`. Solo para COLLECTOR/SELLER_COLLECTOR. |
-| 17 | `commissions` | `user_id`, `credit_id`, `amount`, `status` (PENDING/PAID/REVERSED), `week_start`, `week_end`. |
+| 17 | `commissions` | `user_id`, `credit_id`, `amount`, `status` (PENDING/PAID; REVERSED reservado sin uso, #149), `week_start`, `week_end`. |
 | 18 | `commission_liquidations` | `user_id`, `week_start`, `week_end`, `commissions_total`, `salary_amount`, `total_paid`. |
 | 19 | `expenses` | `amount`, `description`, `expense_date`, `payment_method`, `category_id`, `created_by`. |
 | 20 | `system_config` | `key` (PK), `value` (string), `description`, `updated_by`. |
@@ -51,6 +51,13 @@ payment_frequency   VARCHAR   DAILY | WEEKLY | BIWEEKLY | MONTHLY  (DAILY desde 
 - `REFINANCED` — cuota de un crédito refinanciado (excluida de mora, planillas y reportes)
 - `PLAN_CHANGE_CANCELLED` — cuota anulada por cambio de plan
 - `WRITTEN_OFF` — cuota de un crédito castigado
+
+## Valores y columnas reservados (sin uso en el código, #138)
+No se borran: el schema los acepta pero nada los escribe o lee. Antes de usarlos, implementar el flujo completo.
+- `credit_refinancings.refinancing_type`: solo se graba `STANDARD`. `PARTIAL`, `CAMPAIGN`, `JUDICIAL` y `AUTOMATIC` quedan reservados.
+- `payments.batch_id`: se graba al aprobar cuotas adelantadas (agrupa el lote), pero nada lo lee todavía. Reservado para listar o revertir un lote.
+- `cash_sessions.shift_label`: en desuso desde la migración 037 (una caja por jornada). La columna queda por datos históricos; la API no la expone ni la acepta.
+- `commissions.status = 'REVERSED'`: reservado; ver #149.
 
 ## Parámetros configurables — `system_config`
 
@@ -115,10 +122,10 @@ GET    /api/commissions/weekly-summary
 
 GET    /api/expenses
 POST   /api/expenses
-DELETE /api/expenses/:id
+POST   /api/expenses/:id/cancel (reason; baja lógica, #172)
 
-GET    /api/cash-register/dashboard
-POST   /api/cash-register/close     (declared_cash, force?)
+GET    /api/cash-sessions/active | :id/snapshot | :id/movements
+POST   /api/cash-sessions/:id/close
 
 GET    /api/reports/summary | collection | portfolio | overdue | products | upcoming | collectors
 

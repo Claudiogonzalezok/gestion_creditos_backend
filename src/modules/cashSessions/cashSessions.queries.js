@@ -1,5 +1,6 @@
 const pool = require('../../config/db');
 const { runListQuery } = require('../../utils/pagination');
+const { movementConceptCase } = require('../../utils/movementConcept');
 
 // ── Cash sessions ───────────────────────────────────────────────────────────
 
@@ -168,8 +169,9 @@ const lockAndGetById = async (client, id) => {
  * @param {string} [filters.branchId]
  */
 const findAll = async (filters = {}) => {
-  // F2-0: `summary` agrega los totales del cierre (collections, expenses,
-  // drops, difference) en una sola estructura. Es objeto JSONB construido
+  // F2-0: `summary` agrega los totales del cierre (collections, down_payments,
+  // manual_incomes, fundings, expenses, loans, drops, difference) en una sola
+  // estructura. Es objeto JSONB construido
   // desde el closure_snapshot del cierre — los consumers NO tocan
   // closure_snapshot directamente, así la API queda estable frente a la
   // futura evolución del snapshot (v2) y la incorporación de nuevos
@@ -179,7 +181,7 @@ const findAll = async (filters = {}) => {
   let q = `
     SELECT cs.id, cs.business_day_id, cs.owner_user_id, cs.opened_at, cs.opened_by,
            cs.opening_amount::float8 AS opening_amount,
-           cs.status, cs.shift_label,
+           cs.status,
            cs.closed_at, cs.closed_by,
            cs.closure_total_difference::float8 AS closure_total_difference,
            cs.closure_difference_status,
@@ -188,13 +190,25 @@ const findAll = async (filters = {}) => {
            bd.business_date, bd.branch_id,
            u.full_name AS owner_name,
            CASE WHEN cs.closure_snapshot IS NOT NULL THEN jsonb_build_object(
-              'collections',
+             -- Solo cobros de cuotas, como total_collections del reporte de
+             -- movimientos de caja (#190).
+             'collections',
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'payments'      ->> 'cash')::float8, 0) +
-                COALESCE((cs.closure_snapshot -> 'collections' -> 'payments'      ->> 'transfer')::float8, 0) +
+                COALESCE((cs.closure_snapshot -> 'collections' -> 'payments'      ->> 'transfer')::float8, 0),
+             -- Enganches y cuotas adelantadas históricas (PREPAID_INSTALLMENT):
+             -- aparte de los cobros, como total_down_payments (#190).
+             'down_payments',
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'down_payments' ->> 'cash')::float8, 0) +
-                COALESCE((cs.closure_snapshot -> 'collections' -> 'down_payments' ->> 'transfer')::float8, 0) +
+                COALESCE((cs.closure_snapshot -> 'collections' -> 'down_payments' ->> 'transfer')::float8, 0),
+             -- Ingresos manuales (sin el fondeo desde Caja General, que va en fundings, #128):
+             -- aparte de los cobros, igual que en el reporte de movimientos (#182).
+             'manual_incomes',
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'manual_incomes' ->> 'cash')::float8, 0) +
                 COALESCE((cs.closure_snapshot -> 'collections' -> 'manual_incomes' ->> 'transfer')::float8, 0),
+             -- Fondeos desde Caja General (#128): no son cobranzas ni capital nuevo.
+             'fundings',
+               COALESCE((cs.closure_snapshot -> 'collections' -> 'fundings' ->> 'cash')::float8, 0) +
+               COALESCE((cs.closure_snapshot -> 'collections' -> 'fundings' ->> 'transfer')::float8, 0),
              'expenses',
                COALESCE((cs.closure_snapshot -> 'outflows' -> 'expenses' ->> 'cash')::float8, 0) +
                COALESCE((cs.closure_snapshot -> 'outflows' -> 'expenses' ->> 'transfer')::float8, 0),
@@ -288,6 +302,45 @@ const markPending = async (client, id, { reason }) => {
     [id, reason],
   );
   return r.rows[0] || null;
+};
+
+/**
+ * Bloquea (FOR UPDATE) las cajas OPEN de una jornada. El cierre forzado lo
+ * llama ANTES de bloquear la jornada para respetar el orden caja → jornada
+ * que usan cierre, drops e ingresos, y evitar deadlocks.
+ * @param {import('pg').PoolClient} client - Cliente transaccional.
+ * @param {string} businessDayId - Jornada cuyas cajas se bloquean.
+ * @returns {Promise<string[]>} Ids de las cajas bloqueadas.
+ */
+const lockOpenSessionsByBusinessDay = async (client, businessDayId) => {
+  const r = await client.query(
+    `SELECT id FROM cash_sessions
+     WHERE business_day_id = $1 AND status = 'OPEN'
+     ORDER BY id
+     FOR UPDATE`,
+    [businessDayId],
+  );
+  return r.rows.map((row) => row.id);
+};
+
+/**
+ * Cierre forzado de la jornada (#171): pasa sus cajas OPEN a
+ * PENDING_RECONCILIATION para que solo quede la conciliación tardía.
+ * @param {import('pg').PoolClient} client - Cliente transaccional.
+ * @param {string} businessDayId - Jornada que se cierra a la fuerza.
+ * @param {string} reason - Motivo que queda en la caja.
+ * @returns {Promise<number>} Cantidad de cajas que pasaron a pendiente.
+ */
+const markOpenSessionsPendingByBusinessDay = async (client, businessDayId, reason) => {
+  const r = await client.query(
+    `UPDATE cash_sessions
+     SET status = 'PENDING_RECONCILIATION',
+         pending_reconciliation_at = NOW(),
+         pending_reconciliation_reason = $2
+     WHERE business_day_id = $1 AND status = 'OPEN'`,
+    [businessDayId, reason],
+  );
+  return r.rowCount;
 };
 
 /**
@@ -446,8 +499,15 @@ const findDropsBySession = async (cashSessionId) => {
 
 // ── Ingresos manuales ──────────────────────────────────────────────────────
 
+const MANUAL_INCOME_COLUMNS = `id, cash_session_id, amount::float8 AS amount,
+  amount_cash::float8 AS amount_cash, amount_transfer::float8 AS amount_transfer,
+  payment_method, description, receipt_reference, source, client_request_id,
+  created_by, created_at`;
+
 /**
- * Inserta una entrada manual de dinero imputada a una caja operativa.
+ * Inserta una entrada de dinero imputada a una caja operativa: un ingreso
+ * manual (source MANUAL, capital nuevo) o un fondeo desde Caja General
+ * (source GENERAL_CASH, #128).
  * @param {import('pg').PoolClient} client - Cliente transaccional.
  * @param {string} cashSessionId - Caja operativa OPEN.
  * @param {object} data - Datos del ingreso manual.
@@ -455,16 +515,24 @@ const findDropsBySession = async (cashSessionId) => {
 const createManualIncome = async (
   client,
   cashSessionId,
-  { amount, amountCash, amountTransfer, paymentMethod, description, receiptReference, createdBy },
+  {
+    amount,
+    amountCash,
+    amountTransfer,
+    paymentMethod,
+    description,
+    receiptReference,
+    createdBy,
+    source = 'MANUAL',
+    clientRequestId = null,
+  },
 ) => {
   const r = await client.query(
     `INSERT INTO cash_session_manual_incomes
-       (cash_session_id, amount, amount_cash, amount_transfer, payment_method, description, receipt_reference, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     RETURNING id, cash_session_id, amount::float8 AS amount,
-               amount_cash::float8 AS amount_cash, amount_transfer::float8 AS amount_transfer,
-               payment_method,
-               description, receipt_reference, created_by, created_at`,
+       (cash_session_id, amount, amount_cash, amount_transfer, payment_method, description,
+        receipt_reference, created_by, source, client_request_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING ${MANUAL_INCOME_COLUMNS}`,
     [
       cashSessionId,
       amount,
@@ -474,9 +542,38 @@ const createManualIncome = async (
       description,
       receiptReference || null,
       createdBy,
+      source,
+      clientRequestId,
     ],
   );
   return r.rows[0];
+};
+
+/**
+ * Nombre del usuario (responsable de la caja) para trazabilidad en Caja General.
+ * @param {import('pg').PoolClient} client - Cliente transaccional.
+ * @param {string} userId - Id del usuario.
+ * @returns {Promise<string|null>} full_name, o null si no existe.
+ */
+const findUserFullName = async (client, userId) => {
+  const r = await client.query(`SELECT full_name FROM users WHERE id = $1`, [userId]);
+  return r.rows[0]?.full_name || null;
+};
+
+/**
+ * Busca un ingreso de caja por su clave de idempotencia (#128).
+ * @param {import('pg').PoolClient} client - Cliente transaccional.
+ * @param {string} clientRequestId - UUID que mandó el cliente.
+ * @returns {Promise<object|null>} El ingreso, o null si no existe.
+ */
+const findManualIncomeByClientRequestId = async (client, clientRequestId) => {
+  const r = await client.query(
+    `SELECT ${MANUAL_INCOME_COLUMNS}
+       FROM cash_session_manual_incomes
+      WHERE client_request_id = $1`,
+    [clientRequestId],
+  );
+  return r.rows[0] || null;
 };
 
 // ── Totales calculados para X report y snapshot al cierre ──────────────────
@@ -547,7 +644,9 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
       db.query(
         `SELECT
          COALESCE(SUM(amount_cash),     0)::float8 AS manual_incomes_cash,
-         COALESCE(SUM(amount_transfer), 0)::float8 AS manual_incomes_transfer
+         COALESCE(SUM(amount_transfer), 0)::float8 AS manual_incomes_transfer,
+         COALESCE(SUM(amount_cash)     FILTER (WHERE source = 'GENERAL_CASH'), 0)::float8 AS fundings_cash,
+         COALESCE(SUM(amount_transfer) FILTER (WHERE source = 'GENERAL_CASH'), 0)::float8 AS fundings_transfer
        FROM cash_session_manual_incomes
        WHERE cash_session_id = $1`,
         [cashSessionId],
@@ -557,7 +656,8 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
          COALESCE(SUM(amount) FILTER (WHERE payment_method='CASH'),     0)::float8 AS expenses_cash,
          COALESCE(SUM(amount) FILTER (WHERE payment_method='TRANSFER'), 0)::float8 AS expenses_transfer
        FROM expenses
-       WHERE cash_session_id = $1`,
+       WHERE cash_session_id = $1
+         AND status = 'ACTIVE'`,
         [cashSessionId],
       ),
       // Egreso de préstamos (LOAN) desembolsados desde esta caja (rama DAILY).
@@ -602,6 +702,11 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
     collections_down_payments_transfer: downPays.rows[0].down_payments_transfer,
     collections_manual_incomes_cash: manualIncomes.rows[0].manual_incomes_cash,
     collections_manual_incomes_transfer: manualIncomes.rows[0].manual_incomes_transfer,
+    // Parte de los ingresos que es fondeo desde Caja General (#128): ya está
+    // incluida en collections_manual_incomes_*; se expone para no confundirla
+    // con capital nuevo en reportes y snapshots.
+    collections_fundings_cash: manualIncomes.rows[0].fundings_cash,
+    collections_fundings_transfer: manualIncomes.rows[0].fundings_transfer,
     outflows_expenses_cash: expenses.rows[0].expenses_cash,
     outflows_expenses_transfer: expenses.rows[0].expenses_transfer,
     outflows_commissions_cash: 0, // DEPRECATED: ahora se imputa a Caja General
@@ -615,18 +720,269 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
   };
 };
 
+// ── Movimientos y conversiones (#150, antes en cashRegister) ───────────────
+
+/**
+ * Crea un movimiento de conversión entre efectivo y transferencia.
+ * @param {object} client - Cliente de transacción pg.
+ * @param {object} params - Datos de la conversión.
+ * @returns {Promise<object>} Conversión creada.
+ */
+const createConversion = async (
+  client,
+  { registerDate, criteria, sourceMethod, targetMethod, amount, notes, createdBy, cashSessionId },
+) => {
+  const r = await client.query(
+    `INSERT INTO cash_conversions
+       (register_date, criteria, source_method, target_method, amount, notes, created_by, cash_session_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING id,
+               register_date::text,
+               criteria,
+               source_method,
+               target_method,
+               amount::float8,
+               notes,
+               created_by,
+               cash_session_id,
+               created_at`,
+    [
+      registerDate,
+      criteria,
+      sourceMethod,
+      targetMethod,
+      amount,
+      notes || null,
+      createdBy,
+      cashSessionId || null,
+    ],
+  );
+  return r.rows[0];
+};
+
+/**
+ * Lista los movimientos imputados a una caja operativa en una sola consulta,
+ * incluidos los egresos por desembolso de préstamos y devoluciones por cambio de plan.
+ * `credit_id` viene informado en cobros, anticipos y egresos de préstamo (null en el resto).
+ * @param {string} cashSessionId - Caja operativa a consultar.
+ * @returns {Promise<object[]>} Movimientos normalizados para la vista de jornada.
+ */
+const findMovementsBySessionId = async (cashSessionId) => {
+  const r = await pool.query(
+    `SELECT id, concepto, fecha_hora, responsable, tipo, monto, metodo_pago, credit_id,
+            monto_efectivo, monto_transferencia, source
+     FROM (
+       SELECT
+         p.id,
+         ${movementConceptCase('p', 'cr')} AS concepto,
+         p.approved_at AS fecha_hora,
+         COALESCE(approver.full_name, collector.full_name, 'Sistema') AS responsable,
+         CASE WHEN COALESCE(p.is_reversal, FALSE) THEN 'EGRESO' ELSE 'INGRESO' END AS tipo,
+         p.amount_received::float8 AS monto,
+         CASE p.payment_method
+           WHEN 'CASH' THEN 'EFECTIVO'
+           WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
+           ELSE p.payment_method
+         END AS metodo_pago,
+         cr.id AS credit_id,
+         p.amount_cash::float8 AS monto_efectivo,
+         p.amount_transfer::float8 AS monto_transferencia,
+         NULL::text AS source
+       FROM payments p
+       LEFT JOIN users approver ON approver.id = p.approved_by
+       LEFT JOIN users collector ON collector.id = p.collector_id
+       LEFT JOIN installments i ON i.id = p.installment_id
+       LEFT JOIN credits cr ON cr.id = i.credit_id
+       WHERE p.cash_session_id = $1
+         AND p.status = 'APPROVED'
+
+       UNION ALL
+
+       SELECT
+         e.id,
+         e.description AS concepto,
+         e.created_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'EGRESO' AS tipo,
+         e.amount::float8 AS monto,
+         CASE e.payment_method
+           WHEN 'CASH' THEN 'EFECTIVO'
+           WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
+           ELSE e.payment_method
+         END AS metodo_pago,
+         NULL::uuid AS credit_id,
+         (CASE WHEN e.payment_method = 'CASH' THEN e.amount ELSE 0 END)::float8 AS monto_efectivo,
+         (CASE WHEN e.payment_method = 'TRANSFER' THEN e.amount ELSE 0 END)::float8 AS monto_transferencia,
+         NULL::text AS source
+       FROM expenses e
+       LEFT JOIN users u ON u.id = e.created_by
+       WHERE e.cash_session_id = $1
+         AND e.status = 'ACTIVE'
+
+       UNION ALL
+
+       SELECT
+         mi.id,
+         mi.description AS concepto,
+         mi.created_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'INGRESO' AS tipo,
+         mi.amount::float8 AS monto,
+         CASE mi.payment_method
+           WHEN 'CASH' THEN 'EFECTIVO'
+           WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
+           ELSE mi.payment_method
+         END AS metodo_pago,
+         NULL::uuid AS credit_id,
+         mi.amount_cash::float8 AS monto_efectivo,
+         mi.amount_transfer::float8 AS monto_transferencia,
+         mi.source AS source
+       FROM cash_session_manual_incomes mi
+       LEFT JOIN users u ON u.id = mi.created_by
+       WHERE mi.cash_session_id = $1
+
+       UNION ALL
+
+       SELECT
+         cdp.id,
+         CASE cdp.payment_type
+           WHEN 'PREPAID_INSTALLMENT' THEN 'Anticipo de cuotas'
+           ELSE 'Anticipo / venta'
+         END AS concepto,
+         cdp.created_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'INGRESO' AS tipo,
+         cdp.amount::float8 AS monto,
+         CASE cdp.payment_method
+           WHEN 'CASH' THEN 'EFECTIVO'
+           WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
+           ELSE cdp.payment_method
+         END AS metodo_pago,
+         cdp.credit_id AS credit_id,
+         cdp.amount_cash::float8 AS monto_efectivo,
+         cdp.amount_transfer::float8 AS monto_transferencia,
+         NULL::text AS source
+       FROM credit_down_payments cdp
+       LEFT JOIN users u ON u.id = cdp.approved_by
+       WHERE cdp.cash_session_id = $1
+         AND cdp.payment_type IN ('DOWN_PAYMENT', 'PREPAID_INSTALLMENT')
+
+       UNION ALL
+
+       SELECT
+         cc.id,
+         CONCAT('Conversión ',
+           CASE cc.source_method WHEN 'CASH' THEN 'EFECTIVO' ELSE 'TRANSFERENCIA' END,
+           ' a ',
+           CASE cc.target_method WHEN 'CASH' THEN 'EFECTIVO' ELSE 'TRANSFERENCIA' END
+         ) AS concepto,
+         cc.created_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'CONVERSION' AS tipo,
+         cc.amount::float8 AS monto,
+         CONCAT(
+           CASE cc.source_method WHEN 'CASH' THEN 'EFECTIVO' ELSE 'TRANSFERENCIA' END,
+           ' → ',
+           CASE cc.target_method WHEN 'CASH' THEN 'EFECTIVO' ELSE 'TRANSFERENCIA' END
+         ) AS metodo_pago,
+         NULL::uuid AS credit_id,
+         (CASE WHEN cc.source_method = 'CASH' THEN -cc.amount WHEN cc.target_method = 'CASH' THEN cc.amount ELSE 0 END)::float8 AS monto_efectivo,
+         (CASE WHEN cc.source_method = 'TRANSFER' THEN -cc.amount WHEN cc.target_method = 'TRANSFER' THEN cc.amount ELSE 0 END)::float8 AS monto_transferencia,
+         NULL::text AS source
+       FROM cash_conversions cc
+       LEFT JOIN users u ON u.id = cc.created_by
+       WHERE cc.cash_session_id = $1
+
+       UNION ALL
+
+       -- Drops activos: salen de la caja hacia Caja General (mismo criterio
+       -- que computeSessionTotals: los revertidos no cuentan).
+       SELECT
+         d.id,
+         'Drop a ' || d.destination || COALESCE(' · ' || d.reason, '') AS concepto,
+         d.performed_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'EGRESO' AS tipo,
+         d.amount::float8 AS monto,
+         CASE d.payment_method
+           WHEN 'CASH' THEN 'EFECTIVO'
+           WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
+           ELSE d.payment_method
+         END AS metodo_pago,
+         NULL::uuid AS credit_id,
+         (CASE WHEN d.payment_method = 'CASH' THEN d.amount ELSE 0 END)::float8 AS monto_efectivo,
+         (CASE WHEN d.payment_method = 'TRANSFER' THEN d.amount ELSE 0 END)::float8 AS monto_transferencia,
+         NULL::text AS source
+       FROM cash_session_drops d
+       LEFT JOIN users u ON u.id = d.performed_by
+       WHERE d.cash_session_id = $1
+         AND d.status = 'ACTIVE'
+
+       UNION ALL
+
+       -- Desembolso de préstamos (LOAN) desde esta caja: mismo criterio que
+       -- computeSessionTotals (outflows_loans_cash), 100% efectivo (#127).
+       SELECT
+         c.id,
+         'Desembolso préstamo · ' || cu.full_name AS concepto,
+         c.approved_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'EGRESO' AS tipo,
+         c.total_amount::float8 AS monto,
+         'EFECTIVO' AS metodo_pago,
+         c.id AS credit_id,
+         c.total_amount::float8 AS monto_efectivo,
+         0::float8 AS monto_transferencia,
+         NULL::text AS source
+       FROM credits c
+       JOIN customers cu ON cu.id = c.customer_id
+       LEFT JOIN users u ON u.id = c.approved_by
+       WHERE c.disbursement_cash_session_id = $1
+         AND c.type = 'LOAN'
+
+       UNION ALL
+
+       -- Devolución en efectivo del sobrepago por cambio de plan (#127).
+       SELECT
+         pc.id,
+         'Devolución por cambio de plan · ' || cu.full_name AS concepto,
+         pc.executed_at AS fecha_hora,
+         COALESCE(u.full_name, 'Sistema') AS responsable,
+         'EGRESO' AS tipo,
+         pc.excess_amount::float8 AS monto,
+         'EFECTIVO' AS metodo_pago,
+         pc.credit_id,
+         pc.excess_amount::float8 AS monto_efectivo,
+         0::float8 AS monto_transferencia,
+         NULL::text AS source
+       FROM credit_plan_changes pc
+       JOIN credits c ON c.id = pc.credit_id
+       JOIN customers cu ON cu.id = c.customer_id
+       LEFT JOIN users u ON u.id = pc.executed_by
+       WHERE pc.refund_cash_session_id = $1
+         AND pc.excess_disposition = 'REFUND'
+     ) movements
+     ORDER BY fecha_hora DESC`,
+    [cashSessionId],
+  );
+  return r.rows;
+};
+
 module.exports = {
   findActiveSessionByBusinessDay,
   findAnySessionByBusinessDay,
   lockActiveSessionByBusinessDay,
   lockActiveSessionForCurrentJornada,
   findById,
+  findUserFullName,
   findByIdWithDetails,
   lockAndGetById,
   findAll,
   create,
   close,
   markPending,
+  lockOpenSessionsByBusinessDay,
+  markOpenSessionsPendingByBusinessDay,
   reconcile,
   insertClosureDetails,
   findClosureDetailsBySession,
@@ -635,5 +991,8 @@ module.exports = {
   findDropById,
   findDropsBySession,
   createManualIncome,
+  findManualIncomeByClientRequestId,
   computeSessionTotals,
+  createConversion,
+  findMovementsBySessionId,
 };

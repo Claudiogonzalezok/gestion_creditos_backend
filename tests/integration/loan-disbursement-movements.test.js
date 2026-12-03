@@ -6,7 +6,6 @@ const { pool, setupTestSuite, preserveTable } = require('./helpers/db');
 const { createUserFixture, createCreditFixture } = require('./helpers/fixtures');
 const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
 const cashSessionsQueries = require('../../src/modules/cashSessions/cashSessions.queries');
-const cashRegisterQueries = require('../../src/modules/cashRegister/cashRegister.queries');
 const reportsQueries = require('../../src/modules/reports/reports.queries');
 const creditsService = require('../../src/modules/credits/credits.service');
 
@@ -67,7 +66,7 @@ describe('#127 — egresos de préstamo en el listado de movimientos de la sesi�
   it('lista el desembolso del préstamo como EGRESO en efectivo, con el crédito', async () => {
     const { session, credit } = await approveLoanInSession();
 
-    const rows = await cashRegisterQueries.findMovementsBySessionId(session.id);
+    const rows = await cashSessionsQueries.findMovementsBySessionId(session.id);
     const loan = rows.find((r) => r.id === credit.id);
 
     expect(loan).toBeDefined();
@@ -83,7 +82,7 @@ describe('#127 — egresos de préstamo en el listado de movimientos de la sesi�
     const { admin, session, credit } = await approveLoanInSession();
     const refundId = await insertPlanChangeRefund(credit.id, session.id, admin.id, 2000);
 
-    const rows = await cashRegisterQueries.findMovementsBySessionId(session.id);
+    const rows = await cashSessionsQueries.findMovementsBySessionId(session.id);
     const refund = rows.find((r) => r.id === refundId);
     expect(refund).toMatchObject({ tipo: 'EGRESO', monto: 2000, metodo_pago: 'EFECTIVO' });
     expect(refund.credit_id).toBe(credit.id);

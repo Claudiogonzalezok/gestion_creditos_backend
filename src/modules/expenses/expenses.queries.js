@@ -1,19 +1,14 @@
-const pool = require("../../config/db");
+const pool = require('../../config/db');
+const businessDaysQueries = require('../businessDays/businessDays.queries');
 
-const findAll = async ({
-  dateFrom,
-  dateTo,
-  categoryId,
-  page = 1,
-  limit = 20,
-} = {}) => {
+const findAll = async ({ dateFrom, dateTo, categoryId, page = 1, limit = 20 } = {}) => {
   const offset = (page - 1) * limit;
 
   let base = `
     FROM expenses e
     JOIN users u ON u.id = e.created_by
     LEFT JOIN expense_categories ec ON ec.id = e.category_id
-    WHERE 1=1`;
+    WHERE e.status = 'ACTIVE'`;
   const params = [];
   if (dateFrom) {
     params.push(dateFrom);
@@ -45,10 +40,21 @@ const findAll = async ({
   return { rows: dataResult.rows, total: countResult.rows[0].total };
 };
 
-const hasCashRegister = async (date) => {
+/**
+ * true si la jornada de esa fecha está cerrada (CLOSED o AUDITED) en la sucursal
+ * por defecto (businessDaysQueries.findDefaultBranch, la misma que usa
+ * payments._validateCajaOpen). Reemplaza al chequeo legacy sobre cash_registers (#150).
+ * @param {string|Date} date
+ * @returns {Promise<boolean>}
+ */
+const isBusinessDayClosed = async (date) => {
+  const branch = await businessDaysQueries.findDefaultBranch();
+  if (!branch) return false;
   const r = await pool.query(
-    `SELECT id FROM cash_registers WHERE register_date = $1::date`,
-    [date],
+    `SELECT 1 FROM business_days
+      WHERE business_date = $1::date AND branch_id = $2 AND status IN ('CLOSED','AUDITED')
+      LIMIT 1`,
+    [date, branch.id],
   );
   return r.rows.length > 0;
 };
@@ -65,15 +71,19 @@ const findById = async (id, db = pool, { forUpdate = false } = {}) => {
   const r = await db.query(
     `SELECT e.id, e.amount::float8, e.description, e.expense_date,
             e.payment_method, e.transfer_reference, e.source, e.created_at,
-            e.cash_session_id,
+            e.cash_session_id, e.register_date, e.legacy_cash_register_id,
+            e.status, e.cancelled_at, e.cancelled_by,
+            e.cancellation_reason,
             cs.status AS cash_session_status,
+            bd.status AS business_day_status,
             u.full_name AS created_by_name,
             ec.id AS category_id, ec.name AS category_name
      FROM expenses e
      JOIN users u ON u.id = e.created_by
      LEFT JOIN expense_categories ec ON ec.id = e.category_id
      LEFT JOIN cash_sessions cs ON cs.id = e.cash_session_id
-     WHERE e.id = $1${forUpdate ? " FOR UPDATE OF e" : ""}`,
+     LEFT JOIN business_days bd ON bd.id = cs.business_day_id
+     WHERE e.id = $1${forUpdate ? ' FOR UPDATE OF e' : ''}`,
     [id],
   );
   return r.rows[0] || null;
@@ -98,10 +108,9 @@ const findCompanyExpenseAccountId = async (expenseId, db = pool) => {
 };
 
 const findActiveCategoryById = async (id) => {
-  const r = await pool.query(
-    `SELECT id FROM expense_categories WHERE id = $1 AND active = TRUE`,
-    [id],
-  );
+  const r = await pool.query(`SELECT id FROM expense_categories WHERE id = $1 AND active = TRUE`, [
+    id,
+  ]);
   return r.rows[0] || null;
 };
 
@@ -111,13 +120,11 @@ const findActiveCategoryById = async (id) => {
  * @param {{ amount: number, categoryId: string|null, expenseDate: string, createdBy: string }} params
  * @returns {Promise<object|null>}
  */
-const findRecentDuplicate = async (
-  { amount, categoryId, expenseDate, createdBy },
-  db = pool,
-) => {
+const findRecentDuplicate = async ({ amount, categoryId, expenseDate, createdBy }, db = pool) => {
   const r = await db.query(
     `SELECT id FROM expenses
      WHERE created_by  = $1
+       AND status      = 'ACTIVE'
        AND amount      = $2
        AND expense_date = $3
        AND (category_id = $4 OR (category_id IS NULL AND $4 IS NULL))
@@ -134,12 +141,9 @@ const findRecentDuplicate = async (
  * @param {{ amount: number, categoryId: string|null, expenseDate: string, createdBy: string }} params
  * @param {object} db - client transaccional
  */
-const lockDuplicateGuard = async (
-  { amount, categoryId, expenseDate, createdBy },
-  db,
-) => {
+const lockDuplicateGuard = async ({ amount, categoryId, expenseDate, createdBy }, db) => {
   await db.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
-    `expense:${createdBy}:${amount}:${expenseDate}:${categoryId || ""}`,
+    `expense:${createdBy}:${amount}:${expenseDate}:${categoryId || ''}`,
   ]);
 };
 
@@ -172,21 +176,16 @@ const create = async (
       createdBy,
       registerDate,
       cashSessionId || null,
-      source || "DAILY",
+      source || 'DAILY',
     ],
   );
   return r.rows[0];
 };
 
-const update = async ({
-  id,
-  amount,
-  description,
-  expenseDate,
-  paymentMethod,
-  transferReference,
-  categoryId,
-}, db = pool) => {
+const update = async (
+  { id, amount, description, expenseDate, paymentMethod, transferReference, categoryId },
+  db = pool,
+) => {
   const r = await db.query(
     `UPDATE expenses
      SET amount = $2,
@@ -210,10 +209,22 @@ const update = async ({
   return r.rows[0] || null;
 };
 
-const remove = async (id, db = pool) => {
+/**
+ * Baja lógica de un gasto (#172): nunca se borra la fila.
+ * @param {string} id
+ * @param {{ cancelledBy: string, reason: string }} data
+ * @param {object} [db=pool]
+ * @returns {Promise<boolean>} false si el gasto no existía o ya estaba anulado.
+ */
+const cancel = async (id, { cancelledBy, reason }, db = pool) => {
   const r = await db.query(
-    `DELETE FROM expenses WHERE id = $1 RETURNING id`,
-    [id],
+    `UPDATE expenses
+        SET status = 'CANCELLED',
+            cancelled_at = NOW(),
+            cancelled_by = $2,
+            cancellation_reason = $3
+      WHERE id = $1 AND status = 'ACTIVE'`,
+    [id, cancelledBy, reason],
   );
   return r.rowCount > 0;
 };
@@ -223,10 +234,10 @@ module.exports = {
   findById,
   findActiveCategoryById,
   findCompanyExpenseAccountId,
-  hasCashRegister,
+  isBusinessDayClosed,
   findRecentDuplicate,
   lockDuplicateGuard,
   create,
   update,
-  remove,
+  cancel,
 };

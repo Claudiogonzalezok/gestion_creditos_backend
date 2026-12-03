@@ -73,24 +73,26 @@ src/
 - Si `amount_received` supera la cuota actual, el excedente se aplica a cuotas siguientes (adelanto).
 - Al adelantar cuotas: marcarlas `PAID` con nota "Pago adelantado" y correr fechas de las restantes (guardar `original_due_date`).
 - Si era la última cuota pendiente: crédito pasa a `SETTLED` automáticamente.
+- Mora y pre-cargas: el cron no cobra mora sobre la parte del saldo cubierta por pre-cargas `PENDING`, y una renovación `PENDING` congela la mora de la cuota (#170). La demora en aprobar es de la empresa, no del cliente.
 
 ### Comisiones
 - Solo ventas tipo SALE generan comisión: `total_amount × commission_rate` (default 8%).
 - Se registra en la misma transacción atómica que aprueba el crédito.
 - Ciclo semanal lunes-sábado. Liquidación el lunes por el Admin.
-- Mora en un crédito SALE genera registro de comisión negativa (REVERSED), nunca se borra.
+- La falta de pago de un crédito (mora, castigo) **no afecta** las comisiones: la venta genera la comisión, se liquida y listo. El cliente no definió otra regla; si la pide, se implementa aparte (#149). `REVERSED` queda en el CHECK de `commissions.status` reservado y sin uso (el filtro de `GET /commissions` lo sigue aceptando por compatibilidad y devuelve vacío).
 
 ### Caja — Modelo Operativo V4
 **Fuente de verdad arquitectónica:** `docs/cash-model-v4.md`. Resumen:
 
-- **Jornada (`business_days`)** = día contable del negocio. Estados: `OPEN → READY_TO_CLOSE → CLOSED → AUDITED`. `READY_TO_CLOSE` es reversible (vuelve a OPEN si se abre una nueva caja). El cierre formal a CLOSED es manual.
+- **Jornada (`business_days`)** = día contable del negocio. Estados: `OPEN → READY_TO_CLOSE → CLOSED → AUDITED`. `READY_TO_CLOSE` es reversible (vuelve a OPEN si se abre una nueva caja). El cierre formal a CLOSED es manual. El cierre forzado pasa las cajas OPEN a `PENDING_RECONCILIATION`, y una caja de una jornada CLOSED/AUDITED no acepta movimientos de dinero (`409 BUSINESS_DAY_CLOSED`); solo se concilia a posteriori (#171).
 - **Caja operativa (`cash_sessions`)** = la caja de la jornada. **Cada jornada tiene una sola caja, siempre** (índice único total sobre `business_day_id`, migración 037) — sin importar su status (OPEN, PENDING_RECONCILIATION o CLOSED). No existen turnos secuenciales ni reapertura: una vez cerrada la caja de la jornada, no se puede abrir otra para esa misma jornada. `owner_user_id` representa al cajero responsable del turno, NO al dueño del dinero.
 - **Cobradores NO administran cajas.** No abren, no cierran, no arquean. Solo registran pre-cargas. La pre-carga NO requiere caja abierta.
 - **Imputación de movimientos:** todo cobro aprobado, gasto, conversión, enganche y reversión se imputa a la **caja activa de la jornada** (vía `cashSessions.queries.lockActiveSessionForCurrentJornada`). Si no hay caja activa → `409 NO_ACTIVE_SESSION`.
 - **Aprobación = recepción del dinero.** No existe entidad de rendición ni `settled_at` — al aprobar una pre-carga, el dinero ya está en la empresa.
 - **Caja General (`cash_accounts`)** = tesorería consolidada. Recibe drops, paga sueldos/comisiones/proveedores. `current_balance` cacheado con CHECK `>= 0` en DB.
+- **Fondeo de la caja del día desde Caja General** (`POST /cash-sessions/:id/funding`, #128): baja Caja General (`SESSION_FUNDING` OUT, en efectivo o transferencia) y suma a la caja como ingreso con `source = 'GENERAL_CASH'`, en una transacción. No es capital nuevo, a diferencia de `opening_amount` y del ingreso manual (`source = 'MANUAL'`). Sin saldo en el medio → `409 INSUFFICIENT_CASH`/`INSUFFICIENT_TRANSFER`; idempotente por `client_request_id`.
 - **Sueldos, comisiones, proveedores → SOLO Caja General** (vía endpoint público de `cash-accounts/:id/movements` o liquidate auto). Nunca caja operativa.
-- **Legacy:** `cash_registers` y `cash_movements` están `@deprecated`. Se mantienen por compat hasta `feat/cash-system-cleanup`. No agregar lógica nueva sobre ellas.
+- **Caja vieja dada de baja (#150):** el módulo `cashRegister`, las rutas `/api/cash-register` y las tablas `cash_registers` / `cash_movements` quedaron archivadas en el schema `archive` (migración 060; la app no las usa). La jornada de un cobro sale de `payments.cash_session_id` (o de `payments.legacy_register_date` si es anterior a las cajas, nunca de `approved_at`); el desglose por medio, de `payments.amount_cash` / `amount_transfer`.
 
 ### Configuración
 - Parámetros del sistema en tabla `system_config` (leer siempre desde BD, no hardcodear).
@@ -106,13 +108,11 @@ src/
 **Caja V4:** `branches`, `business_days`, `cash_sessions`, `cash_session_drops`,
 `cash_session_closure_details`, `cash_accounts`, `cash_account_movements`.
 
-**Legacy (deprecated):** `cash_registers`, `cash_movements`. No agregar lógica nueva acá.
-
 ## Módulos actuales en `src/modules/`
 `auth` · `users` · `customers` · `products` · `productBrands` · `productCategories` ·
 `productVariants` · `productUnits` · `productRates` · `interestRates` · `credits` ·
 `installments` · `payments` · `collections` · `commissions` · `businessDays` ·
-`cashSessions` · `cashAccounts` · `cashRegister` (legacy) ·
+`cashSessions` · `cashAccounts` ·
 `expenses` · `expenseCategories` · `reports` · `systemConfig` · `portal`
 
 ## Lo que NO hacer
@@ -120,11 +120,9 @@ src/
 - No aprobar pagos sin el flujo de doble validación.
 - No permitir que roles distintos de Admin accedan a aprobaciones o recuperación de contraseñas.
 - No exponer datos sensibles innecesariamente en respuestas de API.
-- No eliminar registros físicamente (siempre baja lógica: `status = 'INACTIVE'`/`'REJECTED'`).
+- No eliminar registros físicamente (siempre baja lógica: `status = 'INACTIVE'`/`'REJECTED'`; gastos: `status = 'CANCELLED'` con motivo, #172).
 - **No leer el proyecto completo al iniciar. Leer solo lo necesario.**
 
 ## Referencia completa
 - Casos de uso: `docs/casos-de-uso.md`.
 - **Modelo de Caja V4 (fuente de verdad arquitectónica):** `docs/cash-model-v4.md`.
-- Plan de migración V4 (cómo se implementó): `docs/cash-model-v4-plan.md`.
-- Auditoría legacy + plan de cleanup: `docs/audit-cash-legacy-2026-06-02.md`.

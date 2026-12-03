@@ -9,12 +9,12 @@
 //   · Integración cross-module: reverseDrop falla 409 si Caja General no
 //     tiene saldo suficiente; toda la tx revierte (drop sigue ACTIVE).
 
-const { pool, setupTestSuite }   = require('./helpers/db');
-const { createUserFixture }      = require('./helpers/fixtures');
-const cashAccountsService        = require('../../src/modules/cashAccounts/cashAccounts.service');
-const cashAccountsQueries        = require('../../src/modules/cashAccounts/cashAccounts.queries');
-const cashSessionsService        = require('../../src/modules/cashSessions/cashSessions.service');
-const cashSessionsQueries        = require('../../src/modules/cashSessions/cashSessions.queries');
+const { pool, setupTestSuite } = require('./helpers/db');
+const { createUserFixture } = require('./helpers/fixtures');
+const cashAccountsService = require('../../src/modules/cashAccounts/cashAccounts.service');
+const cashAccountsQueries = require('../../src/modules/cashAccounts/cashAccounts.queries');
+const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
+const cashSessionsQueries = require('../../src/modules/cashSessions/cashSessions.queries');
 
 setupTestSuite();
 
@@ -46,7 +46,10 @@ describe('O — Caja General (cash_accounts)', () => {
       const acc = await getGeneralCashAccount();
       const bal = await cashAccountsService.getBalance(acc.id);
       expect(bal).toMatchObject({
-        id: acc.id, name: 'Caja General', type: 'GENERAL_CASH', current_balance: 0,
+        id: acc.id,
+        name: 'Caja General',
+        type: 'GENERAL_CASH',
+        current_balance: 0,
       });
     });
   });
@@ -57,15 +60,25 @@ describe('O — Caja General (cash_accounts)', () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
 
-      const result = await cashAccountsService.registerMovement(acc.id, {
-        movementType: 'ADJUSTMENT', direction: 'IN', amount: 2500,
-        description: 'Carga inicial', beneficiaryName: null,
-      }, asUser(admin));
+      const result = await cashAccountsService.registerMovement(
+        acc.id,
+        {
+          movementType: 'ADJUSTMENT',
+          direction: 'IN',
+          amount: 2500,
+          description: 'Carga inicial',
+          beneficiaryName: null,
+        },
+        asUser(admin),
+      );
 
       expect(result.current_balance).toBe(2500);
       expect(result.movement).toMatchObject({
-        movement_type: 'ADJUSTMENT', direction: 'IN', amount: 2500,
-        description: 'Carga inicial', created_by: admin.id,
+        movement_type: 'ADJUSTMENT',
+        direction: 'IN',
+        amount: 2500,
+        description: 'Carga inicial',
+        created_by: admin.id,
       });
 
       // Persistencia real
@@ -76,14 +89,27 @@ describe('O — Caja General (cash_accounts)', () => {
     it('SUPPLIER_PAYMENT con saldo suficiente descuenta y registra beneficiary_name', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
-      await cashAccountsService.registerMovement(acc.id, {
-        movementType: 'ADJUSTMENT', direction: 'IN', amount: 5000,
-      }, asUser(admin));
+      await cashAccountsService.registerMovement(
+        acc.id,
+        {
+          movementType: 'ADJUSTMENT',
+          direction: 'IN',
+          amount: 5000,
+        },
+        asUser(admin),
+      );
 
-      const result = await cashAccountsService.registerMovement(acc.id, {
-        movementType: 'SUPPLIER_PAYMENT', payment_method: 'CASH', amount: 1200,
-        beneficiaryName: 'Proveedor XYZ S.A.', description: 'Compra mercadería',
-      }, asUser(admin));
+      const result = await cashAccountsService.registerMovement(
+        acc.id,
+        {
+          movementType: 'SUPPLIER_PAYMENT',
+          payment_method: 'CASH',
+          amount: 1200,
+          beneficiaryName: 'Proveedor XYZ S.A.',
+          description: 'Compra mercadería',
+        },
+        asUser(admin),
+      );
 
       expect(result.current_balance).toBe(3800);
       expect(result.movement.direction).toBe('OUT');
@@ -97,9 +123,15 @@ describe('O — Caja General (cash_accounts)', () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
       if (initialBalance > 0) {
-        await cashAccountsService.registerMovement(acc.id, {
-          movementType: 'ADJUSTMENT', direction: 'IN', amount: initialBalance,
-        }, asUser(admin));
+        await cashAccountsService.registerMovement(
+          acc.id,
+          {
+            movementType: 'ADJUSTMENT',
+            direction: 'IN',
+            amount: initialBalance,
+          },
+          asUser(admin),
+        );
       }
       return { acc, admin };
     };
@@ -107,29 +139,49 @@ describe('O — Caja General (cash_accounts)', () => {
     // SALARY_PAYMENT no aparece acá porque IMP-6 lo sacó del endpoint público.
     // Su bloqueo por saldo se prueba indirectamente vía commissions.liquidate
     // (suite cash-accounts-integration).
-    it.each([
-      ['SUPPLIER_PAYMENT'],
-      ['EXPENSE'],
-    ])('%s con saldo insuficiente lanza 409 INSUFFICIENT_BALANCE y no toca el balance', async (type) => {
-      const { acc, admin } = await buildLowFundsAccount(100);
+    it.each([['SUPPLIER_PAYMENT'], ['EXPENSE']])(
+      '%s con saldo insuficiente lanza 409 INSUFFICIENT_BALANCE y no toca el balance',
+      async (type) => {
+        const { acc, admin } = await buildLowFundsAccount(100);
 
-      await expect(cashAccountsService.registerMovement(acc.id, {
-        movementType: type, payment_method: 'CASH', amount: 500, beneficiaryName: 'X',
-      }, asUser(admin))).rejects.toMatchObject({
-        status: 409, code: 'INSUFFICIENT_BALANCE',
-      });
+        await expect(
+          cashAccountsService.registerMovement(
+            acc.id,
+            {
+              movementType: type,
+              payment_method: 'CASH',
+              amount: 500,
+              beneficiaryName: 'X',
+            },
+            asUser(admin),
+          ),
+        ).rejects.toMatchObject({
+          status: 409,
+          code: 'INSUFFICIENT_BALANCE',
+        });
 
-      const bal = await cashAccountsService.getBalance(acc.id);
-      expect(bal.current_balance).toBe(100); // intacto
-    });
+        const bal = await cashAccountsService.getBalance(acc.id);
+        expect(bal.current_balance).toBe(100); // intacto
+      },
+    );
 
     it('ADJUSTMENT OUT con saldo insuficiente también bloquea (regla universal)', async () => {
       const { acc, admin } = await buildLowFundsAccount(100);
 
-      await expect(cashAccountsService.registerMovement(acc.id, {
-        movementType: 'ADJUSTMENT', direction: 'OUT', payment_method: 'CASH', amount: 500,
-      }, asUser(admin))).rejects.toMatchObject({
-        status: 409, code: 'INSUFFICIENT_BALANCE',
+      await expect(
+        cashAccountsService.registerMovement(
+          acc.id,
+          {
+            movementType: 'ADJUSTMENT',
+            direction: 'OUT',
+            payment_method: 'CASH',
+            amount: 500,
+          },
+          asUser(admin),
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: 'INSUFFICIENT_BALANCE',
       });
 
       const bal = await cashAccountsService.getBalance(acc.id);
@@ -139,10 +191,16 @@ describe('O — Caja General (cash_accounts)', () => {
     it('ADJUSTMENT IN siempre permitido (incluso con saldo 0)', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
-      const result = await cashAccountsService.registerMovement(acc.id, {
-        movementType: 'ADJUSTMENT', direction: 'IN', amount: 999.99,
-        description: 'corrección contable',
-      }, asUser(admin));
+      const result = await cashAccountsService.registerMovement(
+        acc.id,
+        {
+          movementType: 'ADJUSTMENT',
+          direction: 'IN',
+          amount: 999.99,
+          description: 'corrección contable',
+        },
+        asUser(admin),
+      );
       expect(result.current_balance).toBeCloseTo(999.99, 2);
     });
   });
@@ -155,17 +213,35 @@ describe('O — Caja General (cash_accounts)', () => {
 
       await pool.query(`UPDATE cash_accounts SET is_active = FALSE WHERE id = $1`, [acc.id]);
       try {
-        await expect(cashAccountsService.registerMovement(acc.id, {
-          movementType: 'ADJUSTMENT', direction: 'IN', amount: 100,
-        }, asUser(admin))).rejects.toMatchObject({
-          status: 409, code: 'ACCOUNT_INACTIVE',
+        await expect(
+          cashAccountsService.registerMovement(
+            acc.id,
+            {
+              movementType: 'ADJUSTMENT',
+              direction: 'IN',
+              amount: 100,
+            },
+            asUser(admin),
+          ),
+        ).rejects.toMatchObject({
+          status: 409,
+          code: 'ACCOUNT_INACTIVE',
         });
 
         // Ni siquiera ADJUSTMENT IN pasa — la cuenta es la frontera, no la dirección.
-        await expect(cashAccountsService.registerMovement(acc.id, {
-          movementType: 'EXPENSE', payment_method: 'CASH', amount: 50,
-        }, asUser(admin))).rejects.toMatchObject({
-          status: 409, code: 'ACCOUNT_INACTIVE',
+        await expect(
+          cashAccountsService.registerMovement(
+            acc.id,
+            {
+              movementType: 'EXPENSE',
+              payment_method: 'CASH',
+              amount: 50,
+            },
+            asUser(admin),
+          ),
+        ).rejects.toMatchObject({
+          status: 409,
+          code: 'ACCOUNT_INACTIVE',
         });
       } finally {
         await pool.query(`UPDATE cash_accounts SET is_active = TRUE WHERE id = $1`, [acc.id]);
@@ -178,40 +254,74 @@ describe('O — Caja General (cash_accounts)', () => {
     it('ADJUSTMENT sin direction lanza 422 INVALID_DIRECTION', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
-      await expect(cashAccountsService.registerMovement(acc.id, {
-        movementType: 'ADJUSTMENT', amount: 100,
-      }, asUser(admin))).rejects.toMatchObject({
-        status: 422, code: 'INVALID_DIRECTION',
+      await expect(
+        cashAccountsService.registerMovement(
+          acc.id,
+          {
+            movementType: 'ADJUSTMENT',
+            amount: 100,
+          },
+          asUser(admin),
+        ),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: 'INVALID_DIRECTION',
       });
     });
 
     it('movement_type DROP_IN no se acepta desde el endpoint público', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
-      await expect(cashAccountsService.registerMovement(acc.id, {
-        movementType: 'DROP_IN', amount: 100,
-      }, asUser(admin))).rejects.toMatchObject({
-        status: 422, code: 'INVALID_MOVEMENT_TYPE',
+      await expect(
+        cashAccountsService.registerMovement(
+          acc.id,
+          {
+            movementType: 'DROP_IN',
+            amount: 100,
+          },
+          asUser(admin),
+        ),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: 'INVALID_MOVEMENT_TYPE',
       });
     });
 
     it('IMP-6: SALARY_PAYMENT no se acepta desde el endpoint público (única vía: commissions.liquidate)', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
-      await expect(cashAccountsService.registerMovement(acc.id, {
-        movementType: 'SALARY_PAYMENT', amount: 1000, beneficiaryName: 'X',
-      }, asUser(admin))).rejects.toMatchObject({
-        status: 422, code: 'INVALID_MOVEMENT_TYPE',
+      await expect(
+        cashAccountsService.registerMovement(
+          acc.id,
+          {
+            movementType: 'SALARY_PAYMENT',
+            amount: 1000,
+            beneficiaryName: 'X',
+          },
+          asUser(admin),
+        ),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: 'INVALID_MOVEMENT_TYPE',
       });
     });
 
     it('amount <= 0 lanza 422 INVALID_AMOUNT', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
-      await expect(cashAccountsService.registerMovement(acc.id, {
-        movementType: 'EXPENSE', payment_method: 'CASH', amount: 0,
-      }, asUser(admin))).rejects.toMatchObject({
-        status: 422, code: 'INVALID_AMOUNT',
+      await expect(
+        cashAccountsService.registerMovement(
+          acc.id,
+          {
+            movementType: 'EXPENSE',
+            payment_method: 'CASH',
+            amount: 0,
+          },
+          asUser(admin),
+        ),
+      ).rejects.toMatchObject({
+        status: 422,
+        code: 'INVALID_AMOUNT',
       });
     });
   });
@@ -229,10 +339,26 @@ describe('O — Caja General (cash_accounts)', () => {
     it('cached y computed coinciden tras varios movimientos (drift=0)', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
-      await cashAccountsService.registerMovement(acc.id, { movementType: 'ADJUSTMENT', direction: 'IN', amount: 1000 }, asUser(admin));
-      await cashAccountsService.registerMovement(acc.id, { movementType: 'SUPPLIER_PAYMENT', payment_method: 'CASH', amount: 300 }, asUser(admin));
-      await cashAccountsService.registerMovement(acc.id, { movementType: 'EXPENSE', payment_method: 'CASH', amount: 50 }, asUser(admin));
-      await cashAccountsService.registerMovement(acc.id, { movementType: 'ADJUSTMENT', direction: 'IN', amount: 200 }, asUser(admin));
+      await cashAccountsService.registerMovement(
+        acc.id,
+        { movementType: 'ADJUSTMENT', direction: 'IN', amount: 1000 },
+        asUser(admin),
+      );
+      await cashAccountsService.registerMovement(
+        acc.id,
+        { movementType: 'SUPPLIER_PAYMENT', payment_method: 'CASH', amount: 300 },
+        asUser(admin),
+      );
+      await cashAccountsService.registerMovement(
+        acc.id,
+        { movementType: 'EXPENSE', payment_method: 'CASH', amount: 50 },
+        asUser(admin),
+      );
+      await cashAccountsService.registerMovement(
+        acc.id,
+        { movementType: 'ADJUSTMENT', direction: 'IN', amount: 200 },
+        asUser(admin),
+      );
 
       const audit = await cashAccountsService.getAuditBalance(acc.id);
       expect(audit.cached).toBe(850);
@@ -243,10 +369,17 @@ describe('O — Caja General (cash_accounts)', () => {
     it('detecta drift si current_balance se desincroniza del libro', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
-      await cashAccountsService.registerMovement(acc.id, { movementType: 'ADJUSTMENT', direction: 'IN', amount: 500 }, asUser(admin));
+      await cashAccountsService.registerMovement(
+        acc.id,
+        { movementType: 'ADJUSTMENT', direction: 'IN', amount: 500 },
+        asUser(admin),
+      );
 
       // Simulamos drift: escritura directa al cache sin pasar por el service.
-      await pool.query(`UPDATE cash_accounts SET current_balance = current_balance + 100 WHERE id = $1`, [acc.id]);
+      await pool.query(
+        `UPDATE cash_accounts SET current_balance = current_balance + 100 WHERE id = $1`,
+        [acc.id],
+      );
 
       const audit = await cashAccountsService.getAuditBalance(acc.id);
       expect(audit.cached).toBe(600);
@@ -258,9 +391,31 @@ describe('O — Caja General (cash_accounts)', () => {
   // ── listMovements ───────────────────────────────────────────────────────
   describe('listMovements', () => {
     const seedMovements = async (acc, admin) => {
-      await cashAccountsService.registerMovement(acc.id, { movementType: 'ADJUSTMENT', direction: 'IN', amount: 10000, description: 'seed' }, asUser(admin));
-      await cashAccountsService.registerMovement(acc.id, { movementType: 'SUPPLIER_PAYMENT', payment_method: 'CASH', amount: 1000, beneficiaryName: 'P1' }, asUser(admin));
-      await cashAccountsService.registerMovement(acc.id, { movementType: 'SUPPLIER_PAYMENT', payment_method: 'CASH', amount: 500,  beneficiaryName: 'P2' }, asUser(admin));
+      await cashAccountsService.registerMovement(
+        acc.id,
+        { movementType: 'ADJUSTMENT', direction: 'IN', amount: 10000, description: 'seed' },
+        asUser(admin),
+      );
+      await cashAccountsService.registerMovement(
+        acc.id,
+        {
+          movementType: 'SUPPLIER_PAYMENT',
+          payment_method: 'CASH',
+          amount: 1000,
+          beneficiaryName: 'P1',
+        },
+        asUser(admin),
+      );
+      await cashAccountsService.registerMovement(
+        acc.id,
+        {
+          movementType: 'SUPPLIER_PAYMENT',
+          payment_method: 'CASH',
+          amount: 500,
+          beneficiaryName: 'P2',
+        },
+        asUser(admin),
+      );
       // SALARY_PAYMENT no se acepta desde endpoint público (IMP-6). Lo
       // insertamos directo para mantener cobertura de filter por movement_type.
       await pool.query(
@@ -274,7 +429,11 @@ describe('O — Caja General (cash_accounts)', () => {
         `UPDATE cash_accounts SET current_balance = current_balance - 800 WHERE id = $1`,
         [acc.id],
       );
-      await cashAccountsService.registerMovement(acc.id, { movementType: 'EXPENSE', payment_method: 'CASH',          amount: 200 }, asUser(admin));
+      await cashAccountsService.registerMovement(
+        acc.id,
+        { movementType: 'EXPENSE', payment_method: 'CASH', amount: 200 },
+        asUser(admin),
+      );
     };
 
     it('sin filtros devuelve todos los movimientos paginados', async () => {
@@ -292,7 +451,9 @@ describe('O — Caja General (cash_accounts)', () => {
       const admin = await createUserFixture({ role: 'ADMIN' });
       await seedMovements(acc, admin);
 
-      const r = await cashAccountsService.listMovements(acc.id, { movementType: 'SUPPLIER_PAYMENT' });
+      const r = await cashAccountsService.listMovements(acc.id, {
+        movementType: 'SUPPLIER_PAYMENT',
+      });
       expect(r.pagination.total).toBe(2);
       expect(r.items.every((m) => m.movement_type === 'SUPPLIER_PAYMENT')).toBe(true);
     });
@@ -323,17 +484,26 @@ describe('O — Caja General (cash_accounts)', () => {
     it('reverseDrop con fondos suficientes genera ADJUSTMENT OUT y deja balance en cero', async () => {
       const acc = await getGeneralCashAccount();
       const collector = await createUserFixture({ role: 'COLLECTOR' });
-      const session = await cashSessionsService.open({ opening_amount: 0 }, asUser(collector));
+      const session = await cashSessionsService.open({ opening_amount: 10000 }, asUser(collector));
 
-      const drop = await cashSessionsService.addDrop(session.id, {
-        amount: 1500, payment_method: 'CASH',
-      }, asUser(collector));
+      const drop = await cashSessionsService.addDrop(
+        session.id,
+        {
+          amount: 1500,
+          payment_method: 'CASH',
+        },
+        asUser(collector),
+      );
 
       let bal = await cashAccountsService.getBalance(acc.id);
       expect(bal.current_balance).toBe(1500);
 
-      await cashSessionsService.reverseDrop(session.id, drop.id,
-        { reason: 'corrección' }, asUser(collector));
+      await cashSessionsService.reverseDrop(
+        session.id,
+        drop.id,
+        { reason: 'corrección' },
+        asUser(collector),
+      );
 
       bal = await cashAccountsService.getBalance(acc.id);
       expect(bal.current_balance).toBe(0);
@@ -354,23 +524,40 @@ describe('O — Caja General (cash_accounts)', () => {
     it('reverseDrop con saldo insuficiente falla 409 y revierte toda la tx (drop sigue ACTIVE)', async () => {
       const acc = await getGeneralCashAccount();
       const collector = await createUserFixture({ role: 'COLLECTOR' });
-      const admin     = await createUserFixture({ role: 'ADMIN' });
-      const session   = await cashSessionsService.open({ opening_amount: 0 }, asUser(collector));
+      const admin = await createUserFixture({ role: 'ADMIN' });
+      const session = await cashSessionsService.open({ opening_amount: 10000 }, asUser(collector));
 
-      const drop = await cashSessionsService.addDrop(session.id, {
-        amount: 2000, payment_method: 'CASH',
-      }, asUser(collector));
+      const drop = await cashSessionsService.addDrop(
+        session.id,
+        {
+          amount: 2000,
+          payment_method: 'CASH',
+        },
+        asUser(collector),
+      );
 
       // Admin gasta 1800 → balance Caja General = 200 (insuficiente para reverse de 2000)
-      await cashAccountsService.registerMovement(acc.id, {
-        movementType: 'SUPPLIER_PAYMENT', payment_method: 'CASH', amount: 1800, beneficiaryName: 'P',
-      }, asUser(admin));
+      await cashAccountsService.registerMovement(
+        acc.id,
+        {
+          movementType: 'SUPPLIER_PAYMENT',
+          payment_method: 'CASH',
+          amount: 1800,
+          beneficiaryName: 'P',
+        },
+        asUser(admin),
+      );
 
       const balPre = await cashAccountsService.getBalance(acc.id);
       expect(balPre.current_balance).toBe(200);
 
-      await expect(cashSessionsService.reverseDrop(session.id, drop.id,
-        { reason: 'no debería pasar' }, asUser(collector)),
+      await expect(
+        cashSessionsService.reverseDrop(
+          session.id,
+          drop.id,
+          { reason: 'no debería pasar' },
+          asUser(collector),
+        ),
       ).rejects.toMatchObject({ status: 409, code: 'INSUFFICIENT_BALANCE' });
 
       // El drop sigue ACTIVE; balance intacto; no se creó ADJUSTMENT.

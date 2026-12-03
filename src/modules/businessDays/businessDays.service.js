@@ -1,11 +1,11 @@
-const queries = require("./businessDays.queries");
-const csQueries = require("../cashSessions/cashSessions.queries");
-const { withTransaction } = require("../../utils/transaction");
-const { localDate } = require("../../utils/date");
+const queries = require('./businessDays.queries');
+const csQueries = require('../cashSessions/cashSessions.queries');
+const { withTransaction } = require('../../utils/transaction');
+const { localDate } = require('../../utils/date');
 
 const getById = async (id) => {
   const day = await queries.findById(id);
-  if (!day) throw { status: 404, message: "Jornada no encontrada." };
+  if (!day) throw { status: 404, message: 'Jornada no encontrada.' };
   const counts = await queries.countSessionsByStatus(id);
   const sessions = await csQueries.findAll({ businessDayId: id });
   return { ...day, session_counts: counts, sessions };
@@ -60,8 +60,8 @@ const getActive = async (branchId) => {
 const close = async (id, data, requestingUser) => {
   await withTransaction(async (client) => {
     const day = await queries.lockAndGetById(client, id);
-    if (!day) throw { status: 404, message: "Jornada no encontrada." };
-    if (day.status !== "READY_TO_CLOSE")
+    if (!day) throw { status: 404, message: 'Jornada no encontrada.' };
+    if (day.status !== 'READY_TO_CLOSE')
       throw {
         status: 409,
         message: `La jornada está en ${day.status}; solo se cierran las que están READY_TO_CLOSE.`,
@@ -73,7 +73,7 @@ const close = async (id, data, requestingUser) => {
     if (!closed)
       throw {
         status: 409,
-        message: "La jornada cambió de estado durante el cierre.",
+        message: 'La jornada cambió de estado durante el cierre.',
       };
   });
   return queries.findById(id);
@@ -88,17 +88,20 @@ const close = async (id, data, requestingUser) => {
  * El motivo se concatena en observations con un prefijo identificable.
  */
 const forceClose = async (id, data, requestingUser) => {
-  const reason = (data?.reason || "").trim();
+  const reason = (data?.reason || '').trim();
   if (!reason)
     throw {
       status: 422,
-      message: "reason es obligatorio para forzar el cierre de una jornada.",
+      message: 'reason es obligatorio para forzar el cierre de una jornada.',
     };
 
   await withTransaction(async (client) => {
+    // Orden de locks caja → jornada (igual que cashSessions.close) para no
+    // generar deadlocks con un cierre de caja concurrente.
+    await csQueries.lockOpenSessionsByBusinessDay(client, id);
     const day = await queries.lockAndGetById(client, id);
-    if (!day) throw { status: 404, message: "Jornada no encontrada." };
-    if (!["OPEN", "READY_TO_CLOSE"].includes(day.status))
+    if (!day) throw { status: 404, message: 'Jornada no encontrada.' };
+    if (!['OPEN', 'READY_TO_CLOSE'].includes(day.status))
       throw {
         status: 409,
         message: `La jornada está en ${day.status}; solo se fuerzan cierres desde OPEN o READY_TO_CLOSE.`,
@@ -111,14 +114,19 @@ const forceClose = async (id, data, requestingUser) => {
     if (counts.pending_count === 0 && counts.open_count === 0)
       throw {
         status: 409,
-        message:
-          "No hay cajas OPEN ni PENDING. Usá el cierre normal (POST /:id/close).",
+        message: 'No hay cajas OPEN ni PENDING. Usá el cierre normal (POST /:id/close).',
       };
 
     const obsLine = `[FORCE-CLOSE] ${reason} (${counts.open_count} OPEN, ${counts.pending_count} PENDING)`;
-    const merged = day.observations
-      ? `${day.observations}\n${obsLine}`
-      : obsLine;
+    const merged = day.observations ? `${day.observations}\n${obsLine}` : obsLine;
+
+    // #171: una caja OPEN de una jornada cerrada seguiría aceptando plata.
+    // Pasa a PENDING_RECONCILIATION: solo queda conciliarla a posteriori.
+    await csQueries.markOpenSessionsPendingByBusinessDay(
+      client,
+      id,
+      `Cierre forzado de la jornada: ${reason}`,
+    );
 
     const closed = await queries.forceClose(client, id, {
       closedBy: requestingUser.id,
@@ -127,7 +135,7 @@ const forceClose = async (id, data, requestingUser) => {
     if (!closed)
       throw {
         status: 409,
-        message: "La jornada cambió de estado durante el force-close.",
+        message: 'La jornada cambió de estado durante el force-close.',
       };
   });
   return queries.findById(id);
@@ -136,8 +144,8 @@ const forceClose = async (id, data, requestingUser) => {
 const audit = async (id, data, requestingUser) => {
   await withTransaction(async (client) => {
     const day = await queries.lockAndGetById(client, id);
-    if (!day) throw { status: 404, message: "Jornada no encontrada." };
-    if (day.status !== "CLOSED")
+    if (!day) throw { status: 404, message: 'Jornada no encontrada.' };
+    if (day.status !== 'CLOSED')
       throw {
         status: 409,
         message: `La jornada está en ${day.status}; solo se auditan las CLOSED.`,
@@ -149,7 +157,7 @@ const audit = async (id, data, requestingUser) => {
     if (!ok)
       throw {
         status: 409,
-        message: "La jornada cambió de estado durante la auditoría.",
+        message: 'La jornada cambió de estado durante la auditoría.',
       };
   });
   return queries.findById(id);

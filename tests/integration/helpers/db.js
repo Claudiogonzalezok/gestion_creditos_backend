@@ -13,50 +13,49 @@
 //       });
 //     });
 
-
 // Importante: cargar .env.test ANTES de require('src/config/db'),
 // porque el pool se crea al momento del require leyendo process.env.
 // La guarda aborta si la base no es de test, antes de crear el pool.
-const { loadTestEnv, assertTestDatabase } = require("./testDbGuard");
+const { loadTestEnv, assertTestDatabase } = require('./testDbGuard');
 loadTestEnv();
 
-const pool = require("../../../src/config/db");
+const pool = require('../../../src/config/db');
 
 // Tablas transaccionales que se truncan entre tests.
 // Se ordenan por dependencia (la primera no referencia a las siguientes),
 // pero TRUNCATE ... CASCADE limpia FKs automáticamente, así que el orden
 // es solo documental.
 const TRANSACTIONAL_TABLES = [
-  "cron_execution_log",
-  "notifications",
+  'cron_execution_log',
+  'notifications',
+  'notification_digest_queue',
   // notification_preferences NO se trunca: la migración 039 inyecta el seed
   // de las 6 filas default (una por tipo). Es config global, no transaccional.
-  "collection_attempts",
-  "collection_sheet_details",
-  "collection_sheets",
-  "cash_movements",
-  "cash_account_movements",
-  "cash_session_closure_details",
-  "cash_session_drops",
-  "cash_sessions",
-  "business_days",
+  'collection_attempts',
+  'collection_sheet_details',
+  'collection_sheets',
+  'cash_account_movements',
+  'cash_session_closure_details',
+  'cash_session_drops',
+  'cash_sessions',
+  'business_days',
   // branches NO se trunca: la migración 023 inyecta una sucursal default 'HQ'
   // necesaria para abrir cajas. Se queda intacta entre tests.
   // cash_accounts TAMPOCO se trunca: la migración 025 inyecta la seed
   // 'Caja General' obligatoria. current_balance se resetea en truncateAll.
-  "payments",
-  "credit_refinancings",
-  "credit_down_payments",
-  "credit_products",
-  "installments",
-  "commission_liquidations",
-  "commissions",
-  "credits",
-  "customers",
+  'payments',
+  'credit_refinancings',
+  'credit_down_payments',
+  'credit_products',
+  'installments',
+  'commission_liquidations',
+  'commissions',
+  'credits',
+  'customers',
   // users entra acá porque las fixtures crean admins/cobradores. CASCADE
   // limpia cualquier referencia desde otras tablas. No interfiere con seeds:
   // el test DB solo corre migrations, no seeds, así que la tabla arranca vacía.
-  "users",
+  'users',
 ];
 
 /**
@@ -71,9 +70,7 @@ const TRANSACTIONAL_TABLES = [
 const truncateAll = async () => {
   // Re-verificación defensiva justo antes del TRUNCATE CASCADE.
   assertTestDatabase();
-  await pool.query(
-    `TRUNCATE TABLE ${TRANSACTIONAL_TABLES.join(", ")} RESTART IDENTITY CASCADE`,
-  );
+  await pool.query(`TRUNCATE TABLE ${TRANSACTIONAL_TABLES.join(', ')} RESTART IDENTITY CASCADE`);
   // Resetear current_balance: cash_accounts no se trunca (preserva seed),
   // pero su balance cacheado tiene que arrancar en 0 en cada test.
   await pool.query(`UPDATE cash_accounts SET current_balance = 0`);
@@ -85,9 +82,7 @@ const truncateAll = async () => {
  * Idempotente vía ON CONFLICT DO NOTHING.
  */
 const reseedSystemConfig = async () => {
-  const {
-    DEFAULT_VALUES,
-  } = require("../../../src/modules/systemConfig/systemConfig.queries");
+  const { DEFAULT_VALUES } = require('../../../src/modules/systemConfig/systemConfig.queries');
   for (const [key, def] of Object.entries(DEFAULT_VALUES)) {
     await pool.query(
       `INSERT INTO system_config (key, value, description)
@@ -110,12 +105,12 @@ const reseedSystemConfig = async () => {
  * @param {string|number} value
  */
 const setConfig = async (key, value) => {
-  const { rowCount } = await pool.query(
-    `UPDATE system_config SET value = $2 WHERE key = $1`,
-    [key, String(value)],
-  );
+  const { rowCount } = await pool.query(`UPDATE system_config SET value = $2 WHERE key = $1`, [
+    key,
+    String(value),
+  ]);
   if (!rowCount) throw new Error(`setConfig: system_config no tiene la clave "${key}"`);
-  require("../../../src/utils/cache").clearAll();
+  require('../../../src/utils/cache').clearAll();
 };
 
 /**
@@ -126,12 +121,12 @@ const setConfig = async (key, value) => {
 const withTestClient = async (fn) => {
   const client = await pool.connect();
   try {
-    await client.query("BEGIN");
+    await client.query('BEGIN');
     const result = await fn(client);
-    await client.query("COMMIT");
+    await client.query('COMMIT');
     return result;
   } catch (err) {
-    await client.query("ROLLBACK");
+    await client.query('ROLLBACK');
     throw err;
   } finally {
     client.release();
@@ -202,9 +197,9 @@ const restoreTable = async (table, snapshot) => {
     await client.query(`DELETE FROM ${table}`);
     for (const row of snapshot) {
       const cols = Object.keys(row);
-      const params = cols.map((_, i) => `$${i + 1}`).join(", ");
+      const params = cols.map((_, i) => `$${i + 1}`).join(', ');
       await client.query(
-        `INSERT INTO ${table} (${cols.join(", ")}) VALUES (${params})`,
+        `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${params})`,
         cols.map((c) => row[c]),
       );
     }

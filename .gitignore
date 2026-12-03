@@ -12,3 +12,9 @@ coverage/
 
 # Cache de Python (extract.py de la migración)
 __pycache__/
+
+# Backups de base de datos (datos de producción — NUNCA commitear, ver docs/backups.md)
+*.dump
+*.dump.gpg
+*.backup
+*.sql.gz

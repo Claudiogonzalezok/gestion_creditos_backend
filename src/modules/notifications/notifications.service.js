@@ -1,13 +1,15 @@
-const queries = require("./notifications.queries");
-const { withTransaction } = require("../../utils/transaction");
+const queries = require('./notifications.queries');
+const { withTransaction } = require('../../utils/transaction');
 
 /**
  * Servicio central de emisión de notificaciones (push in-app, V1).
  *
  * Flujo:
  *   1. Lee la preferencia del tipo. Si enabled=false → no hace nada. Un tipo
- *      sin fila se trata como enabled=true (default).
- *   2. Inserta una fila en `notifications` por cada userId destino.
+ *      sin fila se trata como enabled=true, frequency=INSTANT (default).
+ *   2. INSTANT: inserta una fila en `notifications` por cada userId destino.
+ *      DAILY: la encola; el job notificationDigest la entrega en el resumen
+ *      diario (#138). Los tipos solo-instantáneos nunca se encolan.
  *
  * IMPORTANTE: este servicio NO conoce transacciones de negocio. El caller es
  * responsable de invocarlo DESPUÉS del COMMIT de su propia operación (o,
@@ -23,14 +25,7 @@ const { withTransaction } = require("../../utils/transaction");
  * @param {string} [params.entityId]
  * @returns {Promise<void>}
  */
-const notify = async ({
-  type,
-  title,
-  message,
-  targetUserIds,
-  entityType,
-  entityId,
-}) => {
+const notify = async ({ type, title, message, targetUserIds, entityType, entityId }) => {
   if (!targetUserIds || targetUserIds.length === 0) return;
 
   const preference = await queries.getPreferenceByType(type);
@@ -39,9 +34,12 @@ const notify = async ({
 
   if (!enabled) return;
 
+  const daily = preference?.frequency === 'DAILY' && !queries.INSTANT_ONLY_TYPES.includes(type);
+  const deliver = daily ? queries.enqueueDigest : queries.insertNotification;
+
   await Promise.all(
     targetUserIds.map((userId) =>
-      queries.insertNotification({
+      deliver({
         userId,
         type,
         title,
@@ -65,8 +63,7 @@ const getPreferences = async () => queries.getPreferences();
  * @param {object} data
  * @returns {Promise<object>}
  */
-const updatePreference = async (type, data) =>
-  queries.updatePreference(type, data);
+const updatePreference = async (type, data) => queries.updatePreference(type, data);
 
 /**
  * Actualiza varias preferencias en una única transacción.
@@ -94,8 +91,7 @@ const updatePreferences = async (preferences) =>
  * @param {number} limit
  * @returns {Promise<object>}
  */
-const listByUser = async (userId, page = 1, limit = 20) =>
-  queries.listByUser(userId, page, limit);
+const listByUser = async (userId, page = 1, limit = 20) => queries.listByUser(userId, page, limit);
 
 /**
  * Cantidad de notificaciones no leídas del usuario.

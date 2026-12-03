@@ -1,12 +1,10 @@
-const pool = require("../../config/db");
+const pool = require('../../config/db');
 
-const NOTIFICATION_TYPES = [
-  "MORA",
-  "INSTALLMENT_DUE",
-  "APPROVAL_REQUEST",
-  "CASH_REGISTER",
-  "NEW_CUSTOMER",
-];
+const {
+  NOTIFICATION_TYPES,
+  NOTIFICATION_FREQUENCIES,
+  INSTANT_ONLY_TYPES,
+} = require('./notifications.constants');
 
 /**
  * Devuelve las filas de preferencias de notificación (config global V1).
@@ -88,21 +86,62 @@ const updatePreferenceWithClient = async (client, type, { enabled, frequency }) 
  * @param {string} [data.entityId]
  * @returns {Promise<object>} fila insertada
  */
-const insertNotification = async ({
-  userId,
-  type,
-  title,
-  message,
-  entityType,
-  entityId,
-}) => {
-  const r = await pool.query(
+const insertNotification = async (data) => insertNotificationWithClient(pool, data);
+
+/**
+ * Inserta una notificación usando el cliente recibido (pool o transacción).
+ * @param {object} client - Pool o cliente transaccional con query().
+ * @param {object} data - mismos campos que insertNotification.
+ * @returns {Promise<object>} fila insertada
+ */
+const insertNotificationWithClient = async (
+  client,
+  { userId, type, title, message, entityType, entityId },
+) => {
+  const r = await client.query(
     `INSERT INTO notifications (user_id, type, title, message, entity_type, entity_id)
      VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING id, user_id, type, title, message, read_at, entity_type, entity_id, created_at`,
     [userId, type, title, message, entityType || null, entityId || null],
   );
   return r.rows[0];
+};
+
+/**
+ * Encola una notificación DAILY para el resumen del job notificationDigest.
+ * @param {object} data - mismos campos que insertNotification.
+ * @returns {Promise<void>}
+ */
+const enqueueDigest = async ({ userId, type, title, message, entityType, entityId }) => {
+  await pool.query(
+    `INSERT INTO notification_digest_queue (user_id, type, title, message, entity_type, entity_id)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [userId, type, title, message, entityType || null, entityId || null],
+  );
+};
+
+/**
+ * Saca de la cola, en la transacción del caller, todo lo encolado hasta `now`.
+ * DELETE ... RETURNING bloquea las filas: una corrida concurrente espera y, al
+ * confirmar esta, ya no las ve. Así cada fila se entrega una sola vez.
+ * @param {object} client - cliente transaccional.
+ * @param {Date|null} now - corte: lo encolado después queda para la próxima corrida.
+ *   null usa el reloj de la base (statement_timestamp()), el mismo que llena
+ *   created_at: con el reloj de Node, un desfase de milisegundos posterga un día
+ *   lo recién encolado.
+ * @returns {Promise<object[]>} filas en orden de llegada.
+ */
+const takeDigestQueueWithClient = async (client, now) => {
+  const r = await client.query(
+    `WITH taken AS (
+       DELETE FROM notification_digest_queue
+        WHERE created_at <= COALESCE($1::timestamptz, statement_timestamp())
+        RETURNING user_id, type, title, message, entity_type, entity_id, created_at, id
+     )
+     SELECT * FROM taken ORDER BY created_at, id`,
+    [now],
+  );
+  return r.rows;
 };
 
 /**
@@ -123,10 +162,7 @@ const listByUser = async (userId, page = 1, limit = 20) => {
        LIMIT $2 OFFSET $3`,
       [userId, limit, offset],
     ),
-    pool.query(
-      `SELECT COUNT(*)::int AS total FROM notifications WHERE user_id = $1`,
-      [userId],
-    ),
+    pool.query(`SELECT COUNT(*)::int AS total FROM notifications WHERE user_id = $1`, [userId]),
   ]);
   return {
     items: itemsRes.rows,
@@ -215,19 +251,22 @@ const deleteAllByUser = async (userId) => {
  * @returns {Promise<string[]>}
  */
 const getActiveAdminUserIds = async () => {
-  const r = await pool.query(
-    `SELECT id FROM users WHERE role = 'ADMIN' AND status = 'ACTIVE'`,
-  );
+  const r = await pool.query(`SELECT id FROM users WHERE role = 'ADMIN' AND status = 'ACTIVE'`);
   return r.rows.map((row) => row.id);
 };
 
 module.exports = {
   NOTIFICATION_TYPES,
+  NOTIFICATION_FREQUENCIES,
+  INSTANT_ONLY_TYPES,
   getPreferences,
   getPreferenceByType,
   updatePreference,
   updatePreferenceWithClient,
   insertNotification,
+  insertNotificationWithClient,
+  enqueueDigest,
+  takeDigestQueueWithClient,
   listByUser,
   countUnread,
   markRead,
