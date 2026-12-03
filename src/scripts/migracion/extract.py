@@ -188,8 +188,6 @@ def leer_fichas(wb):
     ws = wb["CONTROL DE PAGOS"]
     filas = list(ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=13, values_only=True))
     inicios = [i for i, r in enumerate(filas) if normalizar(r[0]) == "NOMBRE:"]
-    # Marca "MENSUALES" (una sola, entre fichas): las fichas de abajo son mensuales.
-    marca_mensual = next((i for i, r in enumerate(filas) if normalizar(r[0]) == "MENSUALES"), None)
 
     fichas = []
     for k, ini in enumerate(inicios):
@@ -198,7 +196,6 @@ def leer_fichas(wb):
         f = {
             "fila": ini + 1,
             "nombre": str(bloque[0][1]).strip() if bloque[0][1] is not None else "",
-            "seccion": "MENSUAL" if marca_mensual is not None and ini > marca_mensual else "SEMANAL",
             "producto": "", "obs": None, "f_entrega": None, "f_inicio": None,
             "total": None, "plan": None, "resumen": None, "pagos": 0,
         }
@@ -356,7 +353,8 @@ def parecido_nombre(a, b):
 
 def asignar_zonas(creditos, maestro):
     """Asigna a cada crédito la zona de su fila de la Planilla COBRANZA (uno a
-    uno, mejor parecido de nombre primero). Devuelve (sin_zona, a_revisar)."""
+    uno, mejor parecido de nombre primero). Devuelve (sin_zona, a_revisar,
+    sin_ficha): sin_ficha son las filas de la planilla que no tomó ninguna ficha."""
     por_clave = defaultdict(list)
     for m in maestro:
         por_clave[m["clave"]].append(m)
@@ -395,7 +393,8 @@ def asignar_zonas(creditos, maestro):
 
     sin_zona = [c for c in creditos if "zona" not in c]
     a_revisar = [c for c in creditos if "zona" in c and c["parecido_nombre"] < UMBRAL_REVISAR]
-    return sin_zona, a_revisar
+    sin_ficha = [m for m in maestro if m["fila"] not in usados_m]
+    return sin_zona, a_revisar, sin_ficha
 
 
 # ── Catálogo (Hoja1) ─────────────────────────────────────────────────────────
@@ -498,7 +497,7 @@ def main():
 
     fichas = leer_fichas(wb)
     creditos, excluidos, anomalias = construir_creditos(fichas)
-    sin_zona, zonas_a_revisar = asignar_zonas(creditos, leer_zonas_maestro(wb))
+    sin_zona, zonas_a_revisar, planilla_sin_ficha = asignar_zonas(creditos, leer_zonas_maestro(wb))
     for c in sin_zona:
         anomalias.append((c["fila_ficha"], c["nombre"],
                           "sin fila en la Planilla COBRANZA con mismas cuotas/importe/saldo → sin zona — bloqueante"))
@@ -561,7 +560,10 @@ def main():
                    c["parecido_nombre"], "nombre poco parecido: confirmar que es el mismo crédito"]
                   for c in zonas_a_revisar] +
                  [[c["fila_ficha"], c["nombre"], "", "", "", "",
-                   "sin fila en la Planilla COBRANZA: no se carga"] for c in sin_zona])
+                   "sin fila en la Planilla COBRANZA: no se carga"] for c in sin_zona] +
+                 [["", "", m["fila"], m["nombre"], m["zona"], "",
+                   "fila de la Planilla COBRANZA sin ficha: su saldo no se carga"]
+                  for m in planilla_sin_ficha])
 
     escribir_csv(SALIDA / "dni_asignados.csv",
                  ["tipo", "nombre", "dni_asignado"],
@@ -613,7 +615,7 @@ def main():
   Productos catálogo: {t['productos_catalogo']}
   Excluidos USD     : {t['excluidos_usd']}
   Anomalías         : {t['anomalias']}  ← revisar anomalias.csv
-  Zona a revisar    : {len(zonas_a_revisar)} unidos con nombre poco parecido, {len(sin_zona)} sin zona  ← zonas_revision.csv
+  Zona a revisar    : {len(zonas_a_revisar)} unidos con nombre poco parecido, {len(sin_zona)} sin zona, {len(planilla_sin_ficha)} filas de planilla sin ficha  ← zonas_revision.csv
   Con fecha de ancla: {t['creditos_con_fecha']} / {t['creditos']}  (F.INICIO/F.ENTREGA → cronograma real; ver fechas_revision.csv)
   Con capital real  : {t['creditos_con_capital']} / {t['creditos']}  (préstamos: {sum(1 for c in creditos if c['tipo'] == 'LOAN' and c['capital'])} / {tipos.get('LOAN', 0)}; ventas sin capital → interés 0; ver capital_revision.csv)
   SUMA SALDO        : ${t['suma_saldo']:,.0f}  ← verificar contra el sistema post-carga
