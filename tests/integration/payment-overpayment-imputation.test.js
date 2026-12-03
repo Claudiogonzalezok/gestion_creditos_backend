@@ -38,10 +38,13 @@ const seedCredit = async (count, amount) => {
 const precarga = (installmentId, amount) =>
   createPendingPaymentFixture({ installment_id: installmentId, amount_received: amount });
 
+// Impacto en caja: el cobro aprobado e imputado a una caja (#150: ya no se
+// lee de la tabla legacy cash_movements).
 const cashMovementsOf = async (paymentId) => {
   const r = await pool.query(
-    `SELECT COALESCE(SUM(amount), 0)::float8 AS total, COUNT(*)::int AS n
-       FROM cash_movements WHERE payment_id = $1`,
+    `SELECT COALESCE(SUM(amount_received), 0)::float8 AS total, COUNT(*)::int AS n
+       FROM payments
+      WHERE id = $1 AND status = 'APPROVED' AND cash_session_id IS NOT NULL`,
     [paymentId],
   );
   return r.rows[0];
@@ -64,10 +67,9 @@ describe('P10 — excedente sin cuota a imputar (#32)', () => {
     expect(await cashMovementsOf(late.id)).toEqual({ total: 0, n: 0 });
     const p = await pool.query(`SELECT status FROM payments WHERE id = $1`, [late.id]);
     expect(p.rows[0].status).toBe('PENDING');
-    const inst = await pool.query(
-      `SELECT amount_paid::float8 FROM installments WHERE id = $1`,
-      [installments[0].id],
-    );
+    const inst = await pool.query(`SELECT amount_paid::float8 FROM installments WHERE id = $1`, [
+      installments[0].id,
+    ]);
     expect(inst.rows[0].amount_paid).toBe(0);
     const c = await pool.query(`SELECT status FROM credits WHERE id = $1`, [credit.id]);
     expect(c.rows[0].status).toBe('ACTIVE');

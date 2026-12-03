@@ -169,6 +169,27 @@ const findByClientRequestId = async (collectorId, clientRequestId, db = pool) =>
   return r.rows[0] || null;
 };
 
+/**
+ * Fecha de la jornada en que se aprobó un cobro: la de su caja o, si es anterior
+ * a la Fase 2 (sin caja), la que tenía en cash_movements, guardada por la 060 en
+ * payments.legacy_register_date (#150). Nunca approved_at: es fecha calendario y
+ * un cobro aprobado 00:30 de D+1 con la jornada D abierta es de la jornada D.
+ * @param {object} client
+ * @param {string} paymentId
+ * @returns {Promise<string|null>} 'YYYY-MM-DD', o null si no se puede saber.
+ */
+const findPaymentJornadaDate = async (client, paymentId) => {
+  const r = await client.query(
+    `SELECT COALESCE(bd.business_date, p.legacy_register_date)::text AS jornada_date
+       FROM payments p
+       LEFT JOIN cash_sessions cs ON cs.id = p.cash_session_id
+       LEFT JOIN business_days bd ON bd.id = cs.business_day_id
+      WHERE p.id = $1`,
+    [paymentId],
+  );
+  return r.rows[0]?.jornada_date || null;
+};
+
 // ── Locks transaccionales (SELECT FOR UPDATE) ─────────────────────────────────
 // Deben usarse dentro de una transacción activa para serializar operaciones concurrentes.
 
@@ -938,6 +959,7 @@ const getRenewableLoan = async (creditId, db = pool) => {
 };
 
 module.exports = {
+  findPaymentJornadaDate,
   findAll,
   findById,
   getPendingCommittedAmount,

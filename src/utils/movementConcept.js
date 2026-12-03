@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Clasificación del CONCEPTO de un movimiento de cobro.
 //
-// Fuente única compartida por Caja (cashRegister.findMovementsBySessionId),
+// Fuente única compartida por Caja (cashSessions.findMovementsBySessionId),
 // Reportes (reports.getCashMovementsReport) y Cobros (payments.findAll) para que
 // todas muestren SIEMPRE el mismo concepto y no vuelvan a divergir.
 //
@@ -21,7 +21,7 @@
 // @param {string} cr - alias de la tabla credits en la query (default 'cr').
 // @returns {string} expresión SQL CASE lista para intercalar en un SELECT.
 // ─────────────────────────────────────────────────────────────────────────────
-const movementConceptCase = (p = "p", cr = "cr") => `
+const movementConceptCase = (p = 'p', cr = 'cr') => `
   CASE
     WHEN COALESCE(${p}.is_reversal, FALSE) AND ${cr}.payment_condition = 'CASH'
       THEN 'Reversión de venta de contado'

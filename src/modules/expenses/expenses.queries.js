@@ -1,4 +1,5 @@
 const pool = require('../../config/db');
+const businessDaysQueries = require('../businessDays/businessDays.queries');
 
 const findAll = async ({ dateFrom, dateTo, categoryId, page = 1, limit = 20 } = {}) => {
   const offset = (page - 1) * limit;
@@ -39,10 +40,22 @@ const findAll = async ({ dateFrom, dateTo, categoryId, page = 1, limit = 20 } = 
   return { rows: dataResult.rows, total: countResult.rows[0].total };
 };
 
-const hasCashRegister = async (date) => {
-  const r = await pool.query(`SELECT id FROM cash_registers WHERE register_date = $1::date`, [
-    date,
-  ]);
+/**
+ * true si la jornada de esa fecha está cerrada (CLOSED o AUDITED) en la sucursal
+ * por defecto (businessDaysQueries.findDefaultBranch, la misma que usa
+ * payments._validateCajaOpen). Reemplaza al chequeo legacy sobre cash_registers (#150).
+ * @param {string|Date} date
+ * @returns {Promise<boolean>}
+ */
+const isBusinessDayClosed = async (date) => {
+  const branch = await businessDaysQueries.findDefaultBranch();
+  if (!branch) return false;
+  const r = await pool.query(
+    `SELECT 1 FROM business_days
+      WHERE business_date = $1::date AND branch_id = $2 AND status IN ('CLOSED','AUDITED')
+      LIMIT 1`,
+    [date, branch.id],
+  );
   return r.rows.length > 0;
 };
 
@@ -58,7 +71,8 @@ const findById = async (id, db = pool, { forUpdate = false } = {}) => {
   const r = await db.query(
     `SELECT e.id, e.amount::float8, e.description, e.expense_date,
             e.payment_method, e.transfer_reference, e.source, e.created_at,
-            e.cash_session_id, e.status, e.cancelled_at, e.cancelled_by,
+            e.cash_session_id, e.register_date, e.legacy_cash_register_id,
+            e.status, e.cancelled_at, e.cancelled_by,
             e.cancellation_reason,
             cs.status AS cash_session_status,
             bd.status AS business_day_status,
@@ -220,7 +234,7 @@ module.exports = {
   findById,
   findActiveCategoryById,
   findCompanyExpenseAccountId,
-  hasCashRegister,
+  isBusinessDayClosed,
   findRecentDuplicate,
   lockDuplicateGuard,
   create,

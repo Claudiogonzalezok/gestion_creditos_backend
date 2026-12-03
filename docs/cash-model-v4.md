@@ -3,7 +3,7 @@
 **Estado:** vigente.
 **Implementado en:** rama `feat/cash-model-v4` (commits V4.1 → V4.7), extendido en sesiones posteriores (V4.8: una sola caja por jornada — migración 037; V4.9: operar Caja General sin jornada abierta + `MANUAL_INCOME` — migración 038).
 **Fuente original de directivas:** `analisis-caja.md` (V4).
-**Auditoría legacy + cleanup:** `docs/audit-cash-legacy-2026-06-02.md`.
+**Caja vieja:** dada de baja en #150 (módulo `cashRegister` retirado; tablas `cash_registers` / `cash_movements` archivadas en el schema `archive`, migración 060).
 
 Este documento es la fuente de verdad arquitectónica del módulo de Caja. Toda implementación futura debe respetarlo. Si una decisión técnica contradice este documento, debe modificarse la implementación — no el modelo.
 
@@ -106,13 +106,11 @@ El frontend (`cash-register.component`, `expense-side-panel.component`) deshabil
 
 **Concurrencia (issue #48):** la guarda de gasto duplicado (30 s) corre bajo `pg_advisory_xact_lock` por clave (usuario, monto, fecha, categoría), así dos envíos idénticos simultáneos dan uno creado y otro 409. Aprobar un cobro (`FOR UPDATE` del payment + estado `PENDING`) y cerrar una caja (`FOR UPDATE` de la sesión + estado `OPEN`) ya serializaban; `tests/integration/cash-ops-concurrency.test.js` lo fija con llamadas en paralelo. La conversión `COMPANY` tiene delta neto 0 sobre `current_balance`, por lo que no puede dejar saldo negativo.
 
-**Aprobación de crédito y cierre legacy (issue #48):** `credits.queries.approve` hace la transición `PENDING_APPROVAL → ACTIVE` con un UPDATE condicional; una aprobación concurrente del mismo crédito encuentra el estado ya cambiado, recibe 409 `CREDIT_NOT_PENDING` y su transacción (cuotas, egreso del préstamo, enganche, comisión) se revierte entera. El cierre legacy `POST /api/cash-register/close` (`@deprecated`, todavía ruteado) re-verifica el cierre de la fecha dentro de la transacción bajo `pg_advisory_xact_lock` por fecha, porque `cash_registers` no tiene índice único. Sus conversiones ya serializan (DAILY bloquea la caja activa; COMPANY tiene delta 0). Lo fija `tests/integration/credit-approval-concurrency.test.js`.
+**Aprobación de crédito (issue #48):** `credits.queries.approve` hace la transición `PENDING_APPROVAL → ACTIVE` con un UPDATE condicional; una aprobación concurrente del mismo crédito encuentra el estado ya cambiado, recibe 409 `CREDIT_NOT_PENDING` y su transacción (cuotas, egreso del préstamo, enganche, comisión) se revierte entera. Las conversiones ya serializan (DAILY bloquea la caja activa; COMPANY tiene delta 0). Lo fija `tests/integration/credit-approval-concurrency.test.js`.
 
 **Ingreso manual a Caja General:** no tiene endpoint dedicado — se usa el genérico `POST /api/cash-accounts/:id/movements` con `movement_type: 'MANUAL_INCOME'` (frontend: `CashRegisterService.createManualIncomeCompany`).
 
-**Conversión (`POST /api/cash-register/conversions`, `criteria: 'COMPANY'`):** ver `cashRegister.service.createConversion`. Como `current_balance` es un pool único, una conversión CASH↔TRANSFER en Caja General tiene **delta neto 0** — no inserta ningún movimiento en `cash_account_movements`, solo valida que el monto no supere el saldo disponible. Por eso una conversión COMPANY **no aparece** en el reporte de Movimientos de Caja General (§5.3): no generó ningún movimiento real, solo se validó. Sigue visible en el tab "Cash Conversions Report" (que lee de otra fuente).
-
-⚠️ El check de "jornada legacy cerrada" (`cashRegister.queries.findByDate`) **solo aplica a la rama `DAILY`** de `createConversion`. Una rama `COMPANY` que reusara ese chequeo quedaría bloqueada por una jornada legacy cerrada sin motivo — bug real encontrado y corregido en esta misma sesión.
+**Conversión (`POST /api/cash-sessions/conversions`, `criteria: 'COMPANY'`):** ver `cashSessions.service.createConversion`. Como `current_balance` es un pool único, una conversión CASH↔TRANSFER en Caja General tiene **delta neto 0** — no inserta ningún movimiento en `cash_account_movements`, solo valida que el monto no supere el saldo disponible. Por eso una conversión COMPANY **no aparece** en el reporte de Movimientos de Caja General (§5.3): no generó ningún movimiento real, solo se validó. Sigue visible en el tab "Cash Conversions Report" (que lee de otra fuente).
 
 ### 1.7 `MANUAL_INCOME` (migración 038)
 
@@ -193,7 +191,7 @@ Toda operación `DAILY` que impacte una caja debe utilizar la **caja activa de l
 - `payments.reverse`
 - `expenses.create` (cuando `source` no es `'COMPANY'`)
 - `credits.approve` (cuando hay enganche o cuotas prepagadas)
-- `cashRegister.createConversion` (cuando `criteria` no es `'COMPANY'`)
+- `cashSessions.createConversion` (cuando `criteria` no es `'COMPANY'`)
 
 ### Helper canónico
 ```js
@@ -301,18 +299,18 @@ Esto cierra un gap real que existía antes de V4.9: gasto y conversión `COMPANY
 
 ---
 
-## 8. Legacy — qué queda vivo y por qué
+## 8. Legacy — dado de baja (#150)
 
-Tras V4.6 los helpers `findOpenByOwner` y `lockOpenSessionForUser` fueron eliminados. Pero el módulo `cashRegister` y la tabla `cash_movements` siguen existiendo en modo compat:
+El módulo `cashRegister` (`/api/cash-register/*`) se eliminó. Las tablas `cash_registers` y `cash_movements` se archivaron en el schema `archive` (migración 060): conservan sus datos pero la app no las usa. Antes de archivarlas, la 060 pasa a jornada AUDITED + caja sintética los cierres legacy de días anteriores a hoy que la 024 no había migrado. Los que quedan solo en `archive` (su fecha ya tenía jornada, o son de hoy) marcan sus gastos DAILY sin caja en `expenses.legacy_cash_register_id`, y esos gastos quedan inmutables. Sus reemplazos:
 
-| Componente | Razón de mantenerlo |
+| Antes | Ahora |
 |---|---|
-| `cash_registers` (tabla) | Dashboard antiguo del frontend la consume. |
-| `cash_movements` (tabla) | `payments.service` la sigue poblando para alimentar el dashboard legacy. |
-| Módulo `src/modules/cashRegister/` | Endpoints públicos `GET /api/cash-register/*` siguen expuestos; también vive ahí `createConversion`. |
-| `cashRegister.service.createConversion` | Único endpoint legacy aún vivo con lógica de negocio nueva (rama `DAILY` migrada a `lockActiveSessionForCurrentJornada` en V4.3; rama `COMPANY` agregada en V4.9). |
-
-**Eliminación definitiva:** prevista en la rama futura `feat/cash-system-cleanup`. Pre-requisito: el frontend deja de consumir `/api/cash-register/*`. Ver `docs/audit-cash-legacy-2026-06-02.md` para el plan detallado de 7 pasos.
+| `GET /api/cash-register/sessions/:id/movements` | `GET /api/cash-sessions/:id/movements` |
+| `POST /api/cash-register/conversions` | `POST /api/cash-sessions/conversions` |
+| Dashboard / pre-close / cierre diario | Jornada + caja (`business_days`, `cash_sessions`) |
+| `cash_movements` (copia de cada cobro) | `payments.cash_session_id` + `amount_cash` / `amount_transfer` |
+| `cash_movements.register_date` (jornada de un cobro sin caja) | `payments.legacy_register_date` |
+| Gasto DAILY sin caja: chequeo contra `cash_registers` | Chequeo contra la jornada de su fecha (`business_days` CLOSED/AUDITED) |
 
 ---
 
