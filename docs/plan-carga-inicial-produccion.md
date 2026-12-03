@@ -11,12 +11,14 @@
 
 | Hoja | Contenido | Uso en la carga |
 |---|---|---|
-| `Planilla COBRANZA` | **Maestro de créditos vigentes**: 880 filas de datos = 879 créditos reales + 1 encabezado de sección (`MENSUALES`, fila 448) | **Fuente principal** |
-| `CONTROL DE PAGOS` | 881 fichas por crédito (datos personales + historial de pagos: **5.249 pagos** con monto y fecha) | Fechas de inicio (F.ENTREGA/F.INICIO, 870 cargadas) y validación cruzada |
+| `Planilla COBRANZA` | Maestro de créditos vigentes: 880 filas de datos = 879 créditos reales + 1 encabezado de sección (`MENSUALES`, fila 448) | **Solo la zona** (cobrador) de cada crédito, que las fichas no traen. Se une con la ficha por tipo + cuotas + importe + saldo; el nombre solo desempata |
+| `CONTROL DE PAGOS` | 881 fichas por crédito (datos personales + historial de pagos: **5.249 pagos** con monto y fecha) | **Fuente principal** (desde la planilla del 02-12-2026): tipo, producto, capital del préstamo (Observación), F.ENTREGA/F.INICIO, plan, cuotas, importe, pagado y saldo |
 | `Hoja1` | **Catálogo de artículos**: 25 productos con costo, stock (CANTIDAD), precio Tadeo, precio Leandro y PRECIO FINAL | Alta de productos + stock |
 | `Venta semanal` / `gastos semanales` | Plantillas vacías | No se cargan |
 
 ### Estructura del maestro (`Planilla COBRANZA`)
+
+> Hasta la planilla del 28-07-2026 esta hoja era la fuente de los créditos. Desde la del 02-12-2026 los créditos salen de las fichas de CONTROL DE PAGOS y de acá solo se toma la zona (ver `asignar_zonas` en `extract.py`).
 
 - **Columnas:** Nombre | Zona/Cobrador | Producto | CTAS (cuotas) | IMP (valor cuota) | C.PGA | PAGADO | SALDO | PLAN | grilla semanal de cobro (vacía en este snapshot).
 - **Secciones por fila:**
