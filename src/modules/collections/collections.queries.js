@@ -1,4 +1,4 @@
-const pool = require("../../config/db");
+const pool = require('../../config/db');
 
 // =============================================================================
 // SELECT_COLLECTION_REFERENCE — expresión derivada que arma una frase única
@@ -74,7 +74,8 @@ const CTE_LATEST_NEXT_VISIT = `
     SELECT DISTINCT ON (installment_id)
       installment_id,
       next_visit_date,
-      scheduled_by_user_id
+      scheduled_by_user_id,
+      created_at
     FROM (
       SELECT installment_id, next_visit_date, created_at,
              collector_id AS scheduled_by_user_id
@@ -90,6 +91,28 @@ const CTE_LATEST_NEXT_VISIT = `
         AND voided_at IS NULL
     ) combined_visits
     ORDER BY installment_id, created_at DESC
+  )
+`;
+
+// =============================================================================
+// CTE customer_next_visit — visita vigente POR CLIENTE (#204)
+//
+// La visita se sigue guardando por cuota, pero la planilla la aplica al cliente
+// entero: la más reciente (created_at DESC) entre todas las cuotas de sus
+// créditos ACTIVE. Una visita futura saca de la planilla a TODAS las cuotas del
+// cliente; el día de la visita entran todas; una visita vencida vuelve a mora.
+// Requiere latest_next_visit definido antes en el mismo WITH.
+// =============================================================================
+const CTE_CUSTOMER_NEXT_VISIT = `
+  customer_next_visit AS (
+    SELECT DISTINCT ON (cr.customer_id)
+      cr.customer_id,
+      lnv.next_visit_date
+    FROM latest_next_visit lnv
+    JOIN installments i ON i.id  = lnv.installment_id
+    JOIN credits     cr ON cr.id = i.credit_id
+    WHERE cr.status = 'ACTIVE'
+    ORDER BY cr.customer_id, lnv.created_at DESC
   )
 `;
 
@@ -144,6 +167,8 @@ const CTE_LATEST_ANTECEDENT = `
 // =============================================================================
 // 1. Una cuota con próxima visita FUTURA queda fuera hasta la fecha pactada.
 //    La agenda comprometida pisa al vencimiento como criterio operativo.
+//    La visita vale POR CLIENTE (#204): la más reciente entre todas sus
+//    cuotas aplica a todas (customer_next_visit).
 //
 // 2. Una visita VENCIDA (next_visit_date < target_date) deja automáticamente
 //    de actuar como agenda válida; la cuota vuelve al flujo de mora.
@@ -201,17 +226,13 @@ const CTE_LATEST_ANTECEDENT = `
  * @param {import('pg').Pool|import('pg').PoolClient} [db=pool]
  * @returns {Promise<Array>}
  */
-const findInstallmentsForSheet = async (
-  collectorId,
-  date,
-  filter,
-  db = pool,
-) => {
-  const params = [collectorId, date, filter || "ALL_PENDING"];
+const findInstallmentsForSheet = async (collectorId, date, filter, db = pool) => {
+  const params = [collectorId, date, filter || 'ALL_PENDING'];
 
   const r = await db.query(
     `WITH
       ${CTE_LATEST_NEXT_VISIT},
+      ${CTE_CUSTOMER_NEXT_VISIT},
       ${CTE_LATEST_ANTECEDENT},
 
       -- Universo base: cuotas vigentes con saldo > 0 (regla 3) que NO estén
@@ -222,6 +243,7 @@ const findInstallmentsForSheet = async (
       -- (las pre-cargas pueden cruzar de un día a otro).
       candidates AS (
         SELECT i.id                AS installment_id,
+               c.customer_id,
                i.due_date,
                i.amount_due,
                i.amount_paid
@@ -245,14 +267,14 @@ const findInstallmentsForSheet = async (
       scheduled_today AS (
         SELECT c.installment_id
         FROM candidates c
-        JOIN latest_next_visit lnv ON lnv.installment_id = c.installment_id
+        JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
         WHERE lnv.next_visit_date::date = $2::date
       ),
       -- due_today: vence hoy y NO hay agenda futura (regla 1).
       due_today AS (
         SELECT c.installment_id
         FROM candidates c
-        LEFT JOIN latest_next_visit lnv ON lnv.installment_id = c.installment_id
+        LEFT JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
         WHERE c.due_date::date = $2::date
           AND (lnv.next_visit_date IS NULL OR lnv.next_visit_date::date <= $2::date)
       ),
@@ -260,7 +282,7 @@ const findInstallmentsForSheet = async (
       overdue AS (
         SELECT c.installment_id
         FROM candidates c
-        LEFT JOIN latest_next_visit lnv ON lnv.installment_id = c.installment_id
+        LEFT JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
         WHERE c.due_date::date < $2::date
           AND (lnv.next_visit_date IS NULL OR lnv.next_visit_date::date <= $2::date)
       ),
@@ -270,7 +292,7 @@ const findInstallmentsForSheet = async (
       overdue_unscheduled AS (
         SELECT c.installment_id
         FROM candidates c
-        LEFT JOIN latest_next_visit lnv ON lnv.installment_id = c.installment_id
+        LEFT JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
         WHERE c.due_date::date < $2::date
           AND (lnv.next_visit_date IS NULL OR lnv.next_visit_date::date < $2::date)
       ),
@@ -283,7 +305,7 @@ const findInstallmentsForSheet = async (
       visit_lapsed AS (
         SELECT c.installment_id
         FROM candidates c
-        JOIN latest_next_visit lnv ON lnv.installment_id = c.installment_id
+        JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
         WHERE lnv.next_visit_date::date < $2::date
       ),
 
@@ -389,7 +411,7 @@ const findInstallmentsForSheet = async (
      JOIN installments i ON i.id = s.installment_id
      JOIN credits   c  ON c.id  = i.credit_id
      JOIN customers cu ON cu.id = c.customer_id
-     LEFT JOIN latest_next_visit lnv ON lnv.installment_id = i.id
+     LEFT JOIN customer_next_visit lnv ON lnv.customer_id = cu.id
      LEFT JOIN latest_antecedent la  ON la.installment_id  = i.id
      -- Agrupación operativa: alfabético por cliente, luego por crédito, luego
      -- por número de cuota. El cobrador resuelve un cliente UNA vez con todas
@@ -430,7 +452,7 @@ const create = async ({ collectorId, date, filter, adminId }, db = pool) => {
             1
      RETURNING id, collector_id, sheet_date, filter_used, generated_by, status, created_at,
                snapshot_version`,
-    [collectorId, date, filter || "ALL_PENDING", adminId],
+    [collectorId, date, filter || 'ALL_PENDING', adminId],
   );
   return r.rows[0];
 };
@@ -491,15 +513,15 @@ const insertDetailsChunk = async (sheetId, items, offset, db) => {
       const b = i * COLS_PER_ROW;
       const ph = [];
       for (let n = 1; n <= COLS_PER_ROW; n++) ph.push(`$${b + n}`);
-      return `(${ph.join(", ")})`;
+      return `(${ph.join(', ')})`;
     })
-    .join(", ");
+    .join(', ');
   const params = items.flatMap((item, i) => [
     sheetId,
     item.installment_id,
     offset + i + 1,
     item.amount_due, // planned_amount
-    item.inclusion_criteria || "DUE_DATE",
+    item.inclusion_criteria || 'DUE_DATE',
     item.antecedent_type || null,
     item.antecedent_date || null,
     item.antecedent_notes || null,
@@ -548,10 +570,7 @@ const insertDetailsChunk = async (sheetId, items, offset, db) => {
  * @param {import('pg').PoolClient} client
  */
 const markSheetAsRegenerated = async (id, client) => {
-  await client.query(
-    `UPDATE collection_sheets SET status = 'REGENERATED' WHERE id = $1`,
-    [id],
-  );
+  await client.query(`UPDATE collection_sheets SET status = 'REGENERATED' WHERE id = $1`, [id]);
 };
 
 /**
@@ -679,6 +698,32 @@ const collapseToOldestPerCredit = (rows) => {
 };
 
 /**
+ * Cuenta TODAS las cuotas vencidas de cada cliente en créditos ACTIVE, estén o
+ * no en la planilla (#204). Vencida = saldo > 0 y due_date anterior a la fecha
+ * de la planilla (regla 4: no depende del status OVERDUE persistido).
+ * @param {string[]} customerIds
+ * @param {string|Date} date - Fecha de la planilla.
+ * @returns {Promise<Map<string, number>>} customer_id → cantidad.
+ */
+const countOverdueInstallmentsByCustomer = async (customerIds, date) => {
+  const ids = [...new Set(customerIds.filter(Boolean))];
+  if (!ids.length) return new Map();
+  const r = await pool.query(
+    `SELECT c.customer_id, COUNT(*)::int AS overdue_count
+     FROM installments i
+     JOIN credits c ON c.id = i.credit_id
+     WHERE c.customer_id = ANY($1::uuid[])
+       AND c.status = 'ACTIVE'
+       AND i.status IN ('PENDING','PARTIAL','OVERDUE')
+       AND (i.amount_due - i.amount_paid) > 0
+       AND i.due_date::date < $2::date
+     GROUP BY c.customer_id`,
+    [ids, date],
+  );
+  return new Map(r.rows.map((row) => [row.customer_id, row.overdue_count]));
+};
+
+/**
  * Obtiene una planilla por ID con su detalle.
  *
  * Estrategia de lectura por snapshot_version:
@@ -725,6 +770,7 @@ const findById = async (id) => {
       `SELECT csd.order_number,
               csd.installment_id,
               i.credit_id,
+              cr.customer_id,
               csd.installment_number_snapshot AS installment_number,
               csd.due_date_snapshot           AS due_date,
               csd.amount_due_snapshot::float8 AS amount_due,
@@ -753,6 +799,7 @@ const findById = async (id) => {
        -- JOIN a installments SOLO por credit_id (inmutable): permite agrupar por
        -- crédito en la lectura sin romper la semántica de snapshot inmutable.
        JOIN installments i ON i.id = csd.installment_id
+       JOIN credits     cr ON cr.id = i.credit_id
        WHERE csd.sheet_id = $1
        ORDER BY csd.order_number`,
       [id],
@@ -785,6 +832,7 @@ const findById = async (id) => {
               i.status AS installment_status,
               c.id AS credit_id,
               c.type AS credit_type,
+              cu.id AS customer_id,
               cu.full_name AS customer_name,
               cu.phone AS customer_phone,
               cu.address AS customer_address,
@@ -812,6 +860,13 @@ const findById = async (id) => {
   // Una cuota por crédito (la más antigua) + contador de las demás. Aplica a
   // TODOS los consumidores de findById (cobrador, admin, PDF) → misma vista.
   const items = collapseToOldestPerCredit(detailsRes.rows);
+  const overdueByCustomer = await countOverdueInstallmentsByCustomer(
+    items.map((it) => it.customer_id),
+    sheet.sheet_date,
+  );
+  for (const it of items) {
+    it.customer_overdue_installments_count = overdueByCustomer.get(it.customer_id) ?? 0;
+  }
 
   // ── Capa LIVE separada ───────────────────────────────────────────────────────
   // El snapshot es inmutable, pero el cobrador necesita ver el estado VIVO de la
@@ -820,7 +875,7 @@ const findById = async (id) => {
   // sub-objeto `live` aparte, y SOLO cuando la planilla es operable hoy
   // (ACTIVE + sheet_date = CURRENT_DATE). Para planillas cerradas, regeneradas o
   // de otro día, live = null → el frontend la trata como documento read-only.
-  const liveEnabled = sheet.status === "ACTIVE" && isToday === true;
+  const liveEnabled = sheet.status === 'ACTIVE' && isToday === true;
   if (liveEnabled && items.length) {
     const installmentIds = items.map((it) => it.installment_id);
     const liveRes = await pool.query(
@@ -1017,11 +1072,7 @@ const updateManagementStatusForActiveTodaySheet = async (
  * @param {import('pg').Pool|import('pg').PoolClient} [db=pool]
  * @returns {Promise<boolean>} true si actualizó la fila de planilla.
  */
-const recalcManagementStatusForActiveTodaySheet = async (
-  collectorId,
-  installmentId,
-  db = pool,
-) => {
+const recalcManagementStatusForActiveTodaySheet = async (collectorId, installmentId, db = pool) => {
   if (!collectorId || !installmentId) return false;
   const r = await db.query(
     `SELECT
@@ -1055,16 +1106,12 @@ const recalcManagementStatusForActiveTodaySheet = async (
     [collectorId, installmentId],
   );
   const newStatus = r.rows[0].status;
-  return updateManagementStatusForActiveTodaySheet(
-    collectorId,
-    installmentId,
-    newStatus,
-    db,
-  );
+  return updateManagementStatusForActiveTodaySheet(collectorId, installmentId, newStatus, db);
 };
 
 module.exports = {
   CTE_LATEST_NEXT_VISIT,
+  CTE_CUSTOMER_NEXT_VISIT,
   collapseToOldestPerCredit,
   findInstallmentsForSheet,
   create,
