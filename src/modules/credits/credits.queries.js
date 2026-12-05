@@ -119,6 +119,9 @@ const findById = async (id) => {
   // futura) reutilizando el CTE latest_next_visit de collections, única fuente
   // de verdad. sched.full_name es quien la programó (admin o cobrador). Se usa
   // to_char para devolver la fecha como 'YYYY-MM-DD' sin sesgo de zona horaria.
+  // Precarga pendiente (#201): suma de los cobros PENDING de la cuota, misma
+  // regla que payments.getPendingCommittedAmount. Al aprobar o rechazar deja de
+  // contar sola. El front la usa para distinguir la fila.
   const inst = await pool.query(
     `WITH ${CTE_LATEST_NEXT_VISIT}
      SELECT i.id, i.installment_number, i.due_date, i.original_due_date,
@@ -128,7 +131,10 @@ const findById = async (id) => {
             lp.payment_method AS paid_method,
             col.full_name AS paid_by_name,
             to_char(lnv.next_visit_date, 'YYYY-MM-DD') AS next_visit_date,
-            sched.full_name AS next_visit_scheduled_by_name
+            sched.full_name AS next_visit_scheduled_by_name,
+            (SELECT COALESCE(SUM(pp.amount_received), 0)::float8
+               FROM payments pp
+              WHERE pp.installment_id = i.id AND pp.status = 'PENDING') AS pending_precarga_amount
      FROM installments i
      LEFT JOIN LATERAL (
        SELECT p.approved_at, p.generation_type, p.payment_method, p.collector_id
