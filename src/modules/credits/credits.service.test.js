@@ -124,6 +124,8 @@ describe('credits.service holiday integration', () => {
       opening_amount: 1000000,
     });
     cashSessionsQueries.computeSessionTotals.mockResolvedValue(zeroTotals());
+    // Contrato real: devuelve las cuotas creadas (la comisión de la venta las suma, #206).
+    queries.generateInstallments.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -206,6 +208,50 @@ describe('credits.service holiday integration', () => {
     const dueDates = queries.generateInstallments.mock.calls[0][3].map(toKey);
     expect(dueDates).toEqual(['2026-05-02', '2026-05-08']);
     expect(puQueries.updateStatusBulk).toHaveBeenCalledWith(client, ['unit-1'], 'SOLD');
+  });
+
+  it('venta financiada: comisión del 8% sobre enganche + cuotas generadas (#206)', async () => {
+    queries.findById
+      .mockResolvedValueOnce({
+        id: 'credit-sale-2',
+        type: 'SALE',
+        status: 'PENDING_APPROVAL',
+        payment_frequency: 'WEEKLY',
+        installments_count: 2,
+        total_amount: 100000,
+        down_payment: 20000,
+        down_payment_method: 'CASH',
+        created_by: 'seller-1',
+      })
+      .mockResolvedValueOnce({ id: 'credit-sale-2', type: 'SALE', status: 'ACTIVE' });
+    queries.findCreditUnits.mockResolvedValue([
+      {
+        unit_id: 'unit-1',
+        unit_status: 'RESERVED',
+        historical_price: 100000,
+        product_id: 'product-1',
+        title: 'Producto demo',
+        credit_product_id: 'cp-1',
+      },
+    ]);
+    prQueries.findActiveRate.mockResolvedValue({ rate: 0.1 });
+    queries.generateInstallments.mockResolvedValue([
+      { id: 'inst-1', installment_number: 1, amount_due: 44000 },
+      { id: 'inst-2', installment_number: 2, amount_due: 44000 },
+    ]);
+
+    await service.approve('credit-sale-2', 'admin-1');
+
+    // Base = 20.000 de enganche + 2 × 44.000 de cuotas = 108.000; 8% = 8.640.
+    expect(queries.createCommission).toHaveBeenCalledWith(
+      client,
+      'seller-1',
+      'credit-sale-2',
+      expect.closeTo(8640, 2),
+      108000,
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it('mueve al próximo día hábil el cronograma de una simulación SALE', async () => {
@@ -444,6 +490,7 @@ describe('credits.service approve — venta de CONTADO', () => {
       'seller-1',
       'credit-cash-1',
       8000,
+      100000,
       expect.anything(),
       expect.anything(),
     );

@@ -37,7 +37,7 @@ Para SALE con múltiples productos: se calcula por producto de forma proporciona
 - `capital = total_amount - down_payment`.
 - Se puede declarar con `down_payment_method` (legacy) o con el split `down_payment_cash` / `down_payment_transfer`; con ambos montos > 0 el método queda `MIXED`.
 - Al aprobar → registra en `credit_down_payments` tipo `DOWN_PAYMENT`.
-- El enganche **reduce el capital** pero **no la comisión** (comisión = `total_amount × commission_rate`, default 8%).
+- El enganche **reduce el capital**. La comisión es sobre el **total de la venta**: (enganche + suma de las cuotas generadas al aprobar) × `commission_rate`, default 8%. En contado, precio × tasa. Fija al aprobar (#206).
 - Impacta en caja directamente (no pasa por doble control de cobrador).
 
 ## Cuotas adelantadas al firmar (prepaid_installments)
@@ -130,7 +130,7 @@ Diferencia      = declared_cash - cash_amount (efectivo)
 ## Comisiones
 
 - Solo para créditos SALE, al aprobar.
-- Monto: `total_amount × commission_rate` (configurable en `system_config`, default 8%).
+- Monto: total de la venta × `commission_rate` (configurable en `system_config`, default 8%). Total = enganche + suma de las cuotas generadas al aprobar; en contado, el precio (#206). Se guarda en `commissions.sale_amount`.
 - Se acumulan en la tabla `commissions` con estado PENDING.
 - Ciclo semanal: lunes a sábado. Cron job cierra el ciclo los sábados a las 23:59.
 - Liquidación: los lunes, el Admin paga a cada empleado su total neto (comisiones + sueldo fijo si tiene).

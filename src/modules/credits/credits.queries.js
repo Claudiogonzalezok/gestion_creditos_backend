@@ -397,15 +397,24 @@ const setPrepaidInstallmentsDueDate = async (client, creditId, count) => {
  * @param {object} client - Cliente de transacción.
  * @param {string} userId - ID del vendedor.
  * @param {string} creditId
- * @param {number} amount - Monto de la comisión (total_amount × 0.08).
+ * @param {number} amount - Monto de la comisión (total de la venta × tasa, #206).
+ * @param {number} saleAmount - Total de la venta sobre el que se calculó.
  * @param {Date} weekStart - Lunes del ciclo semanal vigente.
  * @param {Date} weekEnd - Sábado del ciclo semanal vigente.
  */
-const createCommission = async (client, userId, creditId, amount, weekStart, weekEnd) => {
+const createCommission = async (
+  client,
+  userId,
+  creditId,
+  amount,
+  saleAmount,
+  weekStart,
+  weekEnd,
+) => {
   await client.query(
-    `INSERT INTO commissions (user_id, credit_id, amount, status, week_start, week_end)
-     VALUES ($1, $2, $3, 'PENDING', $4, $5)`,
-    [userId, creditId, amount, weekStart, weekEnd],
+    `INSERT INTO commissions (user_id, credit_id, amount, sale_amount, status, week_start, week_end)
+     VALUES ($1, $2, $3, $4, 'PENDING', $5, $6)`,
+    [userId, creditId, amount, saleAmount, weekStart, weekEnd],
   );
 };
 

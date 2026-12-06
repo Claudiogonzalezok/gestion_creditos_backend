@@ -110,7 +110,7 @@ Un mismo monto puede cubrir más de una cuota → el excedente se aplica automá
 5. Si hay `prepaid_installments` → marca cuotas como PAID, registra `credit_down_payments` tipo PREPAID_INSTALLMENT, corre fechas.
 6. Si hay `down_payment` → registra `credit_down_payments` tipo DOWN_PAYMENT.
 7. Descuenta stock en `products.available_stock`.
-8. Genera comisión (`total_amount × commission_rate`).
+8. Genera comisión: (enganche + suma de las cuotas generadas) × `commission_rate`; en contado, precio × tasa (#206).
 
 **Al aprobar LOAN:** Busca tasa en `interest_rates` por (frequency, installments_count, monto).
 
@@ -182,7 +182,7 @@ Cada cobrador solo ve su propia planilla.
 
 ## CU15 — Gestionar comisiones y liquidaciones
 
-**Generación automática:** al aprobar una venta SALE → `total_amount × commission_rate` → COMMISSION PENDING.
+**Generación automática:** al aprobar una venta SALE → (enganche + suma de las cuotas generadas) × `commission_rate` (en contado, precio × tasa; #206) → COMMISSION PENDING. La base queda en `commissions.sale_amount`.
 **Ciclo:** lunes a sábado. Cron cierra el ciclo los sábados 23:59.
 **Liquidación (lunes):** Admin paga a cada empleado (comisiones + sueldo fijo si tiene).
 Método: CASH o TRANSFER. Opera en transacción atómica.
