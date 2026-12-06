@@ -52,15 +52,17 @@ const createSale = async (seller, extra = {}) => {
     `UPDATE credits
         SET created_by = $2, payment_condition = $3,
             down_payment_method = $4,
-            prepaid_installments_method = $5, prepaid_installments_cash = $6
+            prepaid_installments_method = $5, prepaid_installments_cash = $6,
+            prepaid_installments = $7
       WHERE id = $1`,
     [
       credit.id,
       seller.id,
       extra.payment_condition ?? 'FINANCED',
       extra.down_payment ? 'CASH' : null,
-      extra.payment_condition === 'CASH' ? 'CASH' : null,
-      extra.payment_condition === 'CASH' ? PRICE : 0,
+      extra.payment_condition === 'CASH' || extra.prepaid_cash ? 'CASH' : null,
+      extra.payment_condition === 'CASH' ? PRICE : (extra.prepaid_cash ?? 0),
+      extra.prepaid_installments ?? 0,
     ],
   );
   await pool.query(
@@ -115,6 +117,26 @@ describe('#206 — comisión sobre el total de la venta', () => {
     expect(await commissionOf(creditId)).toBeCloseTo(total * 0.08, 2);
   });
 
+  it('venta con cuotas adelantadas: las adelantadas también cuentan en la base', async () => {
+    await cashSessionsService.open({ opening_amount: 0 }, { id: admin.id, role: admin.role });
+    // 100.000 a 10 cuotas con tasa 0,5 → 10 × 15.000; se adelantan 2 (30.000).
+    const { creditId } = await createSale(seller, {
+      prepaid_installments: 2,
+      prepaid_cash: 30000,
+    });
+
+    await creditsService.approve(creditId, admin.id);
+
+    const paid = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM installments WHERE credit_id = $1 AND status = 'PAID'`,
+      [creditId],
+    );
+    expect(paid.rows[0].n).toBe(2);
+    const total = await installmentsTotal(creditId);
+    expect(total).toBeCloseTo(150000, 2);
+    expect(await commissionOf(creditId)).toBeCloseTo(total * 0.08, 2);
+  });
+
   it('venta de contado: sigue siendo 8% del precio', async () => {
     await cashSessionsService.open({ opening_amount: 0 }, { id: admin.id, role: admin.role });
     const { creditId } = await createSale(seller, { payment_condition: 'CASH' });
@@ -138,6 +160,40 @@ describe('#206 — comisión sobre el total de la venta', () => {
         quantity: 1,
       }),
     ]);
+  });
+
+  it('dos variantes del mismo producto salen en orden estable (por color)', async () => {
+    const { creditId } = await createSale(seller);
+    const cp = await pool.query(
+      `SELECT pv.product_id FROM credit_products cp
+         JOIN product_units pu ON pu.id = cp.product_unit_id
+         JOIN product_variants pv ON pv.id = pu.variant_id
+        WHERE cp.credit_id = $1`,
+      [creditId],
+    );
+    const variant = await pool.query(
+      `INSERT INTO product_variants (product_id, current_price, color)
+       VALUES ($1, $2, 'Azul') RETURNING id`,
+      [cp.rows[0].product_id, PRICE],
+    );
+    const unit = await pool.query(
+      `INSERT INTO product_units (variant_id, unit_code, status)
+       VALUES ($1, $2, 'RESERVED') RETURNING id`,
+      [variant.rows[0].id, `COM-AZUL-${Date.now()}`],
+    );
+    await pool.query(
+      `INSERT INTO credit_products (credit_id, product_unit_id, historical_price) VALUES ($1, $2, $3)`,
+      [creditId, unit.rows[0].id, PRICE],
+    );
+    await pool.query(
+      `INSERT INTO commissions (user_id, credit_id, amount, sale_amount, status, week_start, week_end)
+       VALUES ($1, $2, 16000, 200000, 'PENDING', CURRENT_DATE, CURRENT_DATE + 5)`,
+      [seller.id, creditId],
+    );
+
+    const rows = await commissionsQueries.findCommissions({ userId: seller.id });
+
+    expect(rows[0].products.map((p) => p.color)).toEqual(['Azul', 'Roja']);
   });
 
   it('el listado trae el total de la venta sobre el que se calculó la comisión', async () => {
