@@ -1,10 +1,11 @@
 // #201 — el detalle del crédito expone, por cuota, el monto precargado que
 // espera aprobación (pagos PENDING). El front lo usa para distinguir la fila.
 
-const { pool, setupTestSuite } = require('./helpers/db');
+const { setupTestSuite } = require('./helpers/db');
 const { createInstallmentFixture, createUserFixture } = require('./helpers/fixtures');
 const { today } = require('./helpers/dates');
 const paymentsService = require('../../src/modules/payments/payments.service');
+const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
 const creditsQueries = require('../../src/modules/credits/credits.queries');
 
 setupTestSuite();
@@ -14,6 +15,7 @@ setupTestSuite();
  * @returns {Promise<{inst: object, user: object}>}
  */
 const setup = async () => {
+  const admin = await createUserFixture({ role: 'ADMIN' });
   const collector = await createUserFixture({ role: 'COLLECTOR' });
   const inst = await createInstallmentFixture({
     due_date: today(),
@@ -21,7 +23,7 @@ const setup = async () => {
     amount_paid: 0,
     status: 'PENDING',
   });
-  return { inst, user: { id: collector.id, role: collector.role } };
+  return { inst, admin, user: { id: collector.id, role: collector.role } };
 };
 
 const precarga = (installmentId, amount) => ({
@@ -50,11 +52,27 @@ describe('#201 — pending_precarga_amount en el detalle del crédito', () => {
     expect((await installmentOf(inst)).pending_precarga_amount).toBe(500);
   });
 
-  it('una precarga rechazada deja de contar', async () => {
-    const { inst, user } = await setup();
+  it('una precarga rechazada por el admin deja de contar', async () => {
+    const { inst, admin, user } = await setup();
     const p = await paymentsService.create(precarga(inst.id, 300), user);
-    await pool.query(`UPDATE payments SET status = 'REJECTED' WHERE id = $1`, [p.id]);
 
-    expect((await installmentOf(inst)).pending_precarga_amount).toBe(0);
+    await paymentsService.reject(p.id, 'Monto mal cargado', admin.id);
+
+    const after = await installmentOf(inst);
+    expect(after.pending_precarga_amount).toBe(0);
+    expect(after.amount_paid).toBe(0);
+  });
+
+  it('al aprobarla vuelve a 0 y el monto pasa a lo pagado de la cuota', async () => {
+    const { inst, admin, user } = await setup();
+    await cashSessionsService.open({ opening_amount: 0 }, { id: admin.id, role: admin.role });
+    const p = await paymentsService.create(precarga(inst.id, 300), user);
+    expect((await installmentOf(inst)).pending_precarga_amount).toBe(300);
+
+    await paymentsService.approve(p.id, admin.id);
+
+    const after = await installmentOf(inst);
+    expect(after.pending_precarga_amount).toBe(0);
+    expect(after.amount_paid).toBe(300);
   });
 });
