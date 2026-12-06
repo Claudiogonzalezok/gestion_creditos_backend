@@ -918,6 +918,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
           credit.created_by,
           id,
           commissionAmount,
+          totalBase,
           week_start,
           week_end,
         );
@@ -1129,6 +1130,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
         credit.created_by,
         id,
         commissionAmount,
+        saleTotal,
         week_start,
         week_end,
       );

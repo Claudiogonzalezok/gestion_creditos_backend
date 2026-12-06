@@ -9,6 +9,8 @@ const findCommissions = async ({ userId, status, weekStart, pagination } = {}) =
            cm.week_start, cm.week_end, cm.created_at,
            u.full_name AS user_name, u.role AS user_role,
            c.type AS credit_type, c.total_amount::float8 AS credit_amount,
+           -- Base de la comisión (#206): total de la venta fijado al aprobar.
+           cm.sale_amount::float8 AS sale_amount,
            cu.full_name AS customer_name,
            -- Qué se vendió (#206): un elemento por variante con su cantidad.
            COALESCE((

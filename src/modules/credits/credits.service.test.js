@@ -446,6 +446,7 @@ describe('credits.service approve — venta de CONTADO', () => {
       'seller-1',
       'credit-cash-1',
       8000,
+      100000,
       expect.anything(),
       expect.anything(),
     );
