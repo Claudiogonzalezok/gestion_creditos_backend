@@ -130,7 +130,7 @@ Diferencia      = declared_cash - cash_amount (efectivo)
 ## Comisiones
 
 - Solo para créditos SALE, al aprobar.
-- Monto: `total_amount × commission_rate` (configurable en `system_config`, default 8%).
+- Monto: total de la venta × `commission_rate` (configurable en `system_config`, default 8%). Total = enganche + suma de las cuotas generadas al aprobar; en contado, el precio (#206). Se guarda en `commissions.sale_amount`.
 - Se acumulan en la tabla `commissions` con estado PENDING.
 - Ciclo semanal: lunes a sábado. Cron job cierra el ciclo los sábados a las 23:59.
 - Liquidación: los lunes, el Admin paga a cada empleado su total neto (comisiones + sueldo fijo si tiene).

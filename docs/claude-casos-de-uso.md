@@ -182,7 +182,7 @@ Cada cobrador solo ve su propia planilla.
 
 ## CU15 — Gestionar comisiones y liquidaciones
 
-**Generación automática:** al aprobar una venta SALE → `total_amount × commission_rate` → COMMISSION PENDING.
+**Generación automática:** al aprobar una venta SALE → (enganche + suma de las cuotas generadas) × `commission_rate` (en contado, precio × tasa; #206) → COMMISSION PENDING. La base queda en `commissions.sale_amount`.
 **Ciclo:** lunes a sábado. Cron cierra el ciclo los sábados 23:59.
 **Liquidación (lunes):** Admin paga a cada empleado (comisiones + sueldo fijo si tiene).
 Método: CASH o TRANSFER. Opera en transacción atómica.

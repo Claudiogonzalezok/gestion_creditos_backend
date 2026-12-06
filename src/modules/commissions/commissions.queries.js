@@ -17,7 +17,8 @@ const findCommissions = async ({ userId, status, weekStart, pagination } = {}) =
              SELECT json_agg(json_build_object(
                       'title', x.title, 'color', x.color, 'size', x.size,
                       'capacity', x.capacity, 'quantity', x.quantity)
-                    ORDER BY x.title)
+                    ORDER BY x.title, x.color NULLS FIRST, x.size NULLS FIRST,
+                             x.capacity NULLS FIRST)
                FROM (SELECT p.title, pv.color, pv.size, pv.capacity, COUNT(*)::int AS quantity
                        FROM credit_products cp
                        JOIN product_units    pu ON pu.id = cp.product_unit_id
