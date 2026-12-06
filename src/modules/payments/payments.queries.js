@@ -206,7 +206,7 @@ const lockAndGetPayment = async (client, id) => {
   const r = await client.query(
     `SELECT p.id, p.installment_id, p.collector_id, p.amount_received::float8,
             p.amount_cash::float8, p.amount_transfer::float8,
-            p.payment_method, p.transfer_reference, p.status, p.notes,
+            p.payment_method, p.transfer_reference, p.status, p.notes, p.approved_by,
             p.is_reversal, p.admin_direct, p.reversed_by_payment_id, p.generation_type,
             p.parent_payment_id, p.advance_due_dates_snapshot,
             i.installment_number, i.amount_due::float8, i.amount_paid::float8,

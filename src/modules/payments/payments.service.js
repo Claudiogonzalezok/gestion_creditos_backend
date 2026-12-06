@@ -782,7 +782,8 @@ const approve = async (id, adminId) => {
  * @param {string} rejectionReason - Motivo del rechazo.
  * @param {string} adminId         - Admin que rechaza.
  */
-const reject = (id, rejectionReason, adminId) => _rejectPending(id, rejectionReason, adminId);
+const reject = (id, rejectionReason, adminId) =>
+  _rejectPending(id, rejectionReason, adminId, { collectorCancel: false });
 
 const DEFAULT_CANCEL_REASON = 'Anulada por el cobrador';
 
@@ -794,12 +795,14 @@ const DEFAULT_CANCEL_REASON = 'Anulada por el cobrador';
  * Una pre-carga ajena responde 404, igual que getById. La cuota vuelve a "por
  * gestionar" en la planilla del día, y si era un parcial su fecha de próxima
  * visita deja de agendar (latest_next_visit ignora los REJECTED).
+ * Es idempotente: si ya la anuló el mismo cobrador (se perdió la respuesta y
+ * reintenta), responde éxito sin tocar nada.
  * @param {string} id - ID de la pre-carga.
  * @param {string} [reason] - Motivo; por defecto "Anulada por el cobrador".
  * @param {string} collectorId - Cobrador autenticado.
  */
 const cancelByCollector = (id, reason, collectorId) =>
-  _rejectPending(id, reason || DEFAULT_CANCEL_REASON, collectorId, collectorId);
+  _rejectPending(id, reason || DEFAULT_CANCEL_REASON, collectorId, { collectorCancel: true });
 
 /**
  * Pasa una pre-carga PENDING a REJECTED bajo lock (rechazo del admin o
@@ -807,18 +810,25 @@ const cancelByCollector = (id, reason, collectorId) =>
  * @param {string} id - ID de la pre-carga.
  * @param {string} rejectionReason - Motivo.
  * @param {string} userId - Quien rechaza o anula (queda en approved_by).
- * @param {string} [ownerId] - Si viene, la pre-carga tiene que ser de ese cobrador.
+ * @param {{ collectorCancel: boolean }} mode - true: anulación del cobrador
+ *   (solo la propia, reintento idempotente y recalcula la planilla del día).
  */
-const _rejectPending = async (id, rejectionReason, userId, ownerId) => {
+const _rejectPending = async (id, rejectionReason, userId, { collectorCancel }) => {
   await withTransaction(async (client) => {
     const payment = await queries.lockAndGetPayment(client, id);
-    if (!payment || (ownerId && payment.collector_id !== ownerId))
+    if (!payment || (collectorCancel && payment.collector_id !== userId))
       throw { status: 404, message: 'Cobro no encontrado.' };
-    if (payment.status !== 'PENDING')
+    if (payment.status !== 'PENDING') {
+      // Reintento de una anulación ya hecha por el mismo cobrador.
+      if (collectorCancel && payment.status === 'REJECTED' && payment.approved_by === userId)
+        return;
       throw {
         status: 409,
-        message: 'Solo se pueden rechazar cobros en estado PENDIENTE.',
+        message: collectorCancel
+          ? 'Solo se pueden anular cobros pendientes.'
+          : 'Solo se pueden rechazar cobros en estado PENDIENTE.',
       };
+    }
 
     const rejected = await queries.reject(client, id, rejectionReason, userId);
     // Defensa adicional: si el SQL guard no actualizó (status cambió bajo lock,
@@ -837,7 +847,7 @@ const _rejectPending = async (id, rejectionReason, userId, ownerId) => {
     // cuota vuelve a "por gestionar" en su planilla del día (o refleja otra
     // gestión viva de hoy), igual que al anular un intento. El rechazo del
     // admin no la toca: la visita ocurrió.
-    if (ownerId)
+    if (collectorCancel)
       await collectionsQueries.recalcManagementStatusForActiveTodaySheet(
         payment.collector_id,
         payment.installment_id,
