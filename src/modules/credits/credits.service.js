@@ -909,7 +909,8 @@ const approve = async (id, adminId, newInstallmentsCount) => {
       const unitIds = creditUnits.map((u) => u.unit_id);
       await puQueries.updateStatusBulk(client, unitIds, 'SOLD');
 
-      // Comisión: igual que la venta financiada (total × tasa de comisión).
+      // Comisión: total de la venta × tasa (#206). En contado el total es el
+      // precio: una sola cuota por el total, sin interés ni enganche.
       if (credit.created_by) {
         const commissionAmount = totalBase * commissionRate;
         await queries.createCommission(
@@ -1115,8 +1116,14 @@ const approve = async (id, adminId, newInstallmentsCount) => {
       });
     }
 
+    // Comisión sobre el TOTAL de la venta (#206): enganche + cuotas del plan
+    // recién generadas (original_amount = amount_due al crearlas), no sobre el
+    // precio de contado. Queda fija al aprobar: un cambio de plan no la toca.
     if (credit.created_by) {
-      const commissionAmount = totalBase * commissionRate;
+      const saleTotal = round2(
+        downPayment + generatedInstallments.reduce((sum, i) => sum + i.amount_due, 0),
+      );
+      const commissionAmount = saleTotal * commissionRate;
       await queries.createCommission(
         client,
         credit.created_by,

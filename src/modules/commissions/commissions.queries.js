@@ -9,7 +9,21 @@ const findCommissions = async ({ userId, status, weekStart, pagination } = {}) =
            cm.week_start, cm.week_end, cm.created_at,
            u.full_name AS user_name, u.role AS user_role,
            c.type AS credit_type, c.total_amount::float8 AS credit_amount,
-           cu.full_name AS customer_name
+           cu.full_name AS customer_name,
+           -- Qué se vendió (#206): un elemento por variante con su cantidad.
+           COALESCE((
+             SELECT json_agg(json_build_object(
+                      'title', x.title, 'color', x.color, 'size', x.size,
+                      'capacity', x.capacity, 'quantity', x.quantity)
+                    ORDER BY x.title)
+               FROM (SELECT p.title, pv.color, pv.size, pv.capacity, COUNT(*)::int AS quantity
+                       FROM credit_products cp
+                       JOIN product_units    pu ON pu.id = cp.product_unit_id
+                       JOIN product_variants pv ON pv.id = pu.variant_id
+                       JOIN products         p  ON p.id  = pv.product_id
+                      WHERE cp.credit_id = c.id
+                      GROUP BY p.title, pv.id, pv.color, pv.size, pv.capacity) x
+           ), '[]'::json) AS products
     FROM commissions cm
     JOIN users u      ON u.id  = cm.user_id
     JOIN credits c    ON c.id  = cm.credit_id

@@ -124,6 +124,8 @@ describe('credits.service holiday integration', () => {
       opening_amount: 1000000,
     });
     cashSessionsQueries.computeSessionTotals.mockResolvedValue(zeroTotals());
+    // Contrato real: devuelve las cuotas creadas (la comisión de la venta las suma, #206).
+    queries.generateInstallments.mockResolvedValue([]);
   });
 
   afterEach(() => {

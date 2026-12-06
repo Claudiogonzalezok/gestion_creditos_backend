@@ -110,7 +110,7 @@ Un mismo monto puede cubrir más de una cuota → el excedente se aplica automá
 5. Si hay `prepaid_installments` → marca cuotas como PAID, registra `credit_down_payments` tipo PREPAID_INSTALLMENT, corre fechas.
 6. Si hay `down_payment` → registra `credit_down_payments` tipo DOWN_PAYMENT.
 7. Descuenta stock en `products.available_stock`.
-8. Genera comisión (`total_amount × commission_rate`).
+8. Genera comisión: (enganche + suma de las cuotas generadas) × `commission_rate`; en contado, precio × tasa (#206).
 
 **Al aprobar LOAN:** Busca tasa en `interest_rates` por (frequency, installments_count, monto).
 

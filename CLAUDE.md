@@ -66,7 +66,7 @@ src/
 - Al aprobar LOAN: buscar tasa en `interest_rates` (por `frequency + installments_count + monto`).
 - La tasa se congela en `credit_products.historical_rate` e `installments.original_amount` al aprobar.
 - Stock: se descuenta al aprobar (no al crear). Unidades van `AVAILABLE → RESERVED → SOLD`.
-- `down_payment` reduce el capital financiado pero **no** afecta la comisión (siempre sobre `total_amount`).
+- `down_payment` reduce el capital financiado. La comisión es sobre el total de la venta, enganche incluido (#206).
 
 ### Pagos y cobros
 - Flujo doble control: Cobrador registra pre-carga (`PENDING`) → Admin aprueba → cuota pasa a `PAID`/`PARTIAL`.
@@ -76,7 +76,7 @@ src/
 - Mora y pre-cargas: el cron no cobra mora sobre la parte del saldo cubierta por pre-cargas `PENDING`, y una renovación `PENDING` congela la mora de la cuota (#170). La demora en aprobar es de la empresa, no del cliente.
 
 ### Comisiones
-- Solo ventas tipo SALE generan comisión: `total_amount × commission_rate` (default 8%).
+- Solo ventas tipo SALE generan comisión: **total de la venta × `commission_rate`** (default 8%), donde total = enganche + suma de las cuotas generadas al aprobar (`original_amount`, el plan con interés). En contado el total es el precio. Se fija al aprobar: un cambio de plan posterior no la recalcula (#206). Las comisiones anteriores a #206 quedaron calculadas sobre `total_amount` (precio de contado) y no se recalcularon.
 - Se registra en la misma transacción atómica que aprueba el crédito.
 - Ciclo semanal lunes-sábado. Liquidación el lunes por el Admin.
 - La falta de pago de un crédito (mora, castigo) **no afecta** las comisiones: la venta genera la comisión, se liquida y listo. El cliente no definió otra regla; si la pide, se implementa aparte (#149). `REVERSED` queda en el CHECK de `commissions.status` reservado y sin uso (el filtro de `GET /commissions` lo sigue aceptando por compatibilidad y devuelve vacío).
