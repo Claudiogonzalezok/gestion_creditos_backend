@@ -111,6 +111,7 @@ PATCH  /api/credits/:id/early-settlement
 POST   /api/payments                (pre-carga: installment_id, amount_received)
 PATCH  /api/payments/:id/approve
 PATCH  /api/payments/:id/reject
+PATCH  /api/payments/:id/cancel          (cobrador anula su pre-carga PENDING, #208)
 
 PATCH  /api/installments/:id/apply-penalty
 PATCH  /api/installments/:id/waive-penalty

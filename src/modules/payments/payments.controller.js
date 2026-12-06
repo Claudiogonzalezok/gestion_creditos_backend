@@ -1,13 +1,31 @@
-const service  = require('./payments.service');
+const service = require('./payments.service');
 const { parsePagination, sendList } = require('../../utils/pagination');
 const response = require('../../utils/response');
 
 const getAll = async (req, res) => {
   try {
-    const { status, collector_id, installment_id, date_from, date_to, created_from, created_to } = req.query;
+    const { status, collector_id, installment_id, date_from, date_to, created_from, created_to } =
+      req.query;
     const pagination = parsePagination(req.query);
-    return sendList(res, await service.getAll({ status, collector_id, installment_id, date_from, date_to, created_from, created_to, pagination }, req.user));
-  } catch (err) { return response.serverError(res, err); }
+    return sendList(
+      res,
+      await service.getAll(
+        {
+          status,
+          collector_id,
+          installment_id,
+          date_from,
+          date_to,
+          created_from,
+          created_to,
+          pagination,
+        },
+        req.user,
+      ),
+    );
+  } catch (err) {
+    return response.serverError(res, err);
+  }
 };
 
 const getById = async (req, res) => {
@@ -25,7 +43,11 @@ const create = async (req, res) => {
     // P08: reintento con el mismo client_request_id → 200 con la pre-carga existente.
     if (result.idempotent_replay)
       return response.success(res, result, 'Pre-carga ya registrada (reintento idempotente).');
-    return response.created(res, result, 'Pre-carga registrada correctamente. Pendiente de aprobación.');
+    return response.created(
+      res,
+      result,
+      'Pre-carga registrada correctamente. Pendiente de aprobación.',
+    );
   } catch (err) {
     if (err.status === 404) return response.notFound(res, err.message);
     if (err.status === 409) return response.conflict(res, err.message, null, err.code || null);
@@ -49,6 +71,17 @@ const reject = async (req, res) => {
   try {
     await service.reject(req.params.id, req.body.rejection_reason, req.user.id);
     return response.success(res, null, 'Cobro rechazado correctamente.');
+  } catch (err) {
+    if (err.status === 404) return response.notFound(res, err.message);
+    if (err.status === 409) return response.conflict(res, err.message);
+    return response.serverError(res, err);
+  }
+};
+
+const cancel = async (req, res) => {
+  try {
+    await service.cancelByCollector(req.params.id, req.body.reason, req.user.id);
+    return response.success(res, null, 'Cobro anulado correctamente.');
   } catch (err) {
     if (err.status === 404) return response.notFound(res, err.message);
     if (err.status === 409) return response.conflict(res, err.message);
@@ -91,4 +124,14 @@ const getByCredit = async (req, res) => {
   }
 };
 
-module.exports = { getAll, getById, create, approve, reject, adminDirect, reverse, getByCredit };
+module.exports = {
+  getAll,
+  getById,
+  create,
+  approve,
+  reject,
+  cancel,
+  adminDirect,
+  reverse,
+  getByCredit,
+};

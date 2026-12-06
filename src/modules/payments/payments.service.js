@@ -782,17 +782,43 @@ const approve = async (id, adminId) => {
  * @param {string} rejectionReason - Motivo del rechazo.
  * @param {string} adminId         - Admin que rechaza.
  */
-const reject = async (id, rejectionReason, adminId) => {
+const reject = (id, rejectionReason, adminId) => _rejectPending(id, rejectionReason, adminId);
+
+const DEFAULT_CANCEL_REASON = 'Anulada por el cobrador';
+
+/**
+ * El cobrador anula su propia pre-carga PENDING (cargó mal el monto, #208) y la
+ * vuelve a cargar con el flujo normal de create, que repite todas las
+ * validaciones. Es el mismo rechazo del admin: approved_by queda con el
+ * cobrador, así se distingue una anulación (approved_by = collector_id).
+ * Una pre-carga ajena responde 404, igual que getById.
+ * @param {string} id - ID de la pre-carga.
+ * @param {string} [reason] - Motivo; por defecto "Anulada por el cobrador".
+ * @param {string} collectorId - Cobrador autenticado.
+ */
+const cancelByCollector = (id, reason, collectorId) =>
+  _rejectPending(id, reason || DEFAULT_CANCEL_REASON, collectorId, collectorId);
+
+/**
+ * Pasa una pre-carga PENDING a REJECTED bajo lock (rechazo del admin o
+ * anulación del cobrador).
+ * @param {string} id - ID de la pre-carga.
+ * @param {string} rejectionReason - Motivo.
+ * @param {string} userId - Quien rechaza o anula (queda en approved_by).
+ * @param {string} [ownerId] - Si viene, la pre-carga tiene que ser de ese cobrador.
+ */
+const _rejectPending = async (id, rejectionReason, userId, ownerId) => {
   await withTransaction(async (client) => {
     const payment = await queries.lockAndGetPayment(client, id);
-    if (!payment) throw { status: 404, message: 'Cobro no encontrado.' };
+    if (!payment || (ownerId && payment.collector_id !== ownerId))
+      throw { status: 404, message: 'Cobro no encontrado.' };
     if (payment.status !== 'PENDING')
       throw {
         status: 409,
         message: 'Solo se pueden rechazar cobros en estado PENDIENTE.',
       };
 
-    const rejected = await queries.reject(client, id, rejectionReason, adminId);
+    const rejected = await queries.reject(client, id, rejectionReason, userId);
     // Defensa adicional: si el SQL guard no actualizó (status cambió bajo lock,
     // caso teóricamente imposible con el lock pero defensivo), lanzamos 409.
     if (!rejected)
@@ -1497,6 +1523,7 @@ module.exports = {
   create,
   approve,
   reject,
+  cancelByCollector,
   getByCredit,
   adminDirect,
   _runIdempotentAdminOperation,
