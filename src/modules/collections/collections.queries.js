@@ -107,7 +107,8 @@ const CTE_CUSTOMER_NEXT_VISIT = `
   customer_next_visit AS (
     SELECT DISTINCT ON (cr.customer_id)
       cr.customer_id,
-      lnv.next_visit_date
+      lnv.next_visit_date,
+      lnv.scheduled_by_user_id
     FROM latest_next_visit lnv
     JOIN installments i ON i.id  = lnv.installment_id
     JOIN credits     cr ON cr.id = i.credit_id

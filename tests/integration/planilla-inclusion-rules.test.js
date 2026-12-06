@@ -485,5 +485,57 @@ describe('J — Reglas de inclusión en planilla', () => {
       for (const it of items) expect(it.customer_overdue_installments_count).toBe(4);
       expect(insts).toHaveLength(3);
     });
+
+    it('un cliente sin vencidas tiene customer_overdue_installments_count = 0', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const admin = await createUserFixture({ role: 'ADMIN' });
+      const { customer, inst } = await seedAssignedInstallment(collector, {
+        due_date: today(),
+        original_amount: 1000,
+        amount_paid: 0,
+        status: 'PENDING',
+      });
+
+      const { sheet } = await collectionsService.generate(
+        { collector_id: collector.id, date: today(), filter: 'TODAY' },
+        admin.id,
+      );
+      const fresh = await collectionsQueries.findById(sheet.id);
+      const item = fresh.items.find((it) => it.installment_id === inst.id);
+
+      expect(item.customer_id).toBe(customer.id);
+      expect(item.customer_overdue_installments_count).toBe(0);
+    });
+
+    it('los créditos de un mismo cliente quedan contiguos en la planilla', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const zeta = await createCustomerFixture({ full_name: 'Zeta Cliente' });
+      const alfa = await createCustomerFixture({ full_name: 'Alfa Cliente' });
+      for (const cu of [zeta, alfa]) {
+        await pool.query(`UPDATE customers SET assigned_collector_id = $1 WHERE id = $2`, [
+          collector.id,
+          cu.id,
+        ]);
+      }
+      // Créditos creados intercalados entre los dos clientes.
+      for (const cu of [zeta, alfa, zeta, alfa]) {
+        const credit = await createCreditFixture({ customer_id: cu.id });
+        await createInstallmentFixture({
+          credit_id: credit.id,
+          due_date: daysAgo(5),
+          original_amount: 1000,
+          amount_paid: 0,
+          status: 'OVERDUE',
+        });
+      }
+
+      const rows = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        today(),
+        'TODAY_AND_OVERDUE',
+      );
+
+      expect(rows.map((r) => r.customer_id)).toEqual([alfa.id, alfa.id, zeta.id, zeta.id]);
+    });
   });
 });
