@@ -14,6 +14,7 @@ const {
   reloadInstallment,
 } = require('./helpers/fixtures');
 const { generateInternalToken } = require('../../src/utils/jwt');
+const { CTE_LATEST_NEXT_VISIT } = require('../../src/modules/collections/collections.queries');
 
 setupTestSuite();
 
@@ -133,6 +134,52 @@ describe('#208 — el cobrador anula su pre-carga pendiente', () => {
 
     const row = res.body.data.find((x) => x.id === p.id);
     expect(row).toMatchObject({ collector_id: collector.id, approved_by: collector.id });
+  });
+
+  it('la cuota vuelve a "por gestionar" en la planilla del día', async () => {
+    const p = await createPendingPaymentFixture({ collector_id: collector.id });
+    const sheet = await pool.query(
+      `INSERT INTO collection_sheets
+         (collector_id, sheet_date, filter_used, generated_by, status, snapshot_version,
+          collector_name_snapshot, generated_by_name_snapshot)
+       VALUES ($1, CURRENT_DATE, 'ALL_PENDING', $1, 'ACTIVE', 1, 'X', 'Y')
+       RETURNING id`,
+      [collector.id],
+    );
+    await pool.query(
+      `INSERT INTO collection_sheet_details
+         (sheet_id, installment_id, order_number, planned_amount, inclusion_criteria, management_status)
+       VALUES ($1, $2, 1, 1000, 'DUE_DATE', 'VISITED')`,
+      [sheet.rows[0].id, p.installment_id],
+    );
+
+    await cancel(collector, p.id);
+
+    const r = await pool.query(
+      `SELECT management_status FROM collection_sheet_details WHERE sheet_id = $1`,
+      [sheet.rows[0].id],
+    );
+    expect(r.rows[0].management_status).toBe('PENDING');
+  });
+
+  it('la fecha de próxima visita de un parcial anulado deja de agendar la cuota', async () => {
+    const p = await createPendingPaymentFixture({
+      collector_id: collector.id,
+      next_visit_date: '2030-01-15',
+    });
+    const nextVisit = async () => {
+      const r = await pool.query(
+        `WITH ${CTE_LATEST_NEXT_VISIT}
+         SELECT next_visit_date FROM latest_next_visit WHERE installment_id = $1`,
+        [p.installment_id],
+      );
+      return r.rows[0]?.next_visit_date ?? null;
+    };
+    expect(await nextVisit()).not.toBeNull();
+
+    await cancel(collector, p.id);
+
+    expect(await nextVisit()).toBeNull();
   });
 
   it('motivo demasiado largo → 400', async () => {
