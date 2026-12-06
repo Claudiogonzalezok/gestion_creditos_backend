@@ -139,4 +139,19 @@ describe('#206 — comisión sobre el total de la venta', () => {
       }),
     ]);
   });
+
+  it('el listado trae el total de la venta sobre el que se calculó la comisión', async () => {
+    await cashSessionsService.open({ opening_amount: 0 }, { id: admin.id, role: admin.role });
+    const financed = await createSale(seller, { down_payment: 20000 });
+    const cash = await createSale(seller, { payment_condition: 'CASH' });
+    await creditsService.approve(financed.creditId, admin.id);
+    await creditsService.approve(cash.creditId, admin.id);
+
+    const rows = await commissionsQueries.findCommissions({ userId: seller.id });
+    const byCredit = Object.fromEntries(rows.map((r) => [r.credit_id, r]));
+
+    const financedTotal = (await installmentsTotal(financed.creditId)) + 20000;
+    expect(byCredit[financed.creditId].sale_amount).toBeCloseTo(financedTotal, 2);
+    expect(byCredit[cash.creditId].sale_amount).toBeCloseTo(PRICE, 2);
+  });
 });
