@@ -791,7 +791,9 @@ const DEFAULT_CANCEL_REASON = 'Anulada por el cobrador';
  * vuelve a cargar con el flujo normal de create, que repite todas las
  * validaciones. Es el mismo rechazo del admin: approved_by queda con el
  * cobrador, así se distingue una anulación (approved_by = collector_id).
- * Una pre-carga ajena responde 404, igual que getById.
+ * Una pre-carga ajena responde 404, igual que getById. La cuota vuelve a "por
+ * gestionar" en la planilla del día, y si era un parcial su fecha de próxima
+ * visita deja de agendar (latest_next_visit ignora los REJECTED).
  * @param {string} id - ID de la pre-carga.
  * @param {string} [reason] - Motivo; por defecto "Anulada por el cobrador".
  * @param {string} collectorId - Cobrador autenticado.
@@ -830,6 +832,17 @@ const _rejectPending = async (id, rejectionReason, userId, ownerId) => {
     // #170: si era una renovación, no se cobran los días de mora congelados.
     if (payment.generation_type === 'RENEWAL')
       await queries.resetPenaltyClockAfterRenewalRejection(client, id);
+
+    // Anulación del cobrador: la pre-carga deja de ser gestión vigente y la
+    // cuota vuelve a "por gestionar" en su planilla del día (o refleja otra
+    // gestión viva de hoy), igual que al anular un intento. El rechazo del
+    // admin no la toca: la visita ocurrió.
+    if (ownerId)
+      await collectionsQueries.recalcManagementStatusForActiveTodaySheet(
+        payment.collector_id,
+        payment.installment_id,
+        client,
+      );
   });
 };
 
