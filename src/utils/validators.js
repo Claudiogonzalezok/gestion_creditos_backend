@@ -786,6 +786,15 @@ const payments = {
       .isLength({ min: 5, max: 500 })
       .withMessage('El motivo debe tener entre 5 y 500 caracteres.'),
   ],
+  // #208: el cobrador anula su pre-carga; el motivo es opcional.
+  cancel: [
+    isUUIDParam('id', 'El ID de cobro'),
+    body('reason')
+      .optional({ nullable: true, checkFalsy: true })
+      .trim()
+      .isLength({ max: 500 })
+      .withMessage('El motivo no puede superar los 500 caracteres.'),
+  ],
   adminDirect: [
     isUUID('installment_id', 'La cuota'),
     ...paymentAmountFields,

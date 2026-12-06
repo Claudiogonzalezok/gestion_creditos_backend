@@ -70,6 +70,7 @@ src/
 
 ### Pagos y cobros
 - Flujo doble control: Cobrador registra pre-carga (`PENDING`) → Admin aprueba → cuota pasa a `PAID`/`PARTIAL`.
+- Si el cobrador cargó mal el monto, anula su propia pre-carga `PENDING` (`PATCH /payments/:id/cancel`, #208) y la vuelve a cargar: es el mismo rechazo del admin, con `approved_by` = el cobrador. No se edita un cobro.
 - Si `amount_received` supera la cuota actual, el excedente se aplica a cuotas siguientes (adelanto).
 - Al adelantar cuotas: marcarlas `PAID` con nota "Pago adelantado" y correr fechas de las restantes (guardar `original_due_date`).
 - Si era la última cuota pendiente: crédito pasa a `SETTLED` automáticamente.

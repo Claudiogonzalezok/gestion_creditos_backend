@@ -1934,6 +1934,35 @@ const swaggerSpec = {
       },
     },
 
+    '/payments/{id}/cancel': {
+      patch: {
+        tags: ['Payments'],
+        summary: 'Anular la pre-carga propia pendiente (cobrador, #208)',
+        description:
+          'Solo COLLECTOR / SELLER_COLLECTOR sobre sus propias pre-cargas PENDING. Queda REJECTED con approved_by = el cobrador. Ajena → 404; ya resuelta → 409. Reintentar una anulación ya hecha por el mismo cobrador responde 200 sin cambios.',
+        security: [{ internalAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: { reason: { type: 'string', maxLength: 500 } },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Cobro anulado (o ya anulado por el mismo cobrador)' },
+          404: { description: 'No existe o no es del cobrador' },
+          409: { description: 'El cobro no está pendiente' },
+        },
+      },
+    },
+
     '/payments/admin-direct': {
       post: {
         tags: ['Payments'],

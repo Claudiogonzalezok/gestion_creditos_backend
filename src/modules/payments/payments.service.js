@@ -782,17 +782,55 @@ const approve = async (id, adminId) => {
  * @param {string} rejectionReason - Motivo del rechazo.
  * @param {string} adminId         - Admin que rechaza.
  */
-const reject = async (id, rejectionReason, adminId) => {
+const reject = (id, rejectionReason, adminId) =>
+  _rejectPending(id, rejectionReason, adminId, { collectorCancel: false });
+
+const DEFAULT_CANCEL_REASON = 'Anulada por el cobrador';
+
+/**
+ * El cobrador anula su propia pre-carga PENDING (cargó mal el monto, #208) y la
+ * vuelve a cargar con el flujo normal de create, que repite todas las
+ * validaciones. Es el mismo rechazo del admin: approved_by queda con el
+ * cobrador, así se distingue una anulación (approved_by = collector_id).
+ * Una pre-carga ajena responde 404, igual que getById. La cuota vuelve a "por
+ * gestionar" en la planilla del día, y si era un parcial su fecha de próxima
+ * visita deja de agendar (latest_next_visit ignora los REJECTED).
+ * Es idempotente: si ya la anuló el mismo cobrador (se perdió la respuesta y
+ * reintenta), responde éxito sin tocar nada.
+ * @param {string} id - ID de la pre-carga.
+ * @param {string} [reason] - Motivo; por defecto "Anulada por el cobrador".
+ * @param {string} collectorId - Cobrador autenticado.
+ */
+const cancelByCollector = (id, reason, collectorId) =>
+  _rejectPending(id, reason || DEFAULT_CANCEL_REASON, collectorId, { collectorCancel: true });
+
+/**
+ * Pasa una pre-carga PENDING a REJECTED bajo lock (rechazo del admin o
+ * anulación del cobrador).
+ * @param {string} id - ID de la pre-carga.
+ * @param {string} rejectionReason - Motivo.
+ * @param {string} userId - Quien rechaza o anula (queda en approved_by).
+ * @param {{ collectorCancel: boolean }} mode - true: anulación del cobrador
+ *   (solo la propia, reintento idempotente y recalcula la planilla del día).
+ */
+const _rejectPending = async (id, rejectionReason, userId, { collectorCancel }) => {
   await withTransaction(async (client) => {
     const payment = await queries.lockAndGetPayment(client, id);
-    if (!payment) throw { status: 404, message: 'Cobro no encontrado.' };
-    if (payment.status !== 'PENDING')
+    if (!payment || (collectorCancel && payment.collector_id !== userId))
+      throw { status: 404, message: 'Cobro no encontrado.' };
+    if (payment.status !== 'PENDING') {
+      // Reintento de una anulación ya hecha por el mismo cobrador.
+      if (collectorCancel && payment.status === 'REJECTED' && payment.approved_by === userId)
+        return;
       throw {
         status: 409,
-        message: 'Solo se pueden rechazar cobros en estado PENDIENTE.',
+        message: collectorCancel
+          ? 'Solo se pueden anular cobros pendientes.'
+          : 'Solo se pueden rechazar cobros en estado PENDIENTE.',
       };
+    }
 
-    const rejected = await queries.reject(client, id, rejectionReason, adminId);
+    const rejected = await queries.reject(client, id, rejectionReason, userId);
     // Defensa adicional: si el SQL guard no actualizó (status cambió bajo lock,
     // caso teóricamente imposible con el lock pero defensivo), lanzamos 409.
     if (!rejected)
@@ -804,6 +842,17 @@ const reject = async (id, rejectionReason, adminId) => {
     // #170: si era una renovación, no se cobran los días de mora congelados.
     if (payment.generation_type === 'RENEWAL')
       await queries.resetPenaltyClockAfterRenewalRejection(client, id);
+
+    // Anulación del cobrador: la pre-carga deja de ser gestión vigente y la
+    // cuota vuelve a "por gestionar" en su planilla del día (o refleja otra
+    // gestión viva de hoy), igual que al anular un intento. El rechazo del
+    // admin no la toca: la visita ocurrió.
+    if (collectorCancel)
+      await collectionsQueries.recalcManagementStatusForActiveTodaySheet(
+        payment.collector_id,
+        payment.installment_id,
+        client,
+      );
   });
 };
 
@@ -1497,6 +1546,7 @@ module.exports = {
   create,
   approve,
   reject,
+  cancelByCollector,
   getByCredit,
   adminDirect,
   _runIdempotentAdminOperation,
