@@ -123,6 +123,18 @@ describe('#208 — el cobrador anula su pre-carga pendiente', () => {
     expect(r.rows[0].reset).toBe(true);
   });
 
+  it('el listado trae collector_id para distinguir la anulación de un rechazo', async () => {
+    const p = await createPendingPaymentFixture({ collector_id: collector.id });
+    await cancel(collector, p.id);
+
+    const res = await request(app)
+      .get('/api/payments')
+      .set({ Authorization: `Bearer ${generateInternalToken(collector)}` });
+
+    const row = res.body.data.find((x) => x.id === p.id);
+    expect(row).toMatchObject({ collector_id: collector.id, approved_by: collector.id });
+  });
+
   it('motivo demasiado largo → 400', async () => {
     const p = await createPendingPaymentFixture({ collector_id: collector.id });
 
