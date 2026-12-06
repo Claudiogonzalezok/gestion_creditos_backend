@@ -10,9 +10,11 @@ const app = require('../../src/app');
 const { pool, setupTestSuite } = require('./helpers/db');
 const {
   createUserFixture,
+  createInstallmentFixture,
   createPendingPaymentFixture,
   reloadInstallment,
 } = require('./helpers/fixtures');
+const { today } = require('./helpers/dates');
 const { generateInternalToken } = require('../../src/utils/jwt');
 const { CTE_LATEST_NEXT_VISIT } = require('../../src/modules/collections/collections.queries');
 
@@ -23,6 +25,17 @@ const cancel = (user, paymentId, body = {}) =>
     .patch(`/api/payments/${paymentId}/cancel`)
     .set({ Authorization: `Bearer ${generateInternalToken(user)}` })
     .send(body);
+
+const preload = (user, installmentId, amount) =>
+  request(app)
+    .post('/api/payments')
+    .set({ Authorization: `Bearer ${generateInternalToken(user)}` })
+    .send({
+      installment_id: installmentId,
+      amount_received: amount,
+      payment_method: 'CASH',
+      client_request_id: require('crypto').randomUUID(),
+    });
 
 const paymentRow = async (id) => {
   const r = await pool.query(
@@ -94,7 +107,56 @@ describe('#208 — el cobrador anula su pre-carga pendiente', () => {
     const res = await cancel(collector, p.id);
 
     expect(res.status).toBe(409);
+    expect(res.body.message).toBe('Solo se pueden anular cobros pendientes.');
     expect((await paymentRow(p.id)).status).toBe('APPROVED');
+  });
+
+  it('reintentar la anulación (se perdió la respuesta) responde éxito sin cambiar nada', async () => {
+    const p = await createPendingPaymentFixture({ collector_id: collector.id });
+    await cancel(collector, p.id, { reason: 'Puse un cero de más' });
+
+    const retry = await cancel(collector, p.id, { reason: 'Otro motivo' });
+
+    expect(retry.status).toBe(200);
+    expect(await paymentRow(p.id)).toMatchObject({
+      status: 'REJECTED',
+      rejection_reason: 'Puse un cero de más',
+      approved_by: collector.id,
+    });
+  });
+
+  it('no toma como reintento una pre-carga que rechazó el admin (409)', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const p = await createPendingPaymentFixture({ collector_id: collector.id });
+    await pool.query(
+      `UPDATE payments SET status = 'REJECTED', approved_by = $2, rejection_reason = 'Monto mal'
+       WHERE id = $1`,
+      [p.id, admin.id],
+    );
+
+    const res = await cancel(collector, p.id);
+
+    expect(res.status).toBe(409);
+    expect((await paymentRow(p.id)).approved_by).toBe(admin.id);
+  });
+
+  it('anula la pre-carga mal cargada y la vuelve a cargar en la misma cuota (201)', async () => {
+    const inst = await createInstallmentFixture({
+      due_date: today(),
+      original_amount: 1000,
+      amount_paid: 0,
+      status: 'PENDING',
+    });
+    const first = await preload(collector, inst.id, 1000);
+    expect(first.status).toBe(201);
+    // Mientras está pendiente, ocupa todo el saldo: no entra otra.
+    expect((await preload(collector, inst.id, 1000)).status).toBe(409);
+
+    await cancel(collector, first.body.data.id);
+    const again = await preload(collector, inst.id, 1000);
+
+    expect(again.status).toBe(201);
+    expect((await paymentRow(again.body.data.id)).status).toBe('PENDING');
   });
 
   it('el admin no usa este endpoint (403): rechaza con reject', async () => {
