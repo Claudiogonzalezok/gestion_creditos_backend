@@ -18,6 +18,8 @@ const findAll = async ({
            p.amount_cash::float8, p.amount_transfer::float8, p.payment_method,
            p.transfer_reference, p.status, p.rejection_reason, p.notes, p.next_visit_date, p.created_at,
            p.approved_at, p.approved_by,
+           -- approved_by = collector_id en un REJECTED → anulada por el cobrador (#208).
+           p.collector_id,
            p.is_reversal, p.admin_direct, p.parent_payment_id,
            (SELECT id FROM payments rev WHERE rev.reversed_by_payment_id = p.id LIMIT 1) AS reversal_payment_id,
            i.installment_number, i.amount_due::float8, i.due_date,
