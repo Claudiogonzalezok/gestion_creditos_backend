@@ -58,7 +58,9 @@ describe('#201 — pending_precarga_amount en el detalle del crédito', () => {
 
     await paymentsService.reject(p.id, 'Monto mal cargado', admin.id);
 
-    expect((await installmentOf(inst)).pending_precarga_amount).toBe(0);
+    const after = await installmentOf(inst);
+    expect(after.pending_precarga_amount).toBe(0);
+    expect(after.amount_paid).toBe(0);
   });
 
   it('al aprobarla vuelve a 0 y el monto pasa a lo pagado de la cuota', async () => {
