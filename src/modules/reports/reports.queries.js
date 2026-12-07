@@ -19,6 +19,8 @@ const getCollectionReport = async (dateFrom, dateTo) => {
        -- cobros MIXTOS reparten bien su efectivo/transferencia (antes, con
        -- payment_method='MIXED', quedaban fuera de ambos y el desglose no sumaba
        -- el total). El conteo excluye reversiones.
+       -- Las filas ADVANCE_DISTRIBUTION registran a qué cuotas fue el excedente de
+       -- un cobro: ese dinero ya está en el cobro padre, no se suma de nuevo (#211).
        SELECT
          COALESCE(bd.business_date, p.approved_at::date)                               AS day,
          COALESCE(SUM(CASE WHEN p.is_reversal THEN -p.amount_received ELSE p.amount_received END), 0) AS total,
@@ -31,6 +33,7 @@ const getCollectionReport = async (dateFrom, dateTo) => {
        LEFT JOIN cash_sessions cs ON cs.id = p.cash_session_id
        LEFT JOIN business_days bd ON bd.id = cs.business_day_id
        WHERE p.status = 'APPROVED'
+         AND p.generation_type IS DISTINCT FROM 'ADVANCE_DISTRIBUTION'
          AND COALESCE(bd.business_date, p.approved_at::date) BETWEEN $1 AND $2
        GROUP BY COALESCE(bd.business_date, p.approved_at::date)
 
@@ -209,6 +212,10 @@ const getCollectorsReport = async (dateFrom, dateTo) => {
        FROM payments p
        LEFT JOIN cash_sessions cs ON cs.id = p.cash_session_id
        LEFT JOIN business_days bd ON bd.id = cs.business_day_id
+       -- Las filas ADVANCE_DISTRIBUTION registran a qué cuotas fue el excedente de
+       -- un cobro: ese dinero ya está en el cobro padre, no se suma de nuevo ni
+       -- cuenta como un cobro del admin que aprobó (#211).
+       WHERE p.generation_type IS DISTINCT FROM 'ADVANCE_DISTRIBUTION'
      )
      SELECT
        u.id                                                                      AS collector_id,
@@ -394,7 +401,10 @@ const getSummaryReport = async (graceDays, jornadaDate) => {
        FROM payments p
        LEFT JOIN cash_sessions cs ON cs.id = p.cash_session_id
        LEFT JOIN business_days bd ON bd.id = cs.business_day_id
+       -- Las filas ADVANCE_DISTRIBUTION registran a qué cuotas fue el excedente de
+       -- un cobro: ese dinero ya está en el cobro padre, no se suma de nuevo (#211).
        WHERE p.status = 'APPROVED'
+         AND p.generation_type IS DISTINCT FROM 'ADVANCE_DISTRIBUTION'
          AND COALESCE(bd.business_date, p.approved_at::date) = $2
      ),
       -- Incluye PREPAID_INSTALLMENT además de DOWN_PAYMENT, igual que la caja
