@@ -158,7 +158,12 @@ const getSimulateProducts = async (req, res) => {
 
 const approve = async (req, res) => {
   try {
-    const credit = await service.approve(req.params.id, req.user.id, req.body?.installments_count);
+    const credit = await service.approve(req.params.id, req.user.id, req.body?.installments_count, {
+      disbursement_cash: req.body?.disbursement_cash,
+      disbursement_transfer: req.body?.disbursement_transfer,
+      disbursement_method: req.body?.disbursement_method,
+      disbursement_transfer_reference: req.body?.disbursement_transfer_reference,
+    });
     return response.success(res, credit, 'Crédito aprobado. Cuotas generadas correctamente.');
   } catch (err) {
     if (err.status === 404) return response.notFound(res, err.message);

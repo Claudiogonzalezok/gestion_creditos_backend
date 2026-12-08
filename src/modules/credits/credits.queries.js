@@ -73,6 +73,8 @@ const findById = async (id) => {
             c.prepaid_installments::int, c.prepaid_installments_method,
             c.prepaid_installments_cash::float8, c.prepaid_installments_transfer::float8,
             c.prepaid_installments_transfer_reference,
+            c.disbursement_method, c.disbursement_cash::float8, c.disbursement_transfer::float8,
+            c.disbursement_transfer_reference,
             c.installments_count::int, c.payment_frequency,
             -- to_char evita que node-postgres devuelva la fecha como Date en
             -- midnight UTC, que en TZ AR (GMT-3) cae al dia anterior al hacer
@@ -211,6 +213,10 @@ const create = async (
     prepaid_installments_cash,
     prepaid_installments_transfer,
     prepaid_installments_transfer_reference,
+    disbursement_method,
+    disbursement_cash,
+    disbursement_transfer,
+    disbursement_transfer_reference,
     installments_count,
     payment_frequency,
     first_payment_date,
@@ -222,14 +228,18 @@ const create = async (
        (customer_id, created_by, type, payment_condition, total_amount,
          down_payment, down_payment_method, down_payment_cash, down_payment_transfer, down_payment_transfer_reference,
          prepaid_installments, prepaid_installments_method, prepaid_installments_cash, prepaid_installments_transfer, prepaid_installments_transfer_reference,
-         installments_count, payment_frequency, first_payment_date, notes)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+         installments_count, payment_frequency, first_payment_date, notes,
+         disbursement_method, disbursement_cash, disbursement_transfer, disbursement_transfer_reference)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
+             $20, $21, $22, $23)
        RETURNING id, type, payment_condition, total_amount::float8, down_payment::float8, down_payment_method,
                  down_payment_cash::float8, down_payment_transfer::float8,
                  down_payment_transfer_reference,
                  prepaid_installments::int, prepaid_installments_method,
                  prepaid_installments_cash::float8, prepaid_installments_transfer::float8,
                  prepaid_installments_transfer_reference,
+                 disbursement_method, disbursement_cash::float8, disbursement_transfer::float8,
+                 disbursement_transfer_reference,
                 installments_count::int, payment_frequency,
                 to_char(first_payment_date, 'YYYY-MM-DD') AS first_payment_date,
                 status, created_at`,
@@ -253,6 +263,10 @@ const create = async (
       payment_frequency,
       first_payment_date || null,
       notes || null,
+      disbursement_method || null,
+      disbursement_cash || 0,
+      disbursement_transfer || 0,
+      disbursement_transfer_reference || null,
     ],
   );
   return r.rows[0];
@@ -293,7 +307,9 @@ const saveHistoricalRate = async (client, creditProductId, rate) => {
  * @param {string} adminId - Usuario que aprueba.
  * @param {number|null} interestRate - Tasa aplicada (null para LOAN sin tasa fija).
  * @param {number} installmentsCount - Cantidad de cuotas definitiva.
- * @param {string} [disbursementCashSessionId] - Caja operativa que entregó el efectivo (solo LOAN, rama DAILY).
+ * @param {string} [disbursementCashSessionId] - Caja operativa que entregó el préstamo (solo LOAN, rama DAILY).
+ * @param {{method: string, cash: number, transfer: number, reference: string|null}} [disbursement] -
+ *   Desglose final del préstamo entregado (solo LOAN, #214). Sin él, el desglose guardado no cambia.
  */
 const approve = async (
   client,
@@ -302,6 +318,7 @@ const approve = async (
   interestRate,
   installmentsCount,
   disbursementCashSessionId,
+  disbursement,
 ) => {
   // UPDATE condicional (#48): la transición PENDING_APPROVAL → ACTIVE es
   // atómica. Una aprobación concurrente queda bloqueada por el lock de fila y,
@@ -312,9 +329,23 @@ const approve = async (
      SET status = 'ACTIVE', approved_by = $1, approved_at = NOW(),
          interest_rate = $2, installments_count = $3,
          disbursement_cash_session_id = $5,
+         disbursement_method = COALESCE($6, disbursement_method),
+         disbursement_cash = COALESCE($7, disbursement_cash),
+         disbursement_transfer = COALESCE($8, disbursement_transfer),
+         disbursement_transfer_reference = CASE WHEN $6::text IS NULL THEN disbursement_transfer_reference ELSE $9 END,
          updated_at = NOW()
      WHERE id = $4 AND status = 'PENDING_APPROVAL'`,
-    [adminId, interestRate ?? null, installmentsCount, id, disbursementCashSessionId ?? null],
+    [
+      adminId,
+      interestRate ?? null,
+      installmentsCount,
+      id,
+      disbursementCashSessionId ?? null,
+      disbursement?.method ?? null,
+      disbursement?.cash ?? null,
+      disbursement?.transfer ?? null,
+      disbursement?.reference ?? null,
+    ],
   );
   if (r.rowCount === 0)
     throw {

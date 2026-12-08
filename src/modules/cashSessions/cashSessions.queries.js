@@ -660,17 +660,22 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
          AND status = 'ACTIVE'`,
         [cashSessionId],
       ),
-      // Egreso de préstamos (LOAN) desembolsados desde esta caja (rama DAILY).
-      // Por ahora el desembolso es 100% efectivo — no soporta split cash/transfer.
-      // También suma las devoluciones de sobrepago por cambio de plan (P10 / #45):
-      // ambas son efectivo entregado al cliente por un crédito, y así el esperado
-      // de caja las descuenta sin cambiar la fórmula de cashSessions.calculations.
+      // Egreso de préstamos (LOAN) desembolsados desde esta caja (rama DAILY),
+      // cada parte en su medio (#214).
+      // También suma las devoluciones de sobrepago por cambio de plan (P10 / #45),
+      // que siguen siendo solo efectivo: ambas son dinero entregado al cliente
+      // por un crédito, y así el esperado de caja las descuenta sin cambiar la
+      // fórmula de cashSessions.calculations.
       db.query(
         `SELECT
-         (SELECT COALESCE(SUM(total_amount), 0)
+         (SELECT COALESCE(SUM(disbursement_cash), 0)
             FROM credits
            WHERE disbursement_cash_session_id = $1
              AND type = 'LOAN')::float8 AS loans_cash,
+         (SELECT COALESCE(SUM(disbursement_transfer), 0)
+            FROM credits
+           WHERE disbursement_cash_session_id = $1
+             AND type = 'LOAN')::float8 AS loans_transfer,
          (SELECT COALESCE(SUM(excess_amount), 0)
             FROM credit_plan_changes
            WHERE refund_cash_session_id = $1
@@ -714,7 +719,7 @@ const computeSessionTotals = async (cashSessionId, db = pool) => {
     // Incluye las devoluciones de sobrepago (desglosadas en la key siguiente).
     outflows_loans_cash: loans.rows[0].loans_cash + loans.rows[0].refunds_cash,
     outflows_plan_change_refunds_cash: loans.rows[0].refunds_cash,
-    outflows_loans_transfer: 0, // sin soporte de split todavía
+    outflows_loans_transfer: loans.rows[0].loans_transfer,
     conversions_cash_delta: conversions.rows[0].conversions_cash_delta,
     conversions_transfer_delta: conversions.rows[0].conversions_transfer_delta,
   };
@@ -921,7 +926,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
        UNION ALL
 
        -- Desembolso de préstamos (LOAN) desde esta caja: mismo criterio que
-       -- computeSessionTotals (outflows_loans_cash), 100% efectivo (#127).
+       -- computeSessionTotals (outflows_loans_*), cada parte en su medio (#127, #214).
        SELECT
          c.id,
          'Desembolso préstamo · ' || cu.full_name AS concepto,
@@ -929,10 +934,14 @@ const findMovementsBySessionId = async (cashSessionId) => {
          COALESCE(u.full_name, 'Sistema') AS responsable,
          'EGRESO' AS tipo,
          c.total_amount::float8 AS monto,
-         'EFECTIVO' AS metodo_pago,
+         CASE c.disbursement_method
+           WHEN 'CASH' THEN 'EFECTIVO'
+           WHEN 'TRANSFER' THEN 'TRANSFERENCIA'
+           ELSE c.disbursement_method
+         END AS metodo_pago,
          c.id AS credit_id,
-         c.total_amount::float8 AS monto_efectivo,
-         0::float8 AS monto_transferencia,
+         c.disbursement_cash::float8 AS monto_efectivo,
+         c.disbursement_transfer::float8 AS monto_transferencia,
          NULL::text AS source
        FROM credits c
        JOIN customers cu ON cu.id = c.customer_id
