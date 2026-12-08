@@ -4,6 +4,12 @@
 // contra lo que la caja tiene en ese medio, y el resumen, los movimientos y
 // Reportes > Cajas toman cada parte de su medio.
 
+// uuid@13 es ESM-only y jest (CommonJS) no lo carga al importar app.js.
+jest.mock('uuid', () => ({ v4: () => require('crypto').randomUUID() }));
+
+const request = require('supertest');
+const app = require('../../src/app');
+const { generateInternalToken } = require('../../src/utils/jwt');
 const { pool, setupTestSuite, preserveTable } = require('./helpers/db');
 const { createCustomerFixture, createUserFixture } = require('./helpers/fixtures');
 const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
@@ -15,6 +21,7 @@ preserveTable('interest_rates');
 setupTestSuite();
 
 const asUser = (u) => ({ id: u.id, role: u.role });
+const auth = (user) => ({ Authorization: `Bearer ${generateInternalToken(user)}` });
 
 // interest_rates es data de referencia, no se trunca entre tests: se limpia el
 // combo puntual antes de insertar para no chocar con otros tests.
@@ -277,6 +284,69 @@ describe('#214 — préstamo en efectivo, transferencia o mixto', () => {
         payment_method: 'MIXED',
       });
       expect(summary.total_loans).toBe(40000);
+    });
+  });
+  // Por HTTP pasan el validador y el controller, que los casos de arriba
+  // (directo al service) no recorren.
+  describe('por HTTP', () => {
+    it('PATCH /approve sin body aprueba el préstamo, todo en efectivo', async () => {
+      const { admin, seller } = await seedSession();
+      const credit = await createLoan(seller);
+
+      const res = await request(app).patch(`/api/credits/${credit.id}/approve`).set(auth(admin));
+
+      expect(res.status).toBe(200);
+      expect(await storedSplit(credit.id)).toMatchObject({
+        status: 'ACTIVE',
+        cash: 40000,
+        transfer: 0,
+      });
+    });
+
+    it('POST /credits guarda el desglose que declara el vendedor', async () => {
+      const { seller } = await seedSession();
+      const customer = await createCustomerFixture();
+
+      const res = await request(app).post('/api/credits').set(auth(seller)).send({
+        type: 'LOAN',
+        customer_id: customer.id,
+        total_amount: 40000,
+        installments_count: 2,
+        payment_frequency: 'WEEKLY',
+        disbursement_cash: 15000,
+        disbursement_transfer: 25000,
+        disbursement_transfer_reference: 'OP-777',
+      });
+
+      expect(res.status).toBe(201);
+      expect(await storedSplit(res.body.data.id)).toMatchObject({
+        disbursement_method: 'MIXED',
+        cash: 15000,
+        transfer: 25000,
+        reference: 'OP-777',
+      });
+    });
+
+    it('PATCH /approve con solo el comprobante lo corrige y mantiene el desglose', async () => {
+      const { admin, seller } = await seedSession({ cash: 50000, transfer: 40000 });
+      const credit = await createLoan(seller, {
+        disbursement_method: 'TRANSFER',
+        disbursement_transfer_reference: 'OP-1',
+      });
+
+      const res = await request(app)
+        .patch(`/api/credits/${credit.id}/approve`)
+        .set(auth(admin))
+        .send({ disbursement_transfer_reference: 'OP-2' });
+
+      expect(res.status).toBe(200);
+      expect(await storedSplit(credit.id)).toMatchObject({
+        status: 'ACTIVE',
+        disbursement_method: 'TRANSFER',
+        cash: 0,
+        transfer: 40000,
+        reference: 'OP-2',
+      });
     });
   });
 });
