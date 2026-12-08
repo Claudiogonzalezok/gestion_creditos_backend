@@ -10,9 +10,10 @@ const {
   createPendingPaymentFixture,
   createUserFixture,
 } = require('./helpers/fixtures');
-const { daysFromNow } = require('./helpers/dates');
+const { daysFromNow, today } = require('./helpers/dates');
 const paymentsService = require('../../src/modules/payments/payments.service');
 const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
+const collectionsService = require('../../src/modules/collections/collections.service');
 
 setupTestSuite();
 
@@ -55,7 +56,7 @@ const seed = async ({
       }),
     );
   }
-  return { admin, credit, installments, payments };
+  return { admin, collector, credit, installments, payments };
 };
 
 const paidByInstallment = async (creditId) => {
@@ -103,10 +104,50 @@ describe('#203 — aprobar pre-cargas fuera de orden', () => {
     await paymentsService.approve(b.payments[0].id, b.admin.id);
     await paymentsService.approve(b.payments[1].id, b.admin.id);
 
-    const totalA = (await paidByInstallment(a.credit.id)).reduce((s, r) => s + r.paid, 0);
-    const totalB = (await paidByInstallment(b.credit.id)).reduce((s, r) => s + r.paid, 0);
-    expect(totalA).toBe(17000);
-    expect(totalB).toBe(17000);
+    const paidA = (await paidByInstallment(a.credit.id)).map((r) => r.paid);
+    const paidB = (await paidByInstallment(b.credit.id)).map((r) => r.paid);
+    expect(paidA).toEqual([10000, 7000, 0]);
+    expect(paidB).toEqual(paidA);
+  });
+
+  it('la planilla del día marca la cuota que visitó el cobrador, no la reimputada', async () => {
+    const { admin, collector, credit, installments, payments } = await seed();
+    const [small, big] = payments;
+    await pool.query('UPDATE customers SET assigned_collector_id = $1 WHERE id = $2', [
+      collector.id,
+      credit.customer_id,
+    ]);
+    const { sheet } = await collectionsService.generate(
+      { collector_id: collector.id, date: today(), filter: 'ALL_PENDING' },
+      admin.id,
+    );
+    // Las dos cuotas en la planilla (las pre-cargas PENDING pueden dejarlas
+    // afuera del generate): así se ve que el hook solo toca la visitada.
+    for (const [i, inst] of installments.slice(0, 2).entries()) {
+      await pool.query(
+        `INSERT INTO collection_sheet_details
+           (sheet_id, installment_id, order_number, planned_amount, inclusion_criteria, management_status)
+         VALUES ($1, $2, $3, 10000, 'DUE_DATE', 'PENDING')
+         ON CONFLICT DO NOTHING`,
+        [sheet.id, inst.id, 90 + i],
+      );
+    }
+
+    await paymentsService.approve(big.id, admin.id);
+    await pool.query(
+      `UPDATE collection_sheet_details SET management_status = 'PENDING'
+        WHERE sheet_id = $1`,
+      [sheet.id],
+    );
+    await paymentsService.approve(small.id, admin.id);
+
+    const r = await pool.query(
+      `SELECT installment_id, management_status FROM collection_sheet_details WHERE sheet_id = $1`,
+      [sheet.id],
+    );
+    const status = Object.fromEntries(r.rows.map((x) => [x.installment_id, x.management_status]));
+    expect(status[installments[0].id]).toBe('PAID');
+    expect(status[installments[1].id]).toBe('PENDING');
   });
 
   it('la reversión del cobro reimputado restaura la cuota a la que fue', async () => {
