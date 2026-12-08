@@ -117,4 +117,42 @@ describe('#211 — el excedente repartido no se suma dos veces en los reportes',
       approved_count: 0,
     });
   });
+  describe('revertir un cobro con excedente deja la recaudación en 0', () => {
+    // reverse() crea una reversión por el total sobre la cabecera (con caja) y
+    // otra por cada fila de reparto (sin caja y sin generation_type). Esas
+    // últimas tampoco son dinero: si se cuentan, el reporte queda en negativo.
+    const seedReversed = async () => {
+      const seed = await seedOverpaidCollection();
+      await paymentsService.reverse(seed.paymentId, 'Error de carga', seed.admin.id);
+      return seed;
+    };
+
+    it('getCollectionReport: total y desglose en 0', async () => {
+      const { jornada } = await seedReversed();
+      const { summary } = await reportsQueries.getCollectionReport(jornada, jornada);
+
+      expect(Number(summary.grand_total)).toBe(0);
+      expect(Number(summary.total_cash)).toBe(0);
+      expect(Number(summary.installments_count)).toBe(1);
+    });
+
+    it('getSummaryReport: "Recaudado hoy" en 0', async () => {
+      const { jornada } = await seedReversed();
+      const s = await reportsQueries.getSummaryReport(3, jornada);
+
+      expect(Number(s.today_collected)).toBe(0);
+      expect(Number(s.today_cash)).toBe(0);
+      expect(Number(s.today_payments_count)).toBe(1);
+    });
+
+    it('getCollectorsReport: cobrador en 0 y el admin sin recaudación', async () => {
+      const { admin, collector, jornada } = await seedReversed();
+      const rows = await reportsQueries.getCollectorsReport(jornada, jornada);
+      const byId = (id) => rows.find((r) => r.collector_id === id);
+
+      expect(byId(collector.id)).toMatchObject({ total_collected: 25000, approved_count: 1 });
+      // La reversión de la cabecera la registra el admin y resta el total.
+      expect(byId(admin.id)).toMatchObject({ total_collected: -25000, total_payments: 0 });
+    });
+  });
 });
