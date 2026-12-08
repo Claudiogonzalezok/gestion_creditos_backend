@@ -641,6 +641,31 @@ const create = async (data, requestingUser) => {
 };
 
 /**
+ * Reimputa una pre-carga cuya cuota ya quedó pagada a la primera cuota con
+ * saldo del mismo crédito (#203). Actualiza payment.installment_id en la base y
+ * en el objeto recibido, y deja una nota en el pago que explica el cambio.
+ * @param {object} client - Cliente de transacción pg.
+ * @param {object} payment - Pago bloqueado (lockAndGetPayment); se modifica.
+ * @throws {{status: number, message: string}} 409 si el crédito no tiene saldo.
+ */
+const _reassignToFirstOpenInstallment = async (client, payment) => {
+  const open = (await queries.getPendingInstallmentsFrom(client, payment.credit_id, 1)).filter(
+    (inst) => subtractMoney(inst.amount_due, inst.amount_paid) > 0,
+  );
+  if (!open.length)
+    throw {
+      status: 409,
+      message: 'La cuota ya está pagada y el crédito no tiene cuotas con saldo.',
+    };
+
+  const target = open[0];
+  const note = `La cuota ${payment.installment_number} ya estaba pagada; se imputó a la cuota ${target.installment_number}.`;
+  await queries.reassignInstallment(client, payment.id, target.id, note);
+  payment.installment_id = target.id;
+  payment.installment_number = target.installment_number;
+};
+
+/**
  * Aprueba una pre-carga y distribuye el monto sobre cuotas futuras si hay excedente.
  * Valida que la caja del día esté abierta antes de procesar.
  * Usa SELECT FOR UPDATE sobre el payment e installment para evitar aprobaciones concurrentes.
@@ -685,6 +710,10 @@ const approve = async (id, adminId) => {
         message: 'Solo se pueden aprobar cobros en estado PENDIENTE.',
       };
 
+    // Cuota que visitó el cobrador: el hook de la planilla la usa aunque el
+    // cobro se reimpute a otra cuota (#203).
+    const visitedInstallmentId = payment.installment_id;
+
     const isRenewal = payment.generation_type === 'RENEWAL';
 
     if (isRenewal) {
@@ -727,11 +756,10 @@ const approve = async (id, adminId) => {
       const amountDue = parseFloat(payment.amount_due);
       const amountPaid = parseFloat(payment.amount_paid);
 
-      if (amountPaid >= amountDue)
-        throw {
-          status: 409,
-          message: 'Esta cuota ya se encuentra totalmente pagada.',
-        };
+      // Otra aprobación ya pagó la cuota de esta pre-carga (#203): la plata ya
+      // se cobró, así que se reimputa a la primera cuota con saldo y se reparte
+      // desde ahí. Solo falla si el crédito ya no tiene saldo.
+      if (amountPaid >= amountDue) await _reassignToFirstOpenInstallment(client, payment);
 
       // 1. Marcar el payment como APPROVED + imputar a la caja activa de la jornada.
       await queries.approve(client, id, adminId, activeSession.id);
@@ -756,12 +784,12 @@ const approve = async (id, adminId) => {
     // Se ejecuta DENTRO de la transacción: si el trigger DB rechazara,
     // el approve completo rollback (defensa contra race sheet ACTIVE→CLOSED).
     const instAfter = await client.query(`SELECT status FROM installments WHERE id = $1`, [
-      payment.installment_id,
+      visitedInstallmentId,
     ]);
     const newMgmtStatus = instAfter.rows[0]?.status === 'PAID' ? 'PAID' : 'VISITED';
     await collectionsQueries.updateManagementStatusForActiveTodaySheet(
       payment.collector_id,
-      payment.installment_id,
+      visitedInstallmentId,
       newMgmtStatus,
       client,
     );

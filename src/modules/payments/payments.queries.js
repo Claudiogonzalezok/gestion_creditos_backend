@@ -263,6 +263,23 @@ const lockAndGetCredit = async (client, creditId) => {
   return r.rows[0] || null;
 };
 
+/**
+ * Reimputa un pago a otra cuota del mismo crédito y agrega una nota (#203).
+ * @param {object} client - Cliente de transacción pg.
+ * @param {string} paymentId
+ * @param {string} installmentId - Cuota destino.
+ * @param {string} note - Se suma a las notas existentes del pago.
+ */
+const reassignInstallment = async (client, paymentId, installmentId, note) => {
+  await client.query(
+    `UPDATE payments
+     SET installment_id = $2,
+         notes = CASE WHEN COALESCE(notes, '') = '' THEN $3 ELSE notes || ' ' || $3 END
+     WHERE id = $1`,
+    [paymentId, installmentId, note],
+  );
+};
+
 const approve = async (client, id, adminId, cashSessionId = null) => {
   // V4.2: cash_session_id se setea al aprobar (no al crear). En V4.3 el caller
   // pasará la caja activa de la jornada; por ahora puede pasar la caja del
@@ -961,6 +978,7 @@ const getRenewableLoan = async (creditId, db = pool) => {
 };
 
 module.exports = {
+  reassignInstallment,
   findPaymentJornadaDate,
   findAll,
   findById,
