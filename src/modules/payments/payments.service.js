@@ -641,21 +641,6 @@ const create = async (data, requestingUser) => {
 };
 
 /**
- * Aprueba una pre-carga y distribuye el monto sobre cuotas futuras si hay excedente.
- * Valida que la caja del día esté abierta antes de procesar.
- * Usa SELECT FOR UPDATE sobre el payment e installment para evitar aprobaciones concurrentes.
- *
- * CAMBIOS DE CONTRATO API: ninguno — misma firma, misma respuesta.
- * Comportamiento nuevo:
- *   · Valida caja abierta (lanza 409 si la caja del día fue cerrada).
- *   · El cobro queda imputado a la caja activa (payments.cash_session_id).
- *   · Usa locks transaccionales para serializar aprobaciones simultáneas.
- *
- * @param {string} id      - ID de la pre-carga.
- * @param {string} adminId - Admin que valida el cobro.
- * @returns {Promise<object>} Cobro aprobado con su estado actualizado.
- */
-/**
  * Reimputa una pre-carga cuya cuota ya quedó pagada a la primera cuota con
  * saldo del mismo crédito (#203). Actualiza payment.installment_id en la base y
  * en el objeto recibido, y deja una nota en el pago que explica el cambio.
@@ -670,7 +655,7 @@ const _reassignToFirstOpenInstallment = async (client, payment) => {
   if (!open.length)
     throw {
       status: 409,
-      message: 'Esta cuota ya se encuentra totalmente pagada y el crédito no tiene saldo.',
+      message: 'Esta cuota ya se encuentra totalmente pagada.',
     };
 
   const target = open[0];
@@ -680,6 +665,21 @@ const _reassignToFirstOpenInstallment = async (client, payment) => {
   payment.installment_number = target.installment_number;
 };
 
+/**
+ * Aprueba una pre-carga y distribuye el monto sobre cuotas futuras si hay excedente.
+ * Valida que la caja del día esté abierta antes de procesar.
+ * Usa SELECT FOR UPDATE sobre el payment e installment para evitar aprobaciones concurrentes.
+ *
+ * CAMBIOS DE CONTRATO API: ninguno — misma firma, misma respuesta.
+ * Comportamiento nuevo:
+ *   · Valida caja abierta (lanza 409 si la caja del día fue cerrada).
+ *   · El cobro queda imputado a la caja activa (payments.cash_session_id).
+ *   · Usa locks transaccionales para serializar aprobaciones simultáneas.
+ *
+ * @param {string} id      - ID de la pre-carga.
+ * @param {string} adminId - Admin que valida el cobro.
+ * @returns {Promise<object>} Cobro aprobado con su estado actualizado.
+ */
 const approve = async (id, adminId) => {
   const jornadaDate = await getActiveJornadaDate();
 
