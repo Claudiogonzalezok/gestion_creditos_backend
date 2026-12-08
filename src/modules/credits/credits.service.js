@@ -793,7 +793,8 @@ const simulate = async ({
  * @param {number} [newInstallmentsCount] - Nueva cantidad de cuotas opcional.
  * @param {object} [disbursementChange] - Solo LOAN (#214): desglose con el que el admin
  *   reemplaza el declarado (disbursement_cash, disbursement_transfer, disbursement_method,
- *   disbursement_transfer_reference). Sin él se entrega como lo declaró el vendedor.
+ *   disbursement_transfer_reference). Sin él se entrega como lo declaró el vendedor. Con
+ *   solo el comprobante, se mantiene el desglose declarado y se corrige el comprobante.
  * @returns {Promise<object>} Crédito aprobado con su estado actualizado.
  */
 const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {}) => {
@@ -860,7 +861,11 @@ const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {
             cash: declared ? credit.disbursement_cash : undefined,
             transfer: declared ? credit.disbursement_transfer : undefined,
             method: declared ? credit.disbursement_method : 'CASH',
-            reference: credit.disbursement_transfer_reference,
+            // El admin puede corregir solo el comprobante.
+            reference:
+              disbursementChange.disbursement_transfer_reference !== undefined
+                ? disbursementChange.disbursement_transfer_reference
+                : credit.disbursement_transfer_reference,
           },
       409,
     );

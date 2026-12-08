@@ -50,6 +50,11 @@ const create = async (req, res) => {
       payment_transfer,
       payment_method,
       transfer_reference,
+      // Préstamo: cómo se entrega (#214).
+      disbursement_cash,
+      disbursement_transfer,
+      disbursement_method,
+      disbursement_transfer_reference,
     } = req.body;
     const credit = await service.create(
       {
@@ -77,6 +82,10 @@ const create = async (req, res) => {
         payment_transfer,
         payment_method,
         transfer_reference,
+        disbursement_cash,
+        disbursement_transfer,
+        disbursement_method,
+        disbursement_transfer_reference,
       },
       req.user,
     );

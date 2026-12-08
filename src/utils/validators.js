@@ -316,7 +316,8 @@ const loanDisbursementRules = () => [
     .trim()
     .isLength({ max: 100 })
     .withMessage('La referencia de la transferencia no puede superar los 100 caracteres.'),
-  body().custom((b) => {
+  // Aprobar puede llegar sin body (req.body undefined): sin desglose no hay nada que chequear.
+  body().custom((b = {}) => {
     if (
       b.disbursement_method === 'MIXED' &&
       b.disbursement_cash == null &&
