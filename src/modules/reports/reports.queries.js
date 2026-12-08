@@ -785,15 +785,16 @@ const getCashMovementsReport = async (cashSessionId) => {
 
        UNION ALL
 
-        -- Desembolso de préstamos (LOAN) desde la caja: egreso en efectivo (#127).
+        -- Desembolso de préstamos (LOAN) desde la caja, cada parte en su medio (#127, #214).
         SELECT cr.id, 'PRESTAMO' AS type, cr.approved_at AS occurred_at,
-               cr.total_amount::float8 AS amount_cash, 0::float8 AS amount_transfer,
+               cr.disbursement_cash::float8 AS amount_cash,
+               cr.disbursement_transfer::float8 AS amount_transfer,
                cr.disbursement_cash_session_id AS cash_session_id,
                cr.total_amount::float8 AS amount,
-               'CASH' AS payment_method,
+               cr.disbursement_method AS payment_method,
                'Desembolso préstamo · ' || c.full_name AS description,
                u.full_name AS performed_by_name,
-               NULL::text AS transfer_reference,
+               cr.disbursement_transfer_reference AS transfer_reference,
                c.id AS customer_id, c.full_name AS customer_name, c.dni AS customer_dni,
                cr.id AS credit_id, cr.type::text AS credit_type, NULL::uuid AS installment_id,
                NULL::int AS installment_number, NULL::uuid AS expense_category_id,

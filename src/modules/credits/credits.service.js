@@ -95,6 +95,31 @@ const resolveStoredSplitForFinalAmount = ({ amount, cash, transfer, method }) =>
 };
 
 /**
+ * Resuelve el desglose del préstamo entregado (#214): efectivo, transferencia o
+ * ambos. Sin montos ni método, todo va en efectivo, como antes de #214.
+ * @param {{total: number|string, cash?: number|string, transfer?: number|string, method?: string, reference?: string|null}} input
+ * @param {number} status - Status HTTP si el desglose no suma el monto (400 al crear, 409 al aprobar).
+ * @returns {{method: string, cash: number, transfer: number, reference: string|null}}
+ * @throws {{status: number, message: string}} Si efectivo + transferencia no es el monto del préstamo.
+ */
+const resolveLoanDisbursement = ({ total, cash, transfer, method, reference }, status) => {
+  const split = normalizeCreditIntake({ total, cash, transfer, method });
+  if (round2(split.amountCash + split.amountTransfer) !== round2(parseFloat(total)))
+    throw {
+      status,
+      message:
+        'El detalle de la entrega (efectivo/transferencia) no coincide con el monto del préstamo.',
+    };
+  return {
+    method: split.paymentMethod,
+    cash: split.amountCash,
+    transfer: split.amountTransfer,
+    // El comprobante solo tiene sentido si una parte sale por transferencia.
+    reference: split.amountTransfer > 0 && hasValue(reference) ? String(reference).trim() : null,
+  };
+};
+
+/**
  * Calcula el capital realmente financiado de una venta a crédito.
  * Mantiene separado el precio total del producto del enganche inicial.
  * @param {number|string} totalAmount - Precio total histórico de la venta.
@@ -239,6 +264,10 @@ const sanitizeCredit = (credit) => {
   }
   if (credit.type === 'SALE') {
     delete credit.interest_rate;
+    delete credit.disbursement_method;
+    delete credit.disbursement_cash;
+    delete credit.disbursement_transfer;
+    delete credit.disbursement_transfer_reference;
   }
   return decorateSaleCredit(credit);
 };
@@ -325,12 +354,28 @@ const create = async (data, requestingUser) => {
 
   // ── LOAN ─────────────────────────────────────────────────────
   if (data.type === 'LOAN') {
+    // El vendedor declara cómo se entrega el préstamo (#214); el admin puede
+    // cambiarlo al aprobar.
+    const disbursement = resolveLoanDisbursement(
+      {
+        total: data.total_amount,
+        cash: data.disbursement_cash,
+        transfer: data.disbursement_transfer,
+        method: data.disbursement_method,
+        reference: data.disbursement_transfer_reference,
+      },
+      400,
+    );
     const credit = await withTransaction(async (client) => {
       const newCredit = await queries.create(client, {
         customer_id: data.customer_id,
         created_by: requestingUser.id,
         type: 'LOAN',
         total_amount: data.total_amount,
+        disbursement_method: disbursement.method,
+        disbursement_cash: disbursement.cash,
+        disbursement_transfer: disbursement.transfer,
+        disbursement_transfer_reference: disbursement.reference,
         down_payment: 0,
         installments_count: data.installments_count,
         payment_frequency: data.payment_frequency,
@@ -746,9 +791,13 @@ const simulate = async ({
  * @param {string} id - ID del crédito.
  * @param {string} adminId - Admin que aprueba la operación.
  * @param {number} [newInstallmentsCount] - Nueva cantidad de cuotas opcional.
+ * @param {object} [disbursementChange] - Solo LOAN (#214): desglose con el que el admin
+ *   reemplaza el declarado (disbursement_cash, disbursement_transfer, disbursement_method,
+ *   disbursement_transfer_reference). Sin él se entrega como lo declaró el vendedor. Con
+ *   solo el comprobante, se mantiene el desglose declarado y se corrige el comprobante.
  * @returns {Promise<object>} Crédito aprobado con su estado actualizado.
  */
-const approve = async (id, adminId, newInstallmentsCount) => {
+const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {}) => {
   const credit = await queries.findById(id);
   if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
   if (credit.status !== 'PENDING_APPROVAL')
@@ -789,13 +838,48 @@ const approve = async (id, adminId, newInstallmentsCount) => {
     );
     const dueDates = await applyBusinessDayRuleToDueDates(baseDueDates, credit.payment_frequency);
 
+    // Desglose de la entrega (#214): el que manda el admin al aprobar o, si no
+    // manda nada, el que declaró el vendedor al crear.
+    const changed = ['disbursement_cash', 'disbursement_transfer', 'disbursement_method'].some(
+      (key) => hasValue(disbursementChange[key]),
+    );
+    // Una pre-operación guardada sin desglose (0 y 0, cargada fuera del alta)
+    // se entrega toda en efectivo, como antes de #214.
+    const declared =
+      parseFloat(credit.disbursement_cash || 0) + parseFloat(credit.disbursement_transfer || 0) > 0;
+    const disbursement = resolveLoanDisbursement(
+      changed
+        ? {
+            total: credit.total_amount,
+            cash: disbursementChange.disbursement_cash,
+            transfer: disbursementChange.disbursement_transfer,
+            method: disbursementChange.disbursement_method,
+            reference: disbursementChange.disbursement_transfer_reference,
+          }
+        : {
+            total: credit.total_amount,
+            cash: declared ? credit.disbursement_cash : undefined,
+            transfer: declared ? credit.disbursement_transfer : undefined,
+            method: declared ? credit.disbursement_method : 'CASH',
+            // El admin puede corregir solo el comprobante.
+            reference:
+              disbursementChange.disbursement_transfer_reference !== undefined
+                ? disbursementChange.disbursement_transfer_reference
+                : credit.disbursement_transfer_reference,
+          },
+      409,
+    );
+
     await withTransaction(async (client) => {
       const cashSessionsQueries = require('../cashSessions/cashSessions.queries');
-      const { computeAvailableCash } = require('../cashSessions/cashSessions.calculations');
+      const {
+        computeAvailableCash,
+        computeExpectedTransfer,
+      } = require('../cashSessions/cashSessions.calculations');
 
-      // El préstamo se entrega en efectivo al cliente al aprobarlo: requiere
-      // caja operativa activa de la jornada (rama DAILY — la única implementada
-      // por ahora; ver disbursement_source en migración 044).
+      // El préstamo se entrega al cliente al aprobarlo: requiere caja operativa
+      // activa de la jornada (rama DAILY — la única implementada por ahora; ver
+      // disbursement_source en migración 044).
       const activeSession = await cashSessionsQueries.lockActiveSessionForCurrentJornada(client);
       if (!activeSession)
         throw {
@@ -804,14 +888,22 @@ const approve = async (id, adminId, newInstallmentsCount) => {
           code: 'NO_ACTIVE_SESSION',
         };
 
+      // Cada parte sale del saldo de la caja en su medio.
       const totals = await cashSessionsQueries.computeSessionTotals(activeSession.id, client);
       const availableCash = computeAvailableCash(activeSession, totals);
-      const loanAmount = parseFloat(credit.total_amount);
-      if (loanAmount > availableCash) {
+      if (disbursement.cash > availableCash) {
         throw {
           status: 409,
-          message: `El monto del préstamo supera el efectivo disponible en caja ($${availableCash.toFixed(2)}).`,
+          message: `El efectivo del préstamo supera el efectivo disponible en caja ($${availableCash.toFixed(2)}).`,
           code: 'INSUFFICIENT_CASH',
+        };
+      }
+      const availableTransfer = computeExpectedTransfer(totals);
+      if (disbursement.transfer > availableTransfer) {
+        throw {
+          status: 409,
+          message: `La transferencia del préstamo supera la transferencia disponible en caja ($${availableTransfer.toFixed(2)}).`,
+          code: 'INSUFFICIENT_TRANSFER',
         };
       }
 
@@ -822,6 +914,7 @@ const approve = async (id, adminId, newInstallmentsCount) => {
         rateRecord.rate,
         installmentsCount,
         activeSession.id,
+        disbursement,
       );
       await queries.generateInstallments(
         client,

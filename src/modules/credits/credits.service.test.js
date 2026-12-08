@@ -589,6 +589,8 @@ describe('credits.service approve — egreso de préstamo (LOAN) en caja', () =>
       0.1,
       2,
       'cash-session-1',
+      // Sin desglose guardado ni enviado: todo en efectivo (#214).
+      { method: 'CASH', cash: 100000, transfer: 0, reference: null },
     );
   });
 
