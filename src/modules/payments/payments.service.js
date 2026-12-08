@@ -655,7 +655,7 @@ const _reassignToFirstOpenInstallment = async (client, payment) => {
   if (!open.length)
     throw {
       status: 409,
-      message: 'El crédito ya no tiene cuotas con saldo.',
+      message: 'La cuota ya está pagada y el crédito no tiene cuotas con saldo.',
     };
 
   const target = open[0];

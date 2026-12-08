@@ -169,7 +169,7 @@ describe('#203 — aprobar pre-cargas fuera de orden', () => {
 
     await expect(paymentsService.approve(small.id, admin.id)).rejects.toMatchObject({
       status: 409,
-      message: 'El crédito ya no tiene cuotas con saldo.',
+      message: 'La cuota ya está pagada y el crédito no tiene cuotas con saldo.',
     });
     expect((await getPayment(small.id)).status).toBe('PENDING');
   });
