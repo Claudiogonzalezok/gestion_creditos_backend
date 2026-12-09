@@ -65,6 +65,7 @@ src/
 - Al aprobar SALE: buscar tasa en `product_rates` (por `product_id + frequency + installments_count`).
 - Al aprobar LOAN: buscar tasa en `interest_rates` (por `frequency + installments_count + monto`).
 - El préstamo se entrega en efectivo, transferencia o mixto (#214): el vendedor lo declara al crear (`disbursement_*`) y el admin puede cambiarlo al aprobar. Sale de la caja del día, y cada parte se valida contra el saldo de la caja en ese medio. Sin desglose, todo en efectivo.
+- Vista previa antes de aprobar (`GET /credits/:id/approval-preview`, solo ADMIN, #216): sale de `buildLoanApprovalPlan` / `buildSaleApprovalPlan`, las mismas funciones que usa `approve()`. Si cambia el cálculo de la aprobación, la vista previa lo sigue sola.
 - La tasa se congela en `credit_products.historical_rate` e `installments.original_amount` al aprobar.
 - Stock: se descuenta al aprobar (no al crear). Unidades van `AVAILABLE → RESERVED → SOLD`.
 - `down_payment` reduce el capital financiado. La comisión es sobre el total de la venta, enganche incluido (#206).

@@ -89,6 +89,15 @@ router.post(
   controller.refinance,
 );
 
+// Vista previa del plan antes de aprobar (#216) — solo ADMIN, solo lectura
+router.get(
+  '/:id/approval-preview',
+  authorize('ADMIN'),
+  v.credits.id,
+  validate,
+  controller.approvalPreview,
+);
+
 // Cambio de plan — Etapa 1: simulación previa (solo ADMIN, solo lectura)
 router.get(
   '/:id/plan-change/simulate',

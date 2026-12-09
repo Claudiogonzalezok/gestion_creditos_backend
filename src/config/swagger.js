@@ -1595,6 +1595,26 @@ const swaggerSpec = {
       },
     },
 
+    '/credits/{id}/approval-preview': {
+      get: {
+        tags: ['Credits'],
+        summary: 'Vista previa del plan antes de aprobar (solo ADMIN, solo lectura)',
+        description:
+          'Cómo quedaría el crédito si se aprueba ahora: operación, productos (al precio con el que se cargó la venta), monto, enganche, cuotas adelantadas y cronograma (número, vencimiento, monto). Sale del mismo cálculo que la aprobación (#216).',
+        security: [{ internalAuth: [] }],
+        parameters: [
+          { name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } },
+        ],
+        responses: {
+          200: { description: 'Plan que generaría la aprobación' },
+          404: { $ref: '#/components/responses/NotFound' },
+          409: {
+            description: 'El crédito no está pendiente de aprobación o no hay tasa configurada',
+          },
+        },
+      },
+    },
+
     '/credits/{id}/approve': {
       patch: {
         tags: ['Credits'],
