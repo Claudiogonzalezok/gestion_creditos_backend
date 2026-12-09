@@ -80,3 +80,47 @@ describe('#204 — próxima visita del cliente en el detalle del crédito', () =
     expect(detail.installments.find((i) => i.id === inst.id).next_visit_date).toBeNull();
   });
 });
+
+describe('#218 — en el detalle, la visita del cliente solo va en las cuotas vencidas', () => {
+  // Crédito con las cuotas 1 y 2 vencidas y la 3 y la 4 por vencer.
+  const seedCredit = async () => {
+    const credit = await createCreditFixture();
+    const make = (number, due, status) =>
+      createInstallmentFixture({
+        credit_id: credit.id,
+        installment_number: number,
+        due_date: due,
+        original_amount: 1000,
+        amount_paid: 0,
+        status,
+      });
+    const cuotas = [
+      await make(1, daysAgo(14), 'OVERDUE'),
+      await make(2, daysAgo(7), 'OVERDUE'),
+      await make(3, daysFromNow(7), 'PENDING'),
+      await make(4, daysFromNow(14), 'PENDING'),
+    ];
+    return { credit, cuotas };
+  };
+
+  const visitsOf = async (creditId) =>
+    (await creditsQueries.findById(creditId)).installments.map((i) => i.next_visit_date);
+
+  it('programar la cuota 1 muestra la fecha en las vencidas, no en las futuras', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const { credit, cuotas } = await seedCredit();
+    const visit = daysFromNow(3);
+    await scheduleVisit(cuotas[0], admin, visit);
+
+    expect(await visitsOf(credit.id)).toEqual([visit, visit, null, null]);
+  });
+
+  it('programar la cuota 3 (no vencida) la muestra en ella y en las vencidas, no en la 4', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const { credit, cuotas } = await seedCredit();
+    const visit = daysFromNow(3);
+    await scheduleVisit(cuotas[2], admin, visit);
+
+    expect(await visitsOf(credit.id)).toEqual([visit, visit, visit, null]);
+  });
+});
