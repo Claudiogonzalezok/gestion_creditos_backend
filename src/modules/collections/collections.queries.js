@@ -97,10 +97,12 @@ const CTE_LATEST_NEXT_VISIT = `
 // =============================================================================
 // CTE customer_next_visit — visita vigente POR CLIENTE (#204)
 //
-// La visita se sigue guardando por cuota, pero la planilla la aplica al cliente
-// entero: la más reciente (created_at DESC) entre todas las cuotas de sus
-// créditos ACTIVE. Una visita futura saca de la planilla a TODAS las cuotas del
-// cliente; el día de la visita entran todas; una visita vencida vuelve a mora.
+// La visita se sigue guardando por cuota. La del cliente es la más reciente
+// (created_at DESC) entre todas las cuotas de sus créditos ACTIVE, y alcanza
+// SOLO a sus cuotas vencidas (#218): una visita futura las saca de la planilla,
+// el día de la visita entran todas y, si se pasa, vuelven a mora. Una cuota no
+// vencida sigue su vencimiento, salvo que tenga visita propia (latest_next_visit
+// de esa cuota). Ver visitDateFor.
 // Requiere latest_next_visit definido antes en el mismo WITH.
 // =============================================================================
 const CTE_CUSTOMER_NEXT_VISIT = `
@@ -116,6 +118,22 @@ const CTE_CUSTOMER_NEXT_VISIT = `
     ORDER BY cr.customer_id, lnv.created_at DESC
   )
 `;
+
+/**
+ * Expresión SQL de la visita que manda en una cuota (#218): la del cliente si la
+ * cuota está vencida a la fecha de referencia, y la propia si no lo está. Única
+ * regla para la planilla y el detalle del crédito.
+ * @param {string} dueDate - expresión del vencimiento de la cuota
+ * @param {string} refDate - expresión de la fecha de referencia (planilla u hoy)
+ * @param {string} customerVisit - alias de customer_next_visit
+ * @param {string} ownVisit - alias de latest_next_visit de la cuota
+ * @param {string} [column='next_visit_date'] - columna a elegir de la visita
+ * @returns {string}
+ */
+const visitDateFor = (dueDate, refDate, customerVisit, ownVisit, column = 'next_visit_date') =>
+  `CASE WHEN ${dueDate}::date < ${refDate}::date
+        THEN ${customerVisit}.${column}
+        ELSE ${ownVisit}.${column} END`;
 
 // =============================================================================
 // CTE latest_antecedent — construida y documentada de forma aislada
@@ -263,39 +281,46 @@ const findInstallmentsForSheet = async (collectorId, date, filter, db = pool) =>
           )
       ),
 
+      -- Visita que manda en cada cuota (#218): la del cliente si está vencida a
+      -- target_date; si no, la propia de la cuota (o ninguna).
+      candidate_visits AS (
+        SELECT c.installment_id,
+               c.due_date,
+               ${visitDateFor('c.due_date', '$2', 'cnv', 'own')} AS visit_date
+        FROM candidates c
+        LEFT JOIN customer_next_visit cnv ON cnv.customer_id = c.customer_id
+        LEFT JOIN latest_next_visit  own ON own.installment_id = c.installment_id
+      ),
+
       -- Razones de inclusión (cada una resuelve un "por qué entra")
       -- scheduled_today: visita pactada exactamente para target_date.
       scheduled_today AS (
-        SELECT c.installment_id
-        FROM candidates c
-        JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
-        WHERE lnv.next_visit_date::date = $2::date
+        SELECT v.installment_id
+        FROM candidate_visits v
+        WHERE v.visit_date::date = $2::date
       ),
       -- due_today: vence hoy y NO hay agenda futura (regla 1).
       due_today AS (
-        SELECT c.installment_id
-        FROM candidates c
-        LEFT JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
-        WHERE c.due_date::date = $2::date
-          AND (lnv.next_visit_date IS NULL OR lnv.next_visit_date::date <= $2::date)
+        SELECT v.installment_id
+        FROM candidate_visits v
+        WHERE v.due_date::date = $2::date
+          AND (v.visit_date IS NULL OR v.visit_date::date <= $2::date)
       ),
       -- overdue: vencida y sin agenda futura (incluye visita hoy o vencida).
       overdue AS (
-        SELECT c.installment_id
-        FROM candidates c
-        LEFT JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
-        WHERE c.due_date::date < $2::date
-          AND (lnv.next_visit_date IS NULL OR lnv.next_visit_date::date <= $2::date)
+        SELECT v.installment_id
+        FROM candidate_visits v
+        WHERE v.due_date::date < $2::date
+          AND (v.visit_date IS NULL OR v.visit_date::date <= $2::date)
       ),
       -- overdue_unscheduled: vencida sin agenda vigente (regla 2).
       -- Subconjunto de overdue que excluye visita = target_date (esa la trae
       -- scheduled_today). Usado por filter_today.
       overdue_unscheduled AS (
-        SELECT c.installment_id
-        FROM candidates c
-        LEFT JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
-        WHERE c.due_date::date < $2::date
-          AND (lnv.next_visit_date IS NULL OR lnv.next_visit_date::date < $2::date)
+        SELECT v.installment_id
+        FROM candidate_visits v
+        WHERE v.due_date::date < $2::date
+          AND (v.visit_date IS NULL OR v.visit_date::date < $2::date)
       ),
       -- visit_lapsed: visita agendada que YA venció (next_visit_date < target),
       -- para CUALQUIER vencimiento. Cubre el caso borde de una cuota que todavía
@@ -304,10 +329,9 @@ const findInstallmentsForSheet = async (collectorId, date, filter, db = pool) =>
       -- que sin esto quedaría fuera del Trabajo Diario. Una visita vencida volvió
       -- a mora (regla 2) → reason OVERDUE.
       visit_lapsed AS (
-        SELECT c.installment_id
-        FROM candidates c
-        JOIN customer_next_visit lnv ON lnv.customer_id = c.customer_id
-        WHERE lnv.next_visit_date::date < $2::date
+        SELECT v.installment_id
+        FROM candidate_visits v
+        WHERE v.visit_date::date < $2::date
       ),
 
       -- Composición por filter — incl_prio define qué razón gana en caso de
@@ -390,7 +414,7 @@ const findInstallmentsForSheet = async (collectorId, date, filter, db = pool) =>
        cu.phone              AS customer_phone,
        cu.address            AS customer_address,
        cu.dni                AS customer_dni,
-       lnv.next_visit_date,
+       cv.visit_date         AS next_visit_date,
        s.reason              AS inclusion_reason,
        s.op_priority,
        CASE
@@ -412,7 +436,7 @@ const findInstallmentsForSheet = async (collectorId, date, filter, db = pool) =>
      JOIN installments i ON i.id = s.installment_id
      JOIN credits   c  ON c.id  = i.credit_id
      JOIN customers cu ON cu.id = c.customer_id
-     LEFT JOIN customer_next_visit lnv ON lnv.customer_id = cu.id
+     JOIN candidate_visits cv ON cv.installment_id = i.id
      LEFT JOIN latest_antecedent la  ON la.installment_id  = i.id
      -- Agrupación operativa: alfabético por cliente, luego por crédito, luego
      -- por número de cuota. El cobrador resuelve un cliente UNA vez con todas
@@ -1113,6 +1137,7 @@ const recalcManagementStatusForActiveTodaySheet = async (collectorId, installmen
 module.exports = {
   CTE_LATEST_NEXT_VISIT,
   CTE_CUSTOMER_NEXT_VISIT,
+  visitDateFor,
   collapseToOldestPerCredit,
   findInstallmentsForSheet,
   create,

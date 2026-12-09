@@ -448,7 +448,10 @@ describe('J — Reglas de inclusión en planilla', () => {
         for (const inst of insts) {
           const row = rows.find((r) => r.installment_id === inst.id);
           expect(row).toBeDefined();
-          expect(row.inclusion_reason).toBe('SCHEDULED_VISIT');
+          // En "vencidas + hoy" la razón de una vencida es OVERDUE (regla 5); la
+          // visita de hoy la pone primera en el recorrido (op_priority 1).
+          if (filter === 'TODAY') expect(row.inclusion_reason).toBe('SCHEDULED_VISIT');
+          expect(row.op_priority).toBe(1);
         }
         expect(includes(rows, future.id)).toBe(false);
       }
