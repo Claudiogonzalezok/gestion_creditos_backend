@@ -785,19 +785,6 @@ const simulate = async ({
 };
 
 /**
- * Aprueba un crédito pendiente y congela sus condiciones históricas.
- * Para SALE toma product_rates por producto y registra enganches sin afectar la comisión.
- * El adelanto de cuotas posterior se procesa exclusivamente desde el módulo de cobros.
- * @param {string} id - ID del crédito.
- * @param {string} adminId - Admin que aprueba la operación.
- * @param {number} [newInstallmentsCount] - Nueva cantidad de cuotas opcional.
- * @param {object} [disbursementChange] - Solo LOAN (#214): desglose con el que el admin
- *   reemplaza el declarado (disbursement_cash, disbursement_transfer, disbursement_method,
- *   disbursement_transfer_reference). Sin él se entrega como lo declaró el vendedor. Con
- *   solo el comprobante, se mantiene el desglose declarado y se corrige el comprobante.
- * @returns {Promise<object>} Crédito aprobado con su estado actualizado.
- */
-/**
  * Plan de un préstamo al aprobarlo: tasa por frecuencia, cuotas y monto, monto
  * de la cuota y vencimientos. Única fuente del cálculo: lo usan approve() y la
  * vista previa (#216), así lo que se ve antes de aprobar es lo que se genera.
@@ -895,6 +882,21 @@ const buildSaleApprovalPlan = async (credit, creditUnits, installmentsCount) => 
 };
 
 /**
+ * Corta si alguna unidad de la venta ya no está reservada para el crédito.
+ * Lo usan approve() y la vista previa (#216), con el mismo mensaje.
+ * @param {Array<object>} creditUnits - unidades de la venta (findCreditUnits)
+ */
+const assertUnitsReserved = (creditUnits) => {
+  for (const u of creditUnits) {
+    if (u.unit_status !== 'RESERVED')
+      throw {
+        status: 409,
+        message: `La unidad del producto "${u.title}" ya no está disponible (estado: ${u.unit_status}).`,
+      };
+  }
+};
+
+/**
  * Productos de la venta para la vista previa: uno por producto, con el total
  * de sus unidades al precio con el que se cargó la venta.
  * @param {Array<object>} creditUnits - unidades de la venta (findCreditUnits)
@@ -967,6 +969,7 @@ const getApprovalPreview = async (id) => {
   const creditUnits = await queries.findCreditUnits(id);
   if (!creditUnits.length)
     throw { status: 409, message: 'El crédito no tiene unidades asociadas.' };
+  assertUnitsReserved(creditUnits);
   const products = previewProducts(creditUnits);
 
   // Contado: una sola cuota por el total, cobrada en el acto.
@@ -983,6 +986,9 @@ const getApprovalPreview = async (id) => {
   const prepaid = Math.min(parseInt(credit.prepaid_installments || 0), count);
   let schedule = dueDates.map((d, i) => row(i, toApiDate(d), amount));
   if (prepaid > 0) {
+    // Misma base que approve() le pasa a shiftInstallmentDates: first_payment_date
+    // tal como está guardada (sin regla de día hábil), o hoy si ya pasó o no hay
+    // (GREATEST ignora el NULL).
     const firstPayment = credit.first_payment_date;
     const shiftBase = firstPayment && firstPayment > today ? firstPayment : today;
     const shifted = getDueDatesFromFirstPayment(
@@ -1007,6 +1013,19 @@ const getApprovalPreview = async (id) => {
   );
 };
 
+/**
+ * Aprueba un crédito pendiente y congela sus condiciones históricas.
+ * Para SALE toma product_rates por producto y registra enganches sin afectar la comisión.
+ * El adelanto de cuotas posterior se procesa exclusivamente desde el módulo de cobros.
+ * @param {string} id - ID del crédito.
+ * @param {string} adminId - Admin que aprueba la operación.
+ * @param {number} [newInstallmentsCount] - Nueva cantidad de cuotas opcional.
+ * @param {object} [disbursementChange] - Solo LOAN (#214): desglose con el que el admin
+ *   reemplaza el declarado (disbursement_cash, disbursement_transfer, disbursement_method,
+ *   disbursement_transfer_reference). Sin él se entrega como lo declaró el vendedor. Con
+ *   solo el comprobante, se mantiene el desglose declarado y se corrige el comprobante.
+ * @returns {Promise<object>} Crédito aprobado con su estado actualizado.
+ */
 const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {}) => {
   const credit = await queries.findById(id);
   if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
@@ -1127,13 +1146,7 @@ const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {
     const creditUnits = await queries.findCreditUnits(id);
     if (!creditUnits.length)
       throw { status: 409, message: 'El crédito no tiene unidades asociadas.' };
-    for (const u of creditUnits) {
-      if (u.unit_status !== 'RESERVED')
-        throw {
-          status: 409,
-          message: `La unidad del producto "${u.title}" ya no está disponible (estado: ${u.unit_status}).`,
-        };
-    }
+    assertUnitsReserved(creditUnits);
 
     const totalBase = parseFloat(credit.total_amount);
     // Split declarado al crear (guardado en prepaid_installments_*). Se valida
@@ -1218,13 +1231,7 @@ const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {
   if (!creditUnits.length)
     throw { status: 409, message: 'El crédito no tiene unidades asociadas.' };
 
-  for (const u of creditUnits) {
-    if (u.unit_status !== 'RESERVED')
-      throw {
-        status: 409,
-        message: `La unidad del producto "${u.title}" ya no está disponible (estado: ${u.unit_status}).`,
-      };
-  }
+  assertUnitsReserved(creditUnits);
 
   const { downPayment, productGroups, totalInstallment, dueDates } = await buildSaleApprovalPlan(
     credit,
