@@ -63,7 +63,8 @@ const createLoan = async (seller, firstPaymentDate = FIRST_PAYMENT) => {
  * Venta PENDING_APPROVAL de una unidad de PRICE con tasa propia del producto
  * para 10 cuotas mensuales.
  * @param {object} seller - usuario vendedor
- * @param {object} [extra] - down_payment, prepaid_installments, prepaid_cash, payment_condition
+ * @param {object} [extra] - down_payment, prepaid_installments, prepaid_cash, payment_condition,
+ *   first_payment_date (null = crédito viejo, sin fecha de primer pago)
  * @returns {Promise<{creditId: string, variantId: string, title: string}>}
  */
 const createSale = async (seller, extra = {}) => {
@@ -110,7 +111,7 @@ const createSale = async (seller, extra = {}) => {
       cash || extra.prepaid_cash ? 'CASH' : null,
       cash ? PRICE : (extra.prepaid_cash ?? 0),
       extra.prepaid_installments ?? 0,
-      FIRST_PAYMENT,
+      extra.first_payment_date === undefined ? FIRST_PAYMENT : extra.first_payment_date,
     ],
   );
   await pool.query(
@@ -230,6 +231,52 @@ describe('#216 — vista previa del plan antes de aprobar', () => {
 
       await creditsService.approve(creditId, admin.id);
       expect(preview.schedule).toEqual(await generatedSchedule(creditId));
+    });
+
+    it('con cuotas adelantadas en un crédito viejo (sin fecha de primer pago): coincide con la aprobación', async () => {
+      const { creditId } = await createSale(seller, {
+        prepaid_installments: 2,
+        prepaid_cash: 30000,
+        first_payment_date: null,
+      });
+
+      const preview = await previewOf(creditId);
+      await creditsService.approve(creditId, admin.id);
+
+      expect(preview.schedule).toEqual(await generatedSchedule(creditId));
+    });
+
+    it('con cuotas adelantadas y primer pago en domingo: coincide con la aprobación', async () => {
+      const { creditId } = await createSale(seller, {
+        prepaid_installments: 2,
+        prepaid_cash: 30000,
+        first_payment_date: '2027-02-28', // domingo
+      });
+
+      const preview = await previewOf(creditId);
+      await creditsService.approve(creditId, admin.id);
+
+      expect(preview.schedule).toEqual(await generatedSchedule(creditId));
+    });
+
+    it('si una unidad ya no está reservada avisa lo mismo que la aprobación (409)', async () => {
+      const { creditId } = await createSale(seller);
+      await pool.query(
+        `UPDATE product_units SET status = 'SOLD'
+          WHERE id = (SELECT product_unit_id FROM credit_products WHERE credit_id = $1)`,
+        [creditId],
+      );
+
+      const res = await request(app)
+        .get(`/api/credits/${creditId}/approval-preview`)
+        .set(auth(admin));
+
+      expect(res.status).toBe(409);
+      expect(res.body.message).toMatch(/ya no está disponible/);
+      await expect(creditsService.approve(creditId, admin.id)).rejects.toMatchObject({
+        status: 409,
+        message: res.body.message,
+      });
     });
 
     it('de contado: un solo pago por el precio, hoy', async () => {
