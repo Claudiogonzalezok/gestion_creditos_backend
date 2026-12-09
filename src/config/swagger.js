@@ -1551,6 +1551,28 @@ const swaggerSpec = {
                   },
                   prepaid_installments_method: { $ref: '#/components/schemas/PaymentMethod' },
                   prepaid_installments_transfer_reference: { type: 'string', maxLength: 100 },
+                  disbursement_method: {
+                    type: 'string',
+                    enum: ['CASH', 'TRANSFER', 'MIXED'],
+                    description:
+                      'Solo LOAN (#214): medio de entrega del préstamo. Sin montos, CASH o TRANSFER llevan todo el monto. Sin nada, todo en efectivo',
+                  },
+                  disbursement_cash: {
+                    type: 'number',
+                    minimum: 0,
+                    description: 'Solo LOAN: parte entregada en efectivo',
+                  },
+                  disbursement_transfer: {
+                    type: 'number',
+                    minimum: 0,
+                    description:
+                      'Solo LOAN: parte entregada por transferencia. Efectivo + transferencia = monto del préstamo',
+                  },
+                  disbursement_transfer_reference: {
+                    type: 'string',
+                    maxLength: 100,
+                    description: 'Solo LOAN: comprobante de la transferencia (opcional)',
+                  },
                   notes: { type: 'string', maxLength: 500 },
                 },
               },
@@ -1586,7 +1608,33 @@ const swaggerSpec = {
             'application/json': {
               schema: {
                 type: 'object',
-                properties: { installments_count: { type: 'integer', minimum: 1, maximum: 120 } },
+                description:
+                  'En un préstamo, el desglose de la entrega es opcional: si se manda, reemplaza el que declaró el vendedor (#214). Cada medio sale del saldo de la caja del día en ese medio (409 INSUFFICIENT_CASH / INSUFFICIENT_TRANSFER).',
+                properties: {
+                  installments_count: { type: 'integer', minimum: 1, maximum: 120 },
+                  disbursement_method: {
+                    type: 'string',
+                    enum: ['CASH', 'TRANSFER', 'MIXED'],
+                    description:
+                      'Solo LOAN (#214): medio de entrega del préstamo. Sin montos, CASH o TRANSFER llevan todo el monto. Sin nada, todo en efectivo',
+                  },
+                  disbursement_cash: {
+                    type: 'number',
+                    minimum: 0,
+                    description: 'Solo LOAN: parte entregada en efectivo',
+                  },
+                  disbursement_transfer: {
+                    type: 'number',
+                    minimum: 0,
+                    description:
+                      'Solo LOAN: parte entregada por transferencia. Efectivo + transferencia = monto del préstamo',
+                  },
+                  disbursement_transfer_reference: {
+                    type: 'string',
+                    maxLength: 100,
+                    description: 'Solo LOAN: comprobante de la transferencia (opcional)',
+                  },
+                },
               },
             },
           },

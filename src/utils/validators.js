@@ -285,6 +285,51 @@ const products = {
 };
 
 // ── CREDITS ───────────────────────────────────────────────────
+/**
+ * Desglose del préstamo entregado (#214). En el alta lo declara el vendedor y
+ * al aprobar el admin puede reemplazarlo. Que sume el monto lo valida el servicio.
+ * @returns {Array} Reglas de express-validator.
+ */
+const loanDisbursementRules = () => [
+  body('disbursement_cash')
+    .optional({ nullable: true })
+    .custom((val) => {
+      const n = parseFloat(val);
+      if (isNaN(n) || n < 0)
+        throw new Error('El efectivo del préstamo debe ser un número mayor o igual a 0.');
+      return true;
+    }),
+  body('disbursement_transfer')
+    .optional({ nullable: true })
+    .custom((val) => {
+      const n = parseFloat(val);
+      if (isNaN(n) || n < 0)
+        throw new Error('La transferencia del préstamo debe ser un número mayor o igual a 0.');
+      return true;
+    }),
+  body('disbursement_method')
+    .optional({ nullable: true })
+    .isIn(['CASH', 'TRANSFER', 'MIXED'])
+    .withMessage('El medio de entrega del préstamo debe ser CASH, TRANSFER o MIXED.'),
+  body('disbursement_transfer_reference')
+    .optional({ nullable: true, checkFalsy: true })
+    .trim()
+    .isLength({ max: 100 })
+    .withMessage('La referencia de la transferencia no puede superar los 100 caracteres.'),
+  // Aprobar puede llegar sin body (req.body undefined): sin desglose no hay nada que chequear.
+  body().custom((b = {}) => {
+    if (
+      b.disbursement_method === 'MIXED' &&
+      b.disbursement_cash == null &&
+      b.disbursement_transfer == null
+    )
+      throw new Error(
+        'Para entregar el préstamo en forma mixta indicá el efectivo y la transferencia.',
+      );
+    return true;
+  }),
+];
+
 const credits = {
   create: [
     isUUID('customer_id', 'El cliente'),
@@ -431,8 +476,16 @@ const credits = {
       .trim()
       .isLength({ max: 500 })
       .withMessage('Las notas no pueden superar los 500 caracteres.'),
+    ...loanDisbursementRules(),
     body().custom((b) => {
       const has = (v) => v !== undefined && v !== null && String(v).trim() !== '';
+
+      // El desglose de la entrega es solo del préstamo (#214).
+      if (
+        b.type !== 'LOAN' &&
+        ['disbursement_cash', 'disbursement_transfer', 'disbursement_method'].some((k) => has(b[k]))
+      )
+        throw new Error('El medio de entrega solo aplica a préstamos (LOAN).');
 
       // ── Venta de contado ──────────────────────────────────────
       // Solo aplica a SALE y exige el pago del total (efectivo y/o
@@ -569,6 +622,8 @@ const credits = {
       .optional()
       .isInt({ min: 1, max: 120 })
       .withMessage('La cantidad de cuotas debe ser entre 1 y 120.'),
+    // Solo LOAN: el admin puede cambiar cómo se entrega (#214).
+    ...loanDisbursementRules(),
   ],
   reject: [
     isUUIDParam('id', 'El ID de crédito'),
