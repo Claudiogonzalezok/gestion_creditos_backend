@@ -1,4 +1,4 @@
-const service  = require('./collectionAttempts.service');
+const service = require('./collectionAttempts.service');
 const { parsePagination, sendList } = require('../../utils/pagination');
 const response = require('../../utils/response');
 
@@ -19,8 +19,16 @@ const getAll = async (req, res) => {
   try {
     const { collector_id, installment_id } = req.query;
     const pagination = parsePagination(req.query);
-    return sendList(res, await service.getAll({ collectorId: collector_id, installmentId: installment_id, pagination }, req.user));
-  } catch (err) { return response.serverError(res, err); }
+    return sendList(
+      res,
+      await service.getAll(
+        { collectorId: collector_id, installmentId: installment_id, pagination },
+        req.user,
+      ),
+    );
+  } catch (err) {
+    return response.serverError(res, err);
+  }
 };
 
 const getById = async (req, res) => {
@@ -45,4 +53,14 @@ const voidAttempt = async (req, res) => {
   }
 };
 
-module.exports = { create, getAll, getById, voidAttempt };
+const getVisitCoverage = async (req, res) => {
+  try {
+    return response.success(res, await service.getVisitCoverage(req.query, req.user));
+  } catch (err) {
+    if (err.status === 403) return response.forbidden(res, err.message);
+    if (err.status === 404) return response.notFound(res, err.message);
+    return response.serverError(res, err);
+  }
+};
+
+module.exports = { create, getAll, getById, voidAttempt, getVisitCoverage };
