@@ -9,8 +9,9 @@ const {
   createCreditFixture,
   createInstallmentFixture,
   createUserFixture,
+  createPendingPaymentFixture,
 } = require('./helpers/fixtures');
-const { daysAgo, daysFromNow } = require('./helpers/dates');
+const { today, daysAgo, daysFromNow } = require('./helpers/dates');
 const creditsQueries = require('../../src/modules/credits/credits.queries');
 
 setupTestSuite();
@@ -122,5 +123,58 @@ describe('#218 — en el detalle, la visita del cliente solo va en las cuotas ve
     await scheduleVisit(cuotas[2], admin, visit);
 
     expect(await visitsOf(credit.id)).toEqual([visit, visit, visit, null]);
+  });
+
+  it('una cuota vencida con pre-carga pendiente no toma la visita programada en otra cuota', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const { credit, cuotas } = await seedCredit();
+    await createPendingPaymentFixture({ installment_id: cuotas[0].id, amount_received: 1000 });
+    const visit = daysFromNow(3);
+    await scheduleVisit(cuotas[1], admin, visit);
+
+    expect(await visitsOf(credit.id)).toEqual([null, visit, null, null]);
+  });
+
+  it('la cuota con pre-carga conserva la visita de su cobro parcial; las otras vencidas la toman', async () => {
+    const { credit, cuotas } = await seedCredit();
+    const partialVisit = daysFromNow(2);
+    await createPendingPaymentFixture({
+      installment_id: cuotas[0].id,
+      amount_received: 300,
+      next_visit_date: partialVisit,
+    });
+
+    expect(await visitsOf(credit.id)).toEqual([partialVisit, partialVisit, null, null]);
+
+    // Una visita posterior en otra cuota no cambia la de la cuota con pre-carga.
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const later = daysFromNow(6);
+    await pool.query(
+      `INSERT INTO collection_attempts
+         (installment_id, collector_id, created_by, attempt_type, next_visit_date, notes, created_at)
+       VALUES ($1, $2, $2, 'SCHEDULED_VISIT', $3, 'reprogramada', NOW() + INTERVAL '1 minute')`,
+      [cuotas[1].id, admin.id, later],
+    );
+    expect(await visitsOf(credit.id)).toEqual([partialVisit, later, null, null]);
+  });
+
+  it('una cuota que vence hoy muestra la visita del cliente', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const credit = await createCreditFixture();
+    const make = (number, due, status) =>
+      createInstallmentFixture({
+        credit_id: credit.id,
+        installment_number: number,
+        due_date: due,
+        original_amount: 1000,
+        amount_paid: 0,
+        status,
+      });
+    const overdue = await make(1, daysAgo(7), 'OVERDUE');
+    await make(2, today(), 'PENDING');
+    const visit = daysFromNow(3);
+    await scheduleVisit(overdue, admin, visit);
+
+    expect(await visitsOf(credit.id)).toEqual([visit, visit]);
   });
 });
