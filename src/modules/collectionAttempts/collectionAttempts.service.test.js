@@ -9,6 +9,7 @@ jest.mock('./collectionAttempts.queries', () => ({
   countVisitCoverage: jest.fn(),
 }));
 jest.mock('../collections/collections.queries', () => ({
+  pendingCoversBalance: jest.fn(() => 'FALSE'),
   updateManagementStatusForActiveTodaySheet: jest.fn(),
   recalcManagementStatusForActiveTodaySheet: jest.fn(),
 }));

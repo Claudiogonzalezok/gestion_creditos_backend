@@ -1,4 +1,5 @@
 const pool = require('../../config/db');
+const { pendingCoversBalance } = require('../collections/collections.queries');
 const { runListQuery } = require('../../utils/pagination');
 
 /**
@@ -159,7 +160,8 @@ const findCoverageOwner = async (installmentId) => {
 };
 
 /**
- * Cuenta las otras cuotas VENCIDAS del cliente (antes de hoy) que toman la fecha
+ * Cuenta las otras cuotas VENCIDAS del cliente (hasta hoy, incluida la que vence
+ * hoy: la visita del cliente también la cubre, #219) que toman la fecha
  * de una visita (#222): con saldo, de créditos ACTIVE y cuyas pre-cargas PENDING
  * no cubren todo el saldo (esas conservan su propia visita; una pre-carga
  * parcial deja la cuota debiendo y sí cuenta). Las que todavía no vencen no se
@@ -182,12 +184,8 @@ const countVisitCoverage = async (installmentId, visitDate) => {
        AND i.id <> target.id
        AND i.status IN ('PENDING','PARTIAL','OVERDUE')
        AND (i.amount_due - i.amount_paid) > 0
-       AND i.due_date::date < CURRENT_DATE
-       AND (SELECT COALESCE(SUM(p.amount_received), 0)
-              FROM payments p
-             WHERE p.installment_id = i.id
-               AND p.status = 'PENDING'
-               AND p.is_reversal = FALSE) < (i.amount_due - i.amount_paid)`,
+       AND i.due_date::date <= CURRENT_DATE
+       AND NOT ${pendingCoversBalance('i')}`,
     [installmentId, visitDate],
   );
   return r.rows[0];

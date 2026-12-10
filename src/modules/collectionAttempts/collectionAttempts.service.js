@@ -32,11 +32,7 @@ const create = async (data, requestingUser) => {
     `SELECT i.id, i.status AS installment_status,
             c.id AS credit_id, c.status AS credit_status,
             cu.assigned_collector_id,
-            (SELECT COALESCE(SUM(p.amount_received), 0)
-               FROM payments p
-              WHERE p.installment_id = i.id
-                AND p.status = 'PENDING'
-                AND p.is_reversal = FALSE) >= (i.amount_due - i.amount_paid) AS pending_covers_balance,
+            ${collectionsQueries.pendingCoversBalance('i')} AS pending_covers_balance,
             to_char(CURRENT_DATE, 'YYYY-MM-DD') AS today_date,
             to_char(CURRENT_DATE + 1, 'YYYY-MM-DD') AS tomorrow_date
      FROM installments i

@@ -3,16 +3,13 @@ const {
   CTE_LATEST_NEXT_VISIT,
   CTE_CUSTOMER_NEXT_VISIT,
   visitDateFor,
+  pendingCoversBalance,
 } = require('../collections/collections.queries');
 
 // Las pre-cargas PENDING de la cuota cubren todo su saldo (#218): su cobro ya
 // está en camino y conserva su propia visita. Con una pre-carga parcial la cuota
 // sigue debiendo y recibe la visita del cliente como cualquier otra.
-const PENDING_PRELOAD = `(SELECT COALESCE(SUM(ppl.amount_received), 0)
-                            FROM payments ppl
-                           WHERE ppl.installment_id = i.id
-                             AND ppl.status = 'PENDING'
-                             AND ppl.is_reversal = FALSE) >= (i.amount_due - i.amount_paid)`;
+const PENDING_PRELOAD = pendingCoversBalance('i');
 
 /**
  * Lista créditos con filtros opcionales, incluyendo datos del cliente y creador.
