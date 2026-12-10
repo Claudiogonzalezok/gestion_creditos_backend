@@ -257,11 +257,11 @@ describe('collectionAttempts.create — compat flujo cobrador (NO_PAYMENT)', () 
   });
 });
 
-describe('collectionAttempts.create — visita con pre-carga pendiente (#220)', () => {
+describe('collectionAttempts.create — visita con pre-carga pendiente total (#220)', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('rechaza con 409 si la cuota tiene una pre-carga PENDING y no registra nada', async () => {
-    mockInstallment({ has_pending_payment: true });
+    mockInstallment({ pending_covers_balance: true });
     await expect(
       service.create(
         {

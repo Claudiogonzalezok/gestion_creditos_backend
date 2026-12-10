@@ -1,6 +1,7 @@
 // #220 — no se puede programar una visita (SCHEDULED_VISIT) sobre una cuota
-// con una pre-carga de cobro PENDING. Cuando la pre-carga se aprueba o se
-// rechaza, la cuota vuelve a admitir la visita.
+// cuya pre-carga de cobro PENDING cubre todo su saldo. Con una pre-carga
+// parcial la cuota sigue debiendo y la visita se puede programar o cambiar.
+// Cuando la pre-carga se aprueba o se rechaza, la cuota vuelve a admitirla.
 
 const { pool, setupTestSuite } = require('./helpers/db');
 const {
@@ -46,10 +47,10 @@ const countVisits = async (inst) => {
 };
 
 describe('#220 — visita sobre una cuota con pre-carga pendiente', () => {
-  it('el admin no puede programarla mientras la pre-carga está PENDING', async () => {
+  it('el admin no puede programarla mientras una pre-carga PENDING cubre todo el saldo', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
     const inst = await overdueInstallment();
-    await createPendingPaymentFixture({ installment_id: inst.id });
+    await createPendingPaymentFixture({ installment_id: inst.id, amount_received: 1000 });
 
     await expect(schedule(inst, admin)).rejects.toMatchObject({ status: 409 });
     expect(await countVisits(inst)).toBe(0);
@@ -58,15 +59,37 @@ describe('#220 — visita sobre una cuota con pre-carga pendiente', () => {
   it('el vendedor tampoco puede', async () => {
     const seller = await createUserFixture({ role: 'SELLER' });
     const inst = await overdueInstallment();
-    await createPendingPaymentFixture({ installment_id: inst.id });
+    await createPendingPaymentFixture({ installment_id: inst.id, amount_received: 1000 });
 
     await expect(schedule(inst, seller)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('dos pre-cargas parciales que juntas cubren el saldo también bloquean', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const inst = await overdueInstallment();
+    await createPendingPaymentFixture({ installment_id: inst.id, amount_received: 600 });
+    await createPendingPaymentFixture({ installment_id: inst.id, amount_received: 400 });
+
+    await expect(schedule(inst, admin)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('con una pre-carga parcial se puede programar (la cuota sigue debiendo)', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const inst = await overdueInstallment();
+    await createPendingPaymentFixture({ installment_id: inst.id, amount_received: 300 });
+
+    await schedule(inst, admin);
+    expect(await countVisits(inst)).toBe(1);
   });
 
   it('con la pre-carga rechazada se puede programar', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
     const inst = await overdueInstallment();
-    await createPendingPaymentFixture({ installment_id: inst.id, status: 'REJECTED' });
+    await createPendingPaymentFixture({
+      installment_id: inst.id,
+      amount_received: 1000,
+      status: 'REJECTED',
+    });
 
     await schedule(inst, admin);
     expect(await countVisits(inst)).toBe(1);
@@ -83,7 +106,7 @@ describe('#220 — visita sobre una cuota con pre-carga pendiente', () => {
       amount_paid: 0,
       status: 'PENDING',
     });
-    await createPendingPaymentFixture({ installment_id: other.id });
+    await createPendingPaymentFixture({ installment_id: other.id, amount_received: 1000 });
 
     await schedule(inst, admin);
     expect(await countVisits(inst)).toBe(1);
