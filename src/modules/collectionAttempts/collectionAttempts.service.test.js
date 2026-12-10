@@ -3,8 +3,13 @@
 // (NO_PAYMENT/NOT_FOUND), que debe seguir disparando el hook de planilla.
 
 jest.mock('../../config/db', () => ({ query: jest.fn() }));
-jest.mock('./collectionAttempts.queries', () => ({ create: jest.fn() }));
+jest.mock('./collectionAttempts.queries', () => ({
+  create: jest.fn(),
+  findCoverageOwner: jest.fn(),
+  countVisitCoverage: jest.fn(),
+}));
 jest.mock('../collections/collections.queries', () => ({
+  pendingCoversBalance: jest.fn(() => 'FALSE'),
   updateManagementStatusForActiveTodaySheet: jest.fn(),
   recalcManagementStatusForActiveTodaySheet: jest.fn(),
 }));
@@ -274,5 +279,49 @@ describe('collectionAttempts.create — visita con pre-carga pendiente total (#2
       ),
     ).rejects.toMatchObject({ status: 409 });
     expect(queries.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('collectionAttempts.getVisitCoverage (#222)', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  const COUNTS = {
+    visit_date: '2026-06-30',
+    overdue_installments: 2,
+    credits_count: 2,
+  };
+
+  it('404 si la cuota no existe', async () => {
+    queries.findCoverageOwner.mockResolvedValueOnce(null);
+    await expect(
+      service.getVisitCoverage({ installment_id: 'x', date: '2026-06-30' }, ADMIN),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(queries.countVisitCoverage).not.toHaveBeenCalled();
+  });
+
+  it('403 si el cobrador consulta un cliente de otra cartera', async () => {
+    queries.findCoverageOwner.mockResolvedValueOnce({ assigned_collector_id: 'otro' });
+    await expect(
+      service.getVisitCoverage({ installment_id: 'inst-1', date: '2026-06-30' }, COLLECTOR),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('el cobrador consulta su cartera', async () => {
+    queries.findCoverageOwner.mockResolvedValueOnce({ assigned_collector_id: 'col-1' });
+    queries.countVisitCoverage.mockResolvedValueOnce(COUNTS);
+    await expect(
+      service.getVisitCoverage({ installment_id: 'inst-1', date: '2026-06-30' }, COLLECTOR),
+    ).resolves.toEqual(COUNTS);
+    expect(queries.countVisitCoverage).toHaveBeenCalledWith('inst-1', '2026-06-30');
+  });
+
+  it('admin, vendedor y mixto consultan cualquier cliente', async () => {
+    for (const user of [ADMIN, SELLER, SELLER_COLLECTOR]) {
+      queries.findCoverageOwner.mockResolvedValueOnce({ assigned_collector_id: 'otro' });
+      queries.countVisitCoverage.mockResolvedValueOnce(COUNTS);
+      await expect(
+        service.getVisitCoverage({ installment_id: 'inst-1', date: '2026-06-30' }, user),
+      ).resolves.toEqual(COUNTS);
+    }
   });
 });

@@ -32,11 +32,7 @@ const create = async (data, requestingUser) => {
     `SELECT i.id, i.status AS installment_status,
             c.id AS credit_id, c.status AS credit_status,
             cu.assigned_collector_id,
-            (SELECT COALESCE(SUM(p.amount_received), 0)
-               FROM payments p
-              WHERE p.installment_id = i.id
-                AND p.status = 'PENDING'
-                AND p.is_reversal = FALSE) >= (i.amount_due - i.amount_paid) AS pending_covers_balance,
+            ${collectionsQueries.pendingCoversBalance('i')} AS pending_covers_balance,
             to_char(CURRENT_DATE, 'YYYY-MM-DD') AS today_date,
             to_char(CURRENT_DATE + 1, 'YYYY-MM-DD') AS tomorrow_date
      FROM installments i
@@ -232,4 +228,24 @@ const voidAttempt = async (id, requestingUser) => {
   return queries.findById(id);
 };
 
-module.exports = { create, getAll, getById, voidAttempt };
+/**
+ * Aviso al cargar una visita (#222): cuántas otras cuotas vencidas del cliente
+ * toman la fecha de la visita. Es informativo, no bloquea nada. El cobrador puro
+ * solo consulta su cartera; admin, vendedor y mixto, cualquier cliente (pueden
+ * programar visitas a cualquiera).
+ * @param {{installment_id: string, date: string}} params
+ * @param {object} requestingUser
+ * @returns {Promise<object>} visit_date, overdue_installments, credits_count
+ */
+const getVisitCoverage = async ({ installment_id: installmentId, date }, requestingUser) => {
+  const owner = await queries.findCoverageOwner(installmentId);
+  if (!owner) throw { status: 404, message: 'Cuota no encontrada.' };
+  if (requestingUser.role === 'COLLECTOR' && owner.assigned_collector_id !== requestingUser.id)
+    throw {
+      status: 403,
+      message: 'No tenés acceso a esta cuota. El cliente no está asignado a tu cartera.',
+    };
+  return queries.countVisitCoverage(installmentId, date);
+};
+
+module.exports = { create, getAll, getById, voidAttempt, getVisitCoverage };

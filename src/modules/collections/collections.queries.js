@@ -122,6 +122,22 @@ const CTE_CUSTOMER_NEXT_VISIT = `
 `;
 
 /**
+ * Expresión SQL booleana: las pre-cargas PENDING de la cuota cubren todo su saldo
+ * (#218, #220, #222). amount_due ya incluye la mora. Con una pre-carga parcial la
+ * cuota sigue debiendo. Única definición: la usan el detalle del crédito (la
+ * cuota conserva su propia visita), el bloqueo de la visita programada y el
+ * aviso de cobertura de una visita.
+ * @param {string} [alias='i'] - alias de installments en la consulta
+ * @returns {string}
+ */
+const pendingCoversBalance = (alias = 'i') =>
+  `((SELECT COALESCE(SUM(pcb.amount_received), 0)
+       FROM payments pcb
+      WHERE pcb.installment_id = ${alias}.id
+        AND pcb.status = 'PENDING'
+        AND pcb.is_reversal = FALSE) >= (${alias}.amount_due - ${alias}.amount_paid))`;
+
+/**
  * Expresión SQL de la visita que manda en una cuota (#218): la del cliente si la
  * cuota vence a la fecha de referencia o antes (vencida, o vence ese día: lo que
  * vence mientras hay una visita programada espera esa visita), y la propia si
@@ -1154,6 +1170,7 @@ module.exports = {
   CTE_LATEST_NEXT_VISIT,
   CTE_CUSTOMER_NEXT_VISIT,
   visitDateFor,
+  pendingCoversBalance,
   collapseToOldestPerCredit,
   findInstallmentsForSheet,
   create,

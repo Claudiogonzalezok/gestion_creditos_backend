@@ -1,4 +1,5 @@
 const pool = require('../../config/db');
+const { pendingCoversBalance } = require('../collections/collections.queries');
 const { runListQuery } = require('../../utils/pagination');
 
 /**
@@ -6,14 +7,25 @@ const { runListQuery } = require('../../utils/pagination');
  * @param {{ installmentId, collectorId, createdBy, attemptType, reason, nextVisitDate, notes }} data
  * @returns {Promise<object>}
  */
-const create = async ({ installmentId, collectorId, createdBy, attemptType, reason, nextVisitDate, notes }, db = pool) => {
+const create = async (
+  { installmentId, collectorId, createdBy, attemptType, reason, nextVisitDate, notes },
+  db = pool,
+) => {
   const r = await db.query(
     `INSERT INTO collection_attempts
        (installment_id, collector_id, created_by, attempt_type, reason, next_visit_date, notes)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING id, installment_id, collector_id, created_by, attempt_type,
                reason, next_visit_date, notes, created_at`,
-    [installmentId, collectorId, createdBy, attemptType, reason || null, nextVisitDate || null, notes || null]
+    [
+      installmentId,
+      collectorId,
+      createdBy,
+      attemptType,
+      reason || null,
+      nextVisitDate || null,
+      notes || null,
+    ],
   );
   return r.rows[0];
 };
@@ -39,8 +51,14 @@ const findAll = async ({ collectorId, installmentId, pagination } = {}) => {
     JOIN users u         ON u.id  = ca.collector_id
     WHERE 1=1`;
   const params = [];
-  if (collectorId)   { params.push(collectorId);   q += ` AND ca.collector_id = $${params.length}`; }
-  if (installmentId) { params.push(installmentId); q += ` AND ca.installment_id = $${params.length}`; }
+  if (collectorId) {
+    params.push(collectorId);
+    q += ` AND ca.collector_id = $${params.length}`;
+  }
+  if (installmentId) {
+    params.push(installmentId);
+    q += ` AND ca.installment_id = $${params.length}`;
+  }
   q += ` ORDER BY ca.created_at DESC, ca.id DESC`;
   return runListQuery(q, params, pagination);
 };
@@ -65,7 +83,7 @@ const findById = async (id) => {
      JOIN customers cu    ON cu.id = c.customer_id
      JOIN users u         ON u.id  = ca.collector_id
      WHERE ca.id = $1`,
-    [id]
+    [id],
   );
   return r.rows[0] || null;
 };
@@ -81,7 +99,7 @@ const findRawById = async (id) => {
             (created_at::date = CURRENT_DATE) AS created_today
      FROM collection_attempts
      WHERE id = $1`,
-    [id]
+    [id],
   );
   return r.rows[0] || null;
 };
@@ -98,7 +116,7 @@ const markVoided = async (id, voidedBy, db = pool) => {
      SET voided_at = NOW(), voided_by = $2
      WHERE id = $1 AND voided_at IS NULL
      RETURNING id, voided_at, voided_by`,
-    [id, voidedBy]
+    [id, voidedBy],
   );
   return r.rows[0] || null;
 };
@@ -112,11 +130,7 @@ const markVoided = async (id, voidedBy, db = pool) => {
  * @param {string} installmentId - Cuota cuya próxima visita se resetea.
  * @param {string} voidedBy - Usuario que ejecuta el reset.
  */
-const voidScheduledVisitsForInstallment = async (
-  client,
-  installmentId,
-  voidedBy,
-) => {
+const voidScheduledVisitsForInstallment = async (client, installmentId, voidedBy) => {
   await client.query(
     `UPDATE collection_attempts
        SET voided_at = NOW(), voided_by = $2
@@ -127,7 +141,59 @@ const voidScheduledVisitsForInstallment = async (
   );
 };
 
+/**
+ * Cobrador asignado del cliente de una cuota, para validar el acceso al aviso de
+ * cobertura de una visita (#222).
+ * @param {string} installmentId
+ * @returns {Promise<{assigned_collector_id: string|null}|null>} null si la cuota no existe
+ */
+const findCoverageOwner = async (installmentId) => {
+  const r = await pool.query(
+    `SELECT cu.assigned_collector_id
+     FROM installments i
+     JOIN credits c    ON c.id  = i.credit_id
+     JOIN customers cu ON cu.id = c.customer_id
+     WHERE i.id = $1`,
+    [installmentId],
+  );
+  return r.rows[0] || null;
+};
+
+/**
+ * Cuenta las otras cuotas VENCIDAS del cliente (hasta hoy, incluida la que vence
+ * hoy: la visita del cliente también la cubre, #219) que toman la fecha
+ * de una visita (#222): con saldo, de créditos ACTIVE y cuyas pre-cargas PENDING
+ * no cubren todo el saldo (esas conservan su propia visita; una pre-carga
+ * parcial deja la cuota debiendo y sí cuenta). Las que todavía no vencen no se
+ * cuentan: el aviso no habla de ellas, aunque la regla las cubra si vencen antes
+ * de la visita. credits_count cuenta solo los créditos con esas vencidas.
+ * @param {string} installmentId - cuota que se gestiona (no se cuenta)
+ * @param {string} visitDate - 'YYYY-MM-DD', se devuelve para el texto del aviso
+ * @returns {Promise<{visit_date: string, overdue_installments: number, credits_count: number}>}
+ */
+const countVisitCoverage = async (installmentId, visitDate) => {
+  const r = await pool.query(
+    `SELECT to_char($2::date, 'YYYY-MM-DD') AS visit_date,
+            COUNT(*)::int AS overdue_installments,
+            COUNT(DISTINCT i.credit_id)::int AS credits_count
+     FROM installments target
+     JOIN credits tc ON tc.id = target.credit_id
+     JOIN credits c  ON c.customer_id = tc.customer_id AND c.status = 'ACTIVE'
+     JOIN installments i ON i.credit_id = c.id
+     WHERE target.id = $1
+       AND i.id <> target.id
+       AND i.status IN ('PENDING','PARTIAL','OVERDUE')
+       AND (i.amount_due - i.amount_paid) > 0
+       AND i.due_date::date <= CURRENT_DATE
+       AND NOT ${pendingCoversBalance('i')}`,
+    [installmentId, visitDate],
+  );
+  return r.rows[0];
+};
+
 module.exports = {
+  findCoverageOwner,
+  countVisitCoverage,
   create,
   findAll,
   findById,

@@ -1265,6 +1265,12 @@ const collectionAttempts = {
       .withMessage('Las observaciones no pueden superar los 500 caracteres.'),
   ],
   id: [isUUIDParam('id', 'El ID de intento de cobranza')],
+  visitCoverage: [
+    query('installment_id').isUUID().withMessage('La cuota debe ser un UUID válido.'),
+    query('date')
+      .isISO8601({ strict: true })
+      .withMessage('La fecha de visita debe ser una fecha válida en formato YYYY-MM-DD.'),
+  ],
 };
 
 // ── HOLIDAYS (feriados) ───────────────────────────────────────
