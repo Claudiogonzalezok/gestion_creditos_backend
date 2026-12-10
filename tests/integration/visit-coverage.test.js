@@ -163,13 +163,38 @@ describe('#222 — GET /collection-attempts/visit-coverage', () => {
     expect((await coverage(mixed, a1.id, daysFromNow(5))).status).toBe(200);
   });
 
-  it('cuota inexistente → 404; parámetros inválidos → 400', async () => {
+  it('cuota inexistente → 404', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
 
-    const missing = await coverage(admin, require('crypto').randomUUID(), daysFromNow(5));
-    expect(missing.status).toBe(404);
+    const res = await coverage(admin, require('crypto').randomUUID(), daysFromNow(5));
+    expect(res.status).toBe(404);
+  });
 
-    const bad = await coverage(admin, 'no-es-uuid', 'mañana');
-    expect(bad.status).toBe(400);
+  it('cuota que no es UUID → 400, con el error en installment_id', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+
+    const res = await coverage(admin, 'no-es-uuid', daysFromNow(5));
+    expect(res.status).toBe(400);
+    expect(res.body.errors.map((e) => e.field)).toEqual(['installment_id']);
+  });
+
+  it('fecha mal formada → 400, con el error en date', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+
+    const res = await coverage(admin, require('crypto').randomUUID(), 'mañana');
+    expect(res.status).toBe(400);
+    expect(res.body.errors.map((e) => e.field)).toEqual(['date']);
+  });
+
+  it('una cuota que vence hoy cuenta: la visita del cliente también la cubre (#219)', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const credit = await createCreditFixture();
+    const target = await inst(credit, 1, daysAgo(7));
+    await inst(credit, 2, today(), { status: 'PENDING' });
+    await inst(credit, 3, daysFromNow(7), { status: 'PENDING' });
+
+    const res = await coverage(admin, target.id, daysFromNow(3));
+
+    expect(res.body.data).toMatchObject({ overdue_installments: 1, credits_count: 1 });
   });
 });
