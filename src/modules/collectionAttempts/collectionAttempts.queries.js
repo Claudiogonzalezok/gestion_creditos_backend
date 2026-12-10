@@ -160,8 +160,9 @@ const findCoverageOwner = async (installmentId) => {
 
 /**
  * Cuenta las otras cuotas del cliente que cubriría una visita en visitDate
- * (#222): con saldo, de créditos ACTIVE, sin pre-carga PENDING (esas conservan
- * su propia visita) y que vencen hasta la fecha de la visita. Separa las
+ * (#222): con saldo, de créditos ACTIVE, que vencen hasta la fecha de la visita
+ * y cuyas pre-cargas PENDING no cubren todo el saldo (esas conservan su propia
+ * visita; una pre-carga parcial deja la cuota debiendo y sí cuenta). Separa las
  * vencidas (antes de hoy) de las que vencen desde hoy hasta la visita.
  * @param {string} installmentId - cuota que se gestiona (no se cuenta)
  * @param {string} visitDate - 'YYYY-MM-DD'
@@ -182,12 +183,11 @@ const countVisitCoverage = async (installmentId, visitDate) => {
        AND i.status IN ('PENDING','PARTIAL','OVERDUE')
        AND (i.amount_due - i.amount_paid) > 0
        AND i.due_date::date <= $2::date
-       AND NOT EXISTS (
-         SELECT 1 FROM payments p
-         WHERE p.installment_id = i.id
-           AND p.status = 'PENDING'
-           AND p.is_reversal = FALSE
-       )`,
+       AND (SELECT COALESCE(SUM(p.amount_received), 0)
+              FROM payments p
+             WHERE p.installment_id = i.id
+               AND p.status = 'PENDING'
+               AND p.is_reversal = FALSE) < (i.amount_due - i.amount_paid)`,
     [installmentId, visitDate],
   );
   return r.rows[0];
