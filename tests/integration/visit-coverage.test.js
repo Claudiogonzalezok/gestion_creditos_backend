@@ -1,7 +1,8 @@
 // #222 — aviso al programar una visita: cuántas cuotas del cliente, aparte de la
 // que se gestiona, quedarían cubiertas por una visita en esa fecha (vencidas y
 // las que vencen hasta la visita), de todos sus créditos ACTIVE. Las cuotas con
-// pre-carga PENDING no cuentan: conservan su propia visita.
+// pre-cargas PENDING por todo su saldo no cuentan: conservan su propia visita.
+// Una pre-carga parcial sí cuenta, porque la cuota sigue debiendo.
 
 jest.mock('uuid', () => ({ v4: () => require('crypto').randomUUID() }));
 
@@ -42,7 +43,8 @@ const inst = (credit, number, due, overrides = {}) =>
 /**
  * Cliente con dos créditos ACTIVE:
  *   A: cuota 1 vencida, 2 vencida, 3 vence en 3 días, 4 vence en 20 días.
- *   B: cuota 1 vencida, cuota 2 vencida con pre-carga PENDING.
+ *   B: cuota 1 vencida, cuota 2 vencida con pre-carga PENDING por todo el saldo,
+ *      cuota 3 vencida con pre-carga PENDING parcial (sí cuenta).
  *   C (SETTLED): cuota vencida que no cuenta.
  */
 const seedCustomer = async (collector) => {
@@ -60,9 +62,19 @@ const seedCustomer = async (collector) => {
   const a4 = await inst(creditA, 4, daysFromNow(20), { status: 'PENDING' });
   const b1 = await inst(creditB, 1, daysAgo(5));
   const b2 = await inst(creditB, 2, daysAgo(2));
-  await createPendingPaymentFixture({ installment_id: b2.id, collector_id: collector.id });
+  await createPendingPaymentFixture({
+    installment_id: b2.id,
+    collector_id: collector.id,
+    amount_received: 1000,
+  });
+  const b3 = await inst(creditB, 3, daysAgo(1));
+  await createPendingPaymentFixture({
+    installment_id: b3.id,
+    collector_id: collector.id,
+    amount_received: 300,
+  });
   await inst(creditC, 1, daysAgo(30));
-  return { customer, a1, a2, a3, a4, b1, b2 };
+  return { customer, a1, a2, a3, a4, b1, b2, b3 };
 };
 
 describe('#222 — GET /collection-attempts/visit-coverage', () => {
@@ -75,11 +87,12 @@ describe('#222 — GET /collection-attempts/visit-coverage', () => {
     const res = await coverage(admin, a1.id, visit);
 
     expect(res.status).toBe(200);
-    // a2 y b1 vencidas (a1 es la gestionada; b2 tiene pre-carga; C no está ACTIVE).
-    // a3 vence antes de la visita; a4 después.
+    // a2, b1 y b3 (pre-carga parcial) vencidas. a1 es la gestionada, b2 tiene
+    // pre-carga por todo el saldo y C no está ACTIVE. a3 vence antes de la
+    // visita; a4, después.
     expect(res.body.data).toEqual({
       visit_date: visit,
-      overdue_installments: 2,
+      overdue_installments: 3,
       upcoming_installments: 1,
       credits_count: 2,
     });
@@ -94,7 +107,7 @@ describe('#222 — GET /collection-attempts/visit-coverage', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({
-      overdue_installments: 3,
+      overdue_installments: 4,
       upcoming_installments: 0,
       credits_count: 2,
     });
