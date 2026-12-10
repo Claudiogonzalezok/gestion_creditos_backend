@@ -218,13 +218,13 @@ const voidAttempt = async (id, requestingUser) => {
 };
 
 /**
- * Aviso al cargar una visita (#222): cuántas otras cuotas del cliente cubriría
- * una visita en esa fecha. Es informativo, no bloquea nada. El cobrador puro
+ * Aviso al cargar una visita (#222): cuántas otras cuotas vencidas del cliente
+ * toman la fecha de la visita. Es informativo, no bloquea nada. El cobrador puro
  * solo consulta su cartera; admin, vendedor y mixto, cualquier cliente (pueden
  * programar visitas a cualquiera).
  * @param {{installment_id: string, date: string}} params
  * @param {object} requestingUser
- * @returns {Promise<object>} visit_date, overdue_installments, upcoming_installments, credits_count
+ * @returns {Promise<object>} visit_date, overdue_installments, credits_count
  */
 const getVisitCoverage = async ({ installment_id: installmentId, date }, requestingUser) => {
   const owner = await queries.findCoverageOwner(installmentId);

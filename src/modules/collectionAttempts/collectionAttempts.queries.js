@@ -159,20 +159,20 @@ const findCoverageOwner = async (installmentId) => {
 };
 
 /**
- * Cuenta las otras cuotas del cliente que cubriría una visita en visitDate
- * (#222): con saldo, de créditos ACTIVE, que vencen hasta la fecha de la visita
- * y cuyas pre-cargas PENDING no cubren todo el saldo (esas conservan su propia
- * visita; una pre-carga parcial deja la cuota debiendo y sí cuenta). Separa las
- * vencidas (antes de hoy) de las que vencen desde hoy hasta la visita.
+ * Cuenta las otras cuotas VENCIDAS del cliente (antes de hoy) que toman la fecha
+ * de una visita (#222): con saldo, de créditos ACTIVE y cuyas pre-cargas PENDING
+ * no cubren todo el saldo (esas conservan su propia visita; una pre-carga
+ * parcial deja la cuota debiendo y sí cuenta). Las que todavía no vencen no se
+ * cuentan: el aviso no habla de ellas, aunque la regla las cubra si vencen antes
+ * de la visita. credits_count cuenta solo los créditos con esas vencidas.
  * @param {string} installmentId - cuota que se gestiona (no se cuenta)
- * @param {string} visitDate - 'YYYY-MM-DD'
- * @returns {Promise<{visit_date: string, overdue_installments: number, upcoming_installments: number, credits_count: number}>}
+ * @param {string} visitDate - 'YYYY-MM-DD', se devuelve para el texto del aviso
+ * @returns {Promise<{visit_date: string, overdue_installments: number, credits_count: number}>}
  */
 const countVisitCoverage = async (installmentId, visitDate) => {
   const r = await pool.query(
     `SELECT to_char($2::date, 'YYYY-MM-DD') AS visit_date,
-            COUNT(*) FILTER (WHERE i.due_date::date < CURRENT_DATE)::int AS overdue_installments,
-            COUNT(*) FILTER (WHERE i.due_date::date >= CURRENT_DATE)::int AS upcoming_installments,
+            COUNT(*)::int AS overdue_installments,
             COUNT(DISTINCT i.credit_id)::int AS credits_count
      FROM installments target
      JOIN credits tc ON tc.id = target.credit_id
@@ -182,7 +182,7 @@ const countVisitCoverage = async (installmentId, visitDate) => {
        AND i.id <> target.id
        AND i.status IN ('PENDING','PARTIAL','OVERDUE')
        AND (i.amount_due - i.amount_paid) > 0
-       AND i.due_date::date <= $2::date
+       AND i.due_date::date < CURRENT_DATE
        AND (SELECT COALESCE(SUM(p.amount_received), 0)
               FROM payments p
              WHERE p.installment_id = i.id
