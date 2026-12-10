@@ -125,7 +125,7 @@ describe('#218 — en el detalle, la visita del cliente solo va en las cuotas ve
     expect(await visitsOf(credit.id)).toEqual([visit, visit, visit, null]);
   });
 
-  it('una cuota vencida con pre-carga pendiente no toma la visita programada en otra cuota', async () => {
+  it('una cuota vencida con pre-carga pendiente por todo el saldo no toma la visita programada en otra cuota', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
     const { credit, cuotas } = await seedCredit();
     await createPendingPaymentFixture({ installment_id: cuotas[0].id, amount_received: 1000 });
@@ -135,7 +135,7 @@ describe('#218 — en el detalle, la visita del cliente solo va en las cuotas ve
     expect(await visitsOf(credit.id)).toEqual([null, visit, null, null]);
   });
 
-  it('la cuota con pre-carga conserva la visita de su cobro parcial; las otras vencidas la toman', async () => {
+  it('una cuota con pre-carga parcial sigue debiendo: recibe la visita que se programa en otra cuota', async () => {
     const { credit, cuotas } = await seedCredit();
     const partialVisit = daysFromNow(2);
     await createPendingPaymentFixture({
@@ -146,7 +146,7 @@ describe('#218 — en el detalle, la visita del cliente solo va en las cuotas ve
 
     expect(await visitsOf(credit.id)).toEqual([partialVisit, partialVisit, null, null]);
 
-    // Una visita posterior en otra cuota no cambia la de la cuota con pre-carga.
+    // Una visita posterior en otra cuota también alcanza a la cuota con pre-carga parcial.
     const admin = await createUserFixture({ role: 'ADMIN' });
     const later = daysFromNow(6);
     await pool.query(
@@ -155,7 +155,7 @@ describe('#218 — en el detalle, la visita del cliente solo va en las cuotas ve
        VALUES ($1, $2, $2, 'SCHEDULED_VISIT', $3, 'reprogramada', NOW() + INTERVAL '1 minute')`,
       [cuotas[1].id, admin.id, later],
     );
-    expect(await visitsOf(credit.id)).toEqual([partialVisit, later, null, null]);
+    expect(await visitsOf(credit.id)).toEqual([later, later, null, null]);
   });
 
   it('una cuota que vence hoy muestra la visita del cliente', async () => {
