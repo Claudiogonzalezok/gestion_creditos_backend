@@ -169,3 +169,19 @@ Diferencia      = declared_cash - cash_amount (efectivo)
 - Si se regenera para el mismo cobrador y fecha, la anterior pasa a `REGENERATED` (baja lógica, se conserva el historial). Con `skip_if_exists` no se regenera: se devuelve la existente.
 - Cobradores y no-admins no ven las planillas `REGENERATED`.
 - Cada cobrador solo ve su propia planilla.
+
+## Próxima visita (#204, #218)
+
+- **Dónde se guarda:** por cuota. Sale de `collection_attempts.next_visit_date` (visita programada, "no pagó", "no encontrado"; las anuladas no cuentan) o de `payments.next_visit_date` de un cobro `PENDING` o `APPROVED` (los rechazados no cuentan). Por cuota manda la más reciente por `created_at` (CTE `latest_next_visit`).
+- **Visita del cliente:** la más reciente entre las cuotas de todos sus créditos `ACTIVE` (CTE `customer_next_visit`). La visita es del cliente, no del crédito.
+- **A qué cuotas alcanza** (`visitDateFor` en `collections.queries`, la misma regla en la planilla y en el detalle):
+  - Cuota **vencida** a la fecha de referencia (en la planilla, su fecha; en el detalle, hoy), de cualquier crédito del cliente: manda la visita del cliente. Una cuota que vence mientras hay una visita programada también queda cubierta.
+  - Cuota **no vencida**: sigue su vencimiento. Si tiene visita propia, manda esa fecha, sea antes o después del vencimiento.
+- **En la planilla** (filtros "Trabajo diario" y "Solo vencidas"):
+  - visita futura → las cuotas vencidas del cliente no entran;
+  - el día de la visita → entran;
+  - visita pasada sin cobro → vuelven como mora;
+  - una cuota que vence el día de la planilla, sin visita propia, entra aunque el cliente tenga una visita futura.
+  - "Todas las pendientes" trae todas las cuotas con saldo y no mira las visitas.
+- **En el detalle del crédito:** las cuotas vencidas con saldo muestran la visita del cliente y quién la programó; las no vencidas, solo la propia. Una cuota pagada no muestra visita.
+- **Quién programa** (`SCHEDULED_VISIT`): admin, vendedor y mixto, sobre cuotas `PENDING`, `PARTIAL` u `OVERDUE`, con fecha desde hoy y observación obligatoria. Queda imputada al cobrador asignado del cliente, para que caiga en su planilla. Programarla sobre una cuota no vencida también cubre las vencidas del cliente.

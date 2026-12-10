@@ -77,6 +77,12 @@ src/
 - Si era la última cuota pendiente: crédito pasa a `SETTLED` automáticamente.
 - Mora y pre-cargas: el cron no cobra mora sobre la parte del saldo cubierta por pre-cargas `PENDING`, y una renovación `PENDING` congela la mora de la cuota (#170). La demora en aprobar es de la empresa, no del cliente.
 
+### Próxima visita (#204, #218)
+- La visita se guarda por cuota: `collection_attempts.next_visit_date` (visita programada, "no pagó", "no encontrado") o `payments.next_visit_date` de un cobro `PENDING`/`APPROVED`. La que manda es la del **cliente**: la más reciente (`created_at`) entre las cuotas de todos sus créditos `ACTIVE`.
+- La visita del cliente alcanza **solo a sus cuotas vencidas** a la fecha de referencia (en la planilla, su fecha; en el detalle del crédito, hoy), de cualquiera de sus créditos. Una cuota no vencida sigue su vencimiento, salvo que tenga visita propia: entonces manda esa fecha, sea antes o después del vencimiento. Una sola regla para la planilla y el detalle: `visitDateFor` en `collections.queries`.
+- Planilla con "Trabajo diario" o "Solo vencidas": una visita futura saca de la planilla las cuotas vencidas del cliente; el día de la visita entran; si la visita pasa sin cobro, vuelven a mora. Una cuota que vence el día de la planilla, sin visita propia, entra igual. "Todas las pendientes" no mira las visitas.
+- Programan visitas (`SCHEDULED_VISIT`) el admin, el vendedor y el mixto, sobre cuotas `PENDING`/`PARTIAL`/`OVERDUE`, con fecha desde hoy y observación obligatoria. Se imputa al cobrador asignado del cliente. Programarla sobre una cuota no vencida también cubre las vencidas del cliente.
+
 ### Comisiones
 - Solo ventas tipo SALE generan comisión: **total de la venta × `commission_rate`** (default 8%), donde total = enganche + suma de las cuotas generadas al aprobar (`original_amount`, el plan con interés). En contado el total es el precio. Se fija al aprobar: un cambio de plan posterior no la recalcula (#206). Las comisiones anteriores a #206 quedaron calculadas sobre `total_amount` (precio de contado) y no se recalcularon. La base queda guardada en `commissions.sale_amount` (migración 061; las anteriores con `total_amount`), y es lo que las pantallas muestran como "Venta".
 - Se registra en la misma transacción atómica que aprueba el crédito.
@@ -126,5 +132,5 @@ src/
 - **No leer el proyecto completo al iniciar. Leer solo lo necesario.**
 
 ## Referencia completa
-- Casos de uso: `docs/casos-de-uso.md`.
+- Casos de uso: `docs/claude-casos-de-uso.md`.
 - **Modelo de Caja V4 (fuente de verdad arquitectónica):** `docs/cash-model-v4.md`.
