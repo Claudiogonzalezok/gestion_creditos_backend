@@ -5,11 +5,14 @@ const {
   visitDateFor,
 } = require('../collections/collections.queries');
 
-// La cuota tiene una pre-carga PENDING (#218): conserva su propia visita.
-const PENDING_PRELOAD = `EXISTS (SELECT 1 FROM payments ppl
-                                  WHERE ppl.installment_id = i.id
-                                    AND ppl.status = 'PENDING'
-                                    AND ppl.is_reversal = FALSE)`;
+// Las pre-cargas PENDING de la cuota cubren todo su saldo (#218): su cobro ya
+// está en camino y conserva su propia visita. Con una pre-carga parcial la cuota
+// sigue debiendo y recibe la visita del cliente como cualquier otra.
+const PENDING_PRELOAD = `(SELECT COALESCE(SUM(ppl.amount_received), 0)
+                            FROM payments ppl
+                           WHERE ppl.installment_id = i.id
+                             AND ppl.status = 'PENDING'
+                             AND ppl.is_reversal = FALSE) >= (i.amount_due - i.amount_paid)`;
 
 /**
  * Lista créditos con filtros opcionales, incluyendo datos del cliente y creador.
@@ -130,7 +133,7 @@ const findById = async (id) => {
   // Próxima visita: misma regla que la planilla (visitDateFor de collections,
   // #218). Una cuota vencida o que vence hoy muestra la visita del CLIENTE
   // (#204), la más reciente entre las cuotas de todos sus créditos ACTIVE; una
-  // que vence después, o con pre-carga PENDING, solo la suya, si tiene. Solo en cuotas con saldo: una cuota pagada no tiene
+  // que vence después, o con pre-cargas PENDING por todo su saldo, solo la suya. Solo en cuotas con saldo: una cuota pagada no tiene
   // próxima visita. sched.full_name es quien la programó (admin o cobrador). Se
   // usa to_char para devolver la fecha como 'YYYY-MM-DD' sin sesgo de zona horaria.
   // Precarga pendiente (#201): suma de los cobros PENDING de la cuota, misma

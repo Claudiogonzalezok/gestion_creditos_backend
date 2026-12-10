@@ -102,8 +102,9 @@ const CTE_LATEST_NEXT_VISIT = `
 // SOLO a sus cuotas vencidas o que vencen a la fecha de la planilla (#218): una
 // visita futura las saca de la planilla, el día de la visita entran todas y, si
 // se pasa, vuelven a mora. Una cuota que vence después sigue su vencimiento,
-// salvo que tenga visita propia (latest_next_visit de esa cuota), y una con
-// pre-carga PENDING conserva la propia. Ver visitDateFor.
+// salvo que tenga visita propia (latest_next_visit de esa cuota). En el detalle,
+// una cuota con pre-cargas PENDING por todo su saldo conserva la propia; en la
+// planilla no es candidata (regla 9). Ver visitDateFor.
 // Requiere latest_next_visit definido antes en el mismo WITH.
 // =============================================================================
 const CTE_CUSTOMER_NEXT_VISIT = `
@@ -124,8 +125,9 @@ const CTE_CUSTOMER_NEXT_VISIT = `
  * Expresión SQL de la visita que manda en una cuota (#218): la del cliente si la
  * cuota vence a la fecha de referencia o antes (vencida, o vence ese día: lo que
  * vence mientras hay una visita programada espera esa visita), y la propia si
- * vence después. Una cuota con pre-carga PENDING conserva siempre la propia: ya
- * tiene un cobro en camino y la visita de otra cuota no la cambia. Única regla
+ * vence después. Una cuota cuyas pre-cargas PENDING cubren todo su saldo
+ * conserva la propia: su cobro ya está en camino y la visita de otra cuota no la
+ * cambia (con una pre-carga parcial sigue debiendo y recibe la del cliente). Única regla
  * para la planilla y el detalle del crédito.
  * @param {string} dueDate - expresión del vencimiento de la cuota
  * @param {string} refDate - expresión de la fecha de referencia (planilla u hoy)
@@ -133,8 +135,9 @@ const CTE_CUSTOMER_NEXT_VISIT = `
  * @param {string} ownVisit - alias de latest_next_visit de la cuota
  * @param {object} [opts]
  * @param {string} [opts.column='next_visit_date'] - columna a elegir de la visita
- * @param {string} [opts.pendingPreload] - expresión booleana "la cuota tiene una
- *   pre-carga PENDING"; la planilla no la pasa porque esas cuotas no son candidatas
+ * @param {string} [opts.pendingPreload] - expresión booleana "las pre-cargas
+ *   PENDING cubren todo el saldo"; la planilla no la pasa porque las cuotas con
+ *   pre-carga PENDING no son candidatas hasta que el admin la resuelva
  * @returns {string}
  */
 const visitDateFor = (
