@@ -1,5 +1,5 @@
-const pool   = require('../../config/db');
-const queries          = require('./collectionAttempts.queries');
+const pool = require('../../config/db');
+const queries = require('./collectionAttempts.queries');
 const collectionsQueries = require('../collections/collections.queries');
 const { withTransaction } = require('../../utils/transaction');
 
@@ -32,21 +32,25 @@ const create = async (data, requestingUser) => {
     `SELECT i.id, i.status AS installment_status,
             c.id AS credit_id, c.status AS credit_status,
             cu.assigned_collector_id,
+            EXISTS (SELECT 1 FROM payments p
+                     WHERE p.installment_id = i.id AND p.status = 'PENDING') AS has_pending_payment,
             to_char(CURRENT_DATE, 'YYYY-MM-DD') AS today_date,
             to_char(CURRENT_DATE + 1, 'YYYY-MM-DD') AS tomorrow_date
      FROM installments i
      JOIN credits c   ON c.id  = i.credit_id
      JOIN customers cu ON cu.id = c.customer_id
      WHERE i.id = $1`,
-    [data.installment_id]
+    [data.installment_id],
   );
-  if (!instRes.rows.length)
-    throw { status: 404, message: 'Cuota no encontrada.' };
+  if (!instRes.rows.length) throw { status: 404, message: 'Cuota no encontrada.' };
 
   const inst = instRes.rows[0];
 
   if (inst.credit_status !== 'ACTIVE')
-    throw { status: 409, message: `No se pueden registrar intentos en un crédito en estado ${inst.credit_status}.` };
+    throw {
+      status: 409,
+      message: `No se pueden registrar intentos en un crédito en estado ${inst.credit_status}.`,
+    };
 
   // Validar ownership: en gestiones de campo (NO_PAYMENT/NOT_FOUND) el cobrador
   // solo puede registrar sobre sus propios clientes. La visita programada queda
@@ -54,7 +58,10 @@ const create = async (data, requestingUser) => {
   // imputa al cobrador asignado, no al que la registra).
   if (!isScheduledVisit && ['COLLECTOR', 'SELLER_COLLECTOR'].includes(requestingUser.role)) {
     if (inst.assigned_collector_id !== requestingUser.id)
-      throw { status: 403, message: 'No tenés acceso a esta cuota. El cliente no está asignado a tu cartera.' };
+      throw {
+        status: 403,
+        message: 'No tenés acceso a esta cuota. El cliente no está asignado a tu cartera.',
+      };
   }
 
   // Reglas por tipo de intento
@@ -62,7 +69,10 @@ const create = async (data, requestingUser) => {
     if (!data.reason || !data.reason.trim())
       throw { status: 422, message: 'El motivo es obligatorio para intentos de tipo NO_PAYMENT.' };
     if (!data.next_visit_date)
-      throw { status: 422, message: 'La fecha de próxima visita es obligatoria para intentos de tipo NO_PAYMENT.' };
+      throw {
+        status: 422,
+        message: 'La fecha de próxima visita es obligatoria para intentos de tipo NO_PAYMENT.',
+      };
   }
 
   // Visita programada por el admin: solo cuotas no pagadas, con fecha de visita
@@ -73,8 +83,19 @@ const create = async (data, requestingUser) => {
         status: 409,
         message: `No se puede programar una visita sobre una cuota en estado ${inst.installment_status}. Solo se permite sobre cuotas pendientes, parciales o vencidas.`,
       };
+    // Con una pre-carga PENDING la cuota ya tiene un cobro en camino (#220): la
+    // visita se programa cuando el admin la apruebe o la rechace.
+    if (inst.has_pending_payment)
+      throw {
+        status: 409,
+        message:
+          'No se puede programar una visita sobre una cuota con un cobro pendiente de aprobación.',
+      };
     if (!data.next_visit_date)
-      throw { status: 422, message: 'La fecha de visita es obligatoria para programar una visita.' };
+      throw {
+        status: 422,
+        message: 'La fecha de visita es obligatoria para programar una visita.',
+      };
     if (String(data.next_visit_date).slice(0, 10) < inst.today_date)
       throw { status: 422, message: 'La fecha de visita no puede ser anterior a hoy.' };
     if (!data.notes || !data.notes.trim())
@@ -92,22 +113,24 @@ const create = async (data, requestingUser) => {
   //   NOT_FOUND → se agenda automáticamente el día siguiente (el cobrador vuelve
   //     mañana). Así la cuota entra en la planilla del día siguiente.
   //   NO_PAYMENT / SCHEDULED_VISIT → la fecha indicada por el cliente.
-  const nextVisitDate = data.attempt_type === 'NOT_FOUND'
-    ? inst.tomorrow_date
-    : data.next_visit_date;
+  const nextVisitDate =
+    data.attempt_type === 'NOT_FOUND' ? inst.tomorrow_date : data.next_visit_date;
 
   // Intento + hook de planilla en una sola transacción (#49): si el hook
   // falla no queda un intento registrado sin reflejar en la planilla.
   return withTransaction(async (client) => {
-    const attempt = await queries.create({
-      installmentId:  data.installment_id,
-      collectorId:    ownerCollectorId,
-      createdBy:      requestingUser.id,
-      attemptType:    data.attempt_type,
-      reason:         data.reason,
-      nextVisitDate,
-      notes:          data.notes,
-    }, client);
+    const attempt = await queries.create(
+      {
+        installmentId: data.installment_id,
+        collectorId: ownerCollectorId,
+        createdBy: requestingUser.id,
+        attemptType: data.attempt_type,
+        reason: data.reason,
+        nextVisitDate,
+        notes: data.notes,
+      },
+      client,
+    );
 
     // Hook: reflejar el intento en la planilla activa del día del cobrador.
     // No falla si no hay planilla del día (no-op silencioso).
@@ -116,7 +139,10 @@ const create = async (data, requestingUser) => {
     if (!isScheduledVisit) {
       const newStatus = data.attempt_type === 'NOT_FOUND' ? 'NOT_FOUND' : 'NO_PAYMENT';
       await collectionsQueries.updateManagementStatusForActiveTodaySheet(
-        requestingUser.id, data.installment_id, newStatus, client,
+        requestingUser.id,
+        data.installment_id,
+        newStatus,
+        client,
       );
     }
 
@@ -144,8 +170,10 @@ const getById = async (id, requestingUser) => {
   const attempt = await queries.findById(id);
   if (!attempt) throw { status: 404, message: 'Intento de cobranza no encontrado.' };
 
-  if (['COLLECTOR', 'SELLER_COLLECTOR'].includes(requestingUser.role) &&
-      attempt.collector_id !== requestingUser.id)
+  if (
+    ['COLLECTOR', 'SELLER_COLLECTOR'].includes(requestingUser.role) &&
+    attempt.collector_id !== requestingUser.id
+  )
     throw { status: 403, message: 'No tenés acceso a este intento de cobranza.' };
 
   return attempt;
@@ -166,8 +194,7 @@ const voidAttempt = async (id, requestingUser) => {
   const attempt = await queries.findRawById(id);
   if (!attempt) throw { status: 404, message: 'Intento de cobranza no encontrado.' };
 
-  if (attempt.voided_at)
-    throw { status: 409, message: 'Este intento ya fue anulado.' };
+  if (attempt.voided_at) throw { status: 409, message: 'Este intento ya fue anulado.' };
 
   // ADMIN puede anular siempre; el resto solo lo que creó. Se valida
   // created_by y no collector_id: una visita programada por el ADMIN queda
@@ -191,7 +218,9 @@ const voidAttempt = async (id, requestingUser) => {
     // management_status de la planilla del día para que vuelva a PENDING (o
     // refleje la gestión viva restante) y el cobrador pueda gestionar de nuevo.
     await collectionsQueries.recalcManagementStatusForActiveTodaySheet(
-      attempt.collector_id, attempt.installment_id, client,
+      attempt.collector_id,
+      attempt.installment_id,
+      client,
     );
   });
 
