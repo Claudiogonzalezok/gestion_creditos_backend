@@ -64,6 +64,11 @@ Consecuencias del diseño:
   un actor de campo).
 - El dinero entra a la caja **solo al aprobar**: ahí se exige caja operativa abierta y se
   imputa con desglose por medio (efectivo / transferencia).
+- Mientras las pre-cargas `PENDING` de una cuota cubren todo su saldo, la cuota no admite
+  una visita programada (`SCHEDULED_VISIT` → 409, #220): ese cobro ya está en camino. Al
+  aprobarlas o rechazarlas, la visita se puede volver a programar. Con una pre-carga parcial
+  la cuota sigue debiendo y la visita se puede programar o cambiar. El bloqueo es por cuota:
+  una pre-carga en otra cuota no lo activa.
 
 > **Excepción — enganche y cuotas prepagas al firmar:** es la única "cobranza" que no pasa
 > por pre-carga, porque se cobra *dentro de la aprobación del crédito por el Admin* (esa

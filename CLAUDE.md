@@ -76,6 +76,7 @@ src/
 - Al adelantar cuotas: marcarlas `PAID` con nota "Pago adelantado" y correr fechas de las restantes (guardar `original_due_date`).
 - Si era la última cuota pendiente: crédito pasa a `SETTLED` automáticamente.
 - Mora y pre-cargas: el cron no cobra mora sobre la parte del saldo cubierta por pre-cargas `PENDING`, y una renovación `PENDING` congela la mora de la cuota (#170). La demora en aprobar es de la empresa, no del cliente.
+- Visita y pre-cargas: no se puede programar una visita (`SCHEDULED_VISIT`) sobre una cuota cuyas pre-cargas `PENDING` cubren todo su saldo (409, #220). Ese cobro ya está en camino; la visita se programa cuando el admin lo aprueba o lo rechaza. Con una pre-carga parcial la cuota sigue debiendo, y la visita se puede programar o cambiar aunque el cobro ya traiga una fecha. El front oculta el botón solo en el caso total, y la planilla del cobrador ya bloquea "No pagó" / "No encontrado" con cualquier pre-carga pendiente.
 
 ### Próxima visita (#204, #218)
 - La visita se guarda por cuota: `collection_attempts.next_visit_date` (visita programada, "no pagó", "no encontrado") o `payments.next_visit_date` de un cobro `PENDING`/`APPROVED`. La que manda es la del **cliente**: la más reciente (`created_at`) entre las cuotas de todos sus créditos `ACTIVE`.
