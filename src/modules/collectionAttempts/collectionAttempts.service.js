@@ -32,8 +32,11 @@ const create = async (data, requestingUser) => {
     `SELECT i.id, i.status AS installment_status,
             c.id AS credit_id, c.status AS credit_status,
             cu.assigned_collector_id,
-            EXISTS (SELECT 1 FROM payments p
-                     WHERE p.installment_id = i.id AND p.status = 'PENDING') AS has_pending_payment,
+            (SELECT COALESCE(SUM(p.amount_received), 0)
+               FROM payments p
+              WHERE p.installment_id = i.id
+                AND p.status = 'PENDING'
+                AND p.is_reversal = FALSE) >= (i.amount_due - i.amount_paid) AS pending_covers_balance,
             to_char(CURRENT_DATE, 'YYYY-MM-DD') AS today_date,
             to_char(CURRENT_DATE + 1, 'YYYY-MM-DD') AS tomorrow_date
      FROM installments i
@@ -83,13 +86,15 @@ const create = async (data, requestingUser) => {
         status: 409,
         message: `No se puede programar una visita sobre una cuota en estado ${inst.installment_status}. Solo se permite sobre cuotas pendientes, parciales o vencidas.`,
       };
-    // Con una pre-carga PENDING la cuota ya tiene un cobro en camino (#220): la
-    // visita se programa cuando el admin la apruebe o la rechace.
-    if (inst.has_pending_payment)
+    // Si las pre-cargas PENDING cubren todo el saldo, la cuota ya tiene su cobro
+    // en camino (#220): la visita se programa cuando el admin lo apruebe o lo
+    // rechace. Con una pre-carga parcial la cuota sigue debiendo y se puede
+    // programar o cambiar la visita.
+    if (inst.pending_covers_balance)
       throw {
         status: 409,
         message:
-          'No se puede programar una visita sobre una cuota con un cobro pendiente de aprobación.',
+          'No se puede programar una visita: la cuota tiene un cobro pendiente de aprobación por todo su saldo.',
       };
     if (!data.next_visit_date)
       throw {
