@@ -639,3 +639,174 @@ describe('credits.service approve — egreso de préstamo (LOAN) en caja', () =>
     expect(queries.approve).not.toHaveBeenCalled();
   });
 });
+
+describe('credits.service getApprovalPreview (#216)', () => {
+  const unit = (overrides = {}) => ({
+    unit_id: 'unit-1',
+    unit_status: 'RESERVED',
+    historical_price: 100000,
+    product_id: 'product-1',
+    title: 'Heladera',
+    credit_product_id: 'cp-1',
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // Viernes 24/04/2026; el 01/05 es feriado.
+    jest.useFakeTimers().setSystemTime(new Date(2026, 3, 24, 12, 0, 0, 0));
+    getActiveHolidayKeysInRange.mockResolvedValue(new Set(['2026-05-01']));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('crédito inexistente → 404', async () => {
+    queries.findById.mockResolvedValue(null);
+    await expect(service.getApprovalPreview('x')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('crédito ya aprobado → 409', async () => {
+    queries.findById.mockResolvedValue({ id: 'c1', type: 'LOAN', status: 'ACTIVE' });
+    await expect(service.getApprovalPreview('c1')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('préstamo: cuota con la tasa de interest_rates y vencimientos con la regla de día hábil', async () => {
+    queries.findById.mockResolvedValue({
+      id: 'c1',
+      type: 'LOAN',
+      status: 'PENDING_APPROVAL',
+      payment_condition: null,
+      payment_frequency: 'WEEKLY',
+      installments_count: 2,
+      total_amount: '100000',
+      first_payment_date: '2026-05-01',
+    });
+    irQueries.findActiveRate.mockResolvedValue({ rate: 0.1 });
+
+    const preview = await service.getApprovalPreview('c1');
+
+    expect(irQueries.findActiveRate).toHaveBeenCalledWith('WEEKLY', 2, '100000');
+    expect(preview).toMatchObject({
+      type: 'LOAN',
+      total_amount: 100000,
+      financed_amount: 100000,
+      installments_count: 2,
+      installment_amount: 55000,
+      total_to_return: 110000,
+      products: [],
+    });
+    expect(preview.schedule).toEqual([
+      { installment_number: 1, due_date: '2026-05-02', amount: 55000, prepaid: false },
+      { installment_number: 2, due_date: '2026-05-08', amount: 55000, prepaid: false },
+    ]);
+  });
+
+  it('préstamo sin tasa → 409 con el mismo mensaje que la aprobación', async () => {
+    queries.findById.mockResolvedValue({
+      id: 'c1',
+      type: 'LOAN',
+      status: 'PENDING_APPROVAL',
+      payment_frequency: 'WEEKLY',
+      installments_count: 2,
+      total_amount: '100000',
+    });
+    irQueries.findActiveRate.mockResolvedValue(null);
+
+    await expect(service.getApprovalPreview('c1')).rejects.toMatchObject({
+      status: 409,
+      message: 'No existe tasa de interés activa para esta combinación y monto.',
+    });
+  });
+
+  it('venta de contado: un pago por el total, hoy', async () => {
+    queries.findById.mockResolvedValue({
+      id: 'c2',
+      type: 'SALE',
+      status: 'PENDING_APPROVAL',
+      payment_condition: 'CASH',
+      payment_frequency: 'MONTHLY',
+      installments_count: 1,
+      total_amount: '100000',
+    });
+    queries.findCreditUnits.mockResolvedValue([unit()]);
+
+    const preview = await service.getApprovalPreview('c2');
+
+    expect(prQueries.findActiveRate).not.toHaveBeenCalled();
+    expect(preview).toMatchObject({
+      payment_condition: 'CASH',
+      products: [{ title: 'Heladera', amount: 100000 }],
+      installments_count: 1,
+      total_to_return: 100000,
+    });
+    expect(preview.schedule).toEqual([
+      { installment_number: 1, due_date: '2026-04-24', amount: 100000, prepaid: true },
+    ]);
+  });
+
+  it('venta financiada con enganche y una cuota adelantada: vence hoy y las demás desde el primer pago', async () => {
+    queries.findById.mockResolvedValue({
+      id: 'c3',
+      type: 'SALE',
+      status: 'PENDING_APPROVAL',
+      payment_condition: 'FINANCED',
+      payment_frequency: 'WEEKLY',
+      installments_count: 3,
+      total_amount: '100000',
+      down_payment: '20000',
+      prepaid_installments: 1,
+      first_payment_date: '2026-05-04',
+    });
+    queries.findCreditUnits.mockResolvedValue([unit()]);
+    prQueries.findActiveRate.mockResolvedValue({ rate: 0.5 });
+
+    const preview = await service.getApprovalPreview('c3');
+
+    // 80.000 financiados × 1,5 / 3 = 40.000 por cuota.
+    expect(preview).toMatchObject({
+      down_payment: 20000,
+      financed_amount: 80000,
+      prepaid_installments: 1,
+      installment_amount: 40000,
+      total_to_return: 120000,
+    });
+    expect(preview.schedule).toEqual([
+      { installment_number: 1, due_date: '2026-04-24', amount: 40000, prepaid: true },
+      { installment_number: 2, due_date: '2026-05-04', amount: 40000, prepaid: false },
+      { installment_number: 3, due_date: '2026-05-11', amount: 40000, prepaid: false },
+    ]);
+  });
+
+  it('venta con una unidad que ya no está reservada → 409, como la aprobación', async () => {
+    queries.findById.mockResolvedValue({
+      id: 'c4',
+      type: 'SALE',
+      status: 'PENDING_APPROVAL',
+      payment_condition: 'FINANCED',
+      payment_frequency: 'WEEKLY',
+      installments_count: 3,
+      total_amount: '100000',
+    });
+    queries.findCreditUnits.mockResolvedValue([unit({ unit_status: 'SOLD' })]);
+
+    await expect(service.getApprovalPreview('c4')).rejects.toMatchObject({
+      status: 409,
+      message: 'La unidad del producto "Heladera" ya no está disponible (estado: SOLD).',
+    });
+    expect(prQueries.findActiveRate).not.toHaveBeenCalled();
+  });
+
+  it('venta sin unidades → 409', async () => {
+    queries.findById.mockResolvedValue({
+      id: 'c5',
+      type: 'SALE',
+      status: 'PENDING_APPROVAL',
+      payment_condition: 'FINANCED',
+    });
+    queries.findCreditUnits.mockResolvedValue([]);
+
+    await expect(service.getApprovalPreview('c5')).rejects.toMatchObject({ status: 409 });
+  });
+});

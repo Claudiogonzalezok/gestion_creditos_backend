@@ -260,6 +260,17 @@ const refinance = async (req, res) => {
   }
 };
 
+// Vista previa del plan antes de aprobar (#216): solo lectura.
+const approvalPreview = async (req, res) => {
+  try {
+    return response.success(res, await service.getApprovalPreview(req.params.id));
+  } catch (err) {
+    if (err.status === 404) return response.notFound(res, err.message);
+    if (err.status === 409) return response.conflict(res, err.message);
+    return response.serverError(res, err);
+  }
+};
+
 // Cambio de plan — Etapa 1: simulación (solo lectura, no ejecuta)
 const planChangeSimulate = async (req, res) => {
   try {
@@ -330,6 +341,7 @@ module.exports = {
   earlySettlement,
   refinance,
   planChangeSimulate,
+  approvalPreview,
   planChangeExecute,
   writeOff,
 };
