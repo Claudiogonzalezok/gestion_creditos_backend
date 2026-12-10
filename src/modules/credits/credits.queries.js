@@ -2,7 +2,17 @@ const pool = require('../../config/db');
 const {
   CTE_LATEST_NEXT_VISIT,
   CTE_CUSTOMER_NEXT_VISIT,
+  visitDateFor,
 } = require('../collections/collections.queries');
+
+// Las pre-cargas PENDING de la cuota cubren todo su saldo (#218): su cobro ya
+// está en camino y conserva su propia visita. Con una pre-carga parcial la cuota
+// sigue debiendo y recibe la visita del cliente como cualquier otra.
+const PENDING_PRELOAD = `(SELECT COALESCE(SUM(ppl.amount_received), 0)
+                            FROM payments ppl
+                           WHERE ppl.installment_id = i.id
+                             AND ppl.status = 'PENDING'
+                             AND ppl.is_reversal = FALSE) >= (i.amount_due - i.amount_paid)`;
 
 /**
  * Lista créditos con filtros opcionales, incluyendo datos del cliente y creador.
@@ -120,11 +130,12 @@ const findById = async (id) => {
   // aprobado de la cuota (única fuente de verdad = payments.approved_at). El
   // LEFT JOIN LATERAL resuelve fecha, origen (generation_type) y forma de pago en
   // UNA sola query (sin N+1 ni SELECT por cuota).
-  // Próxima visita: es la visita del CLIENTE (#204), la más reciente entre las
-  // cuotas de todos sus créditos ACTIVE, igual que la planilla (CTE
-  // customer_next_visit de collections, única fuente de verdad). Solo se
-  // muestra en cuotas con saldo: una cuota pagada no tiene próxima visita. sched.full_name es quien la programó (admin o cobrador). Se usa
-  // to_char para devolver la fecha como 'YYYY-MM-DD' sin sesgo de zona horaria.
+  // Próxima visita: misma regla que la planilla (visitDateFor de collections,
+  // #218). Una cuota vencida o que vence hoy muestra la visita del CLIENTE
+  // (#204), la más reciente entre las cuotas de todos sus créditos ACTIVE; una
+  // que vence después, o con pre-cargas PENDING por todo su saldo, solo la suya. Solo en cuotas con saldo: una cuota pagada no tiene
+  // próxima visita. sched.full_name es quien la programó (admin o cobrador). Se
+  // usa to_char para devolver la fecha como 'YYYY-MM-DD' sin sesgo de zona horaria.
   // Precarga pendiente (#201): suma de los cobros PENDING de la cuota, misma
   // regla que payments.getPendingCommittedAmount. Al aprobar o rechazar deja de
   // contar sola. El front la usa para distinguir la fila.
@@ -137,7 +148,8 @@ const findById = async (id) => {
             lp.generation_type,
             lp.payment_method AS paid_method,
             col.full_name AS paid_by_name,
-            to_char(lnv.next_visit_date, 'YYYY-MM-DD') AS next_visit_date,
+            to_char(${visitDateFor('i.due_date', 'CURRENT_DATE', 'cnv', 'own', { pendingPreload: PENDING_PRELOAD })}, 'YYYY-MM-DD')
+              AS next_visit_date,
             sched.full_name AS next_visit_scheduled_by_name,
             (SELECT COALESCE(SUM(pp.amount_received), 0)::float8
                FROM payments pp
@@ -155,10 +167,17 @@ const findById = async (id) => {
      ) lp ON TRUE
      LEFT JOIN users col ON col.id = lp.collector_id
      JOIN credits cr ON cr.id = i.credit_id
-     LEFT JOIN customer_next_visit lnv
-       ON lnv.customer_id = cr.customer_id
+     LEFT JOIN customer_next_visit cnv
+       ON cnv.customer_id = cr.customer_id
       AND (i.amount_due - i.amount_paid) > 0
-     LEFT JOIN users sched ON sched.id = lnv.scheduled_by_user_id
+     LEFT JOIN latest_next_visit own
+       ON own.installment_id = i.id
+      AND (i.amount_due - i.amount_paid) > 0
+     LEFT JOIN users sched
+       ON sched.id = ${visitDateFor('i.due_date', 'CURRENT_DATE', 'cnv', 'own', {
+         column: 'scheduled_by_user_id',
+         pendingPreload: PENDING_PRELOAD,
+       })}
      WHERE i.credit_id = $1
      ORDER BY i.installment_number`,
     [id],
