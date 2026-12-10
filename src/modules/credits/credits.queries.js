@@ -5,6 +5,12 @@ const {
   visitDateFor,
 } = require('../collections/collections.queries');
 
+// La cuota tiene una pre-carga PENDING (#218): conserva su propia visita.
+const PENDING_PRELOAD = `EXISTS (SELECT 1 FROM payments ppl
+                                  WHERE ppl.installment_id = i.id
+                                    AND ppl.status = 'PENDING'
+                                    AND ppl.is_reversal = FALSE)`;
+
 /**
  * Lista créditos con filtros opcionales, incluyendo datos del cliente y creador.
  * @param {object} filtros - status, type, customer_id, created_by (todos opcionales).
@@ -122,9 +128,9 @@ const findById = async (id) => {
   // LEFT JOIN LATERAL resuelve fecha, origen (generation_type) y forma de pago en
   // UNA sola query (sin N+1 ni SELECT por cuota).
   // Próxima visita: misma regla que la planilla (visitDateFor de collections,
-  // #218). Una cuota vencida muestra la visita del CLIENTE (#204), la más
-  // reciente entre las cuotas de todos sus créditos ACTIVE; una no vencida, solo
-  // la suya, si tiene. Solo en cuotas con saldo: una cuota pagada no tiene
+  // #218). Una cuota vencida o que vence hoy muestra la visita del CLIENTE
+  // (#204), la más reciente entre las cuotas de todos sus créditos ACTIVE; una
+  // que vence después, o con pre-carga PENDING, solo la suya, si tiene. Solo en cuotas con saldo: una cuota pagada no tiene
   // próxima visita. sched.full_name es quien la programó (admin o cobrador). Se
   // usa to_char para devolver la fecha como 'YYYY-MM-DD' sin sesgo de zona horaria.
   // Precarga pendiente (#201): suma de los cobros PENDING de la cuota, misma
@@ -139,7 +145,7 @@ const findById = async (id) => {
             lp.generation_type,
             lp.payment_method AS paid_method,
             col.full_name AS paid_by_name,
-            to_char(${visitDateFor('i.due_date', 'CURRENT_DATE', 'cnv', 'own')}, 'YYYY-MM-DD')
+            to_char(${visitDateFor('i.due_date', 'CURRENT_DATE', 'cnv', 'own', { pendingPreload: PENDING_PRELOAD })}, 'YYYY-MM-DD')
               AS next_visit_date,
             sched.full_name AS next_visit_scheduled_by_name,
             (SELECT COALESCE(SUM(pp.amount_received), 0)::float8
@@ -165,7 +171,10 @@ const findById = async (id) => {
        ON own.installment_id = i.id
       AND (i.amount_due - i.amount_paid) > 0
      LEFT JOIN users sched
-       ON sched.id = ${visitDateFor('i.due_date', 'CURRENT_DATE', 'cnv', 'own', 'scheduled_by_user_id')}
+       ON sched.id = ${visitDateFor('i.due_date', 'CURRENT_DATE', 'cnv', 'own', {
+         column: 'scheduled_by_user_id',
+         pendingPreload: PENDING_PRELOAD,
+       })}
      WHERE i.credit_id = $1
      ORDER BY i.installment_number`,
     [id],

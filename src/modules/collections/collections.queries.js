@@ -99,10 +99,11 @@ const CTE_LATEST_NEXT_VISIT = `
 //
 // La visita se sigue guardando por cuota. La del cliente es la más reciente
 // (created_at DESC) entre todas las cuotas de sus créditos ACTIVE, y alcanza
-// SOLO a sus cuotas vencidas (#218): una visita futura las saca de la planilla,
-// el día de la visita entran todas y, si se pasa, vuelven a mora. Una cuota no
-// vencida sigue su vencimiento, salvo que tenga visita propia (latest_next_visit
-// de esa cuota). Ver visitDateFor.
+// SOLO a sus cuotas vencidas o que vencen a la fecha de la planilla (#218): una
+// visita futura las saca de la planilla, el día de la visita entran todas y, si
+// se pasa, vuelven a mora. Una cuota que vence después sigue su vencimiento,
+// salvo que tenga visita propia (latest_next_visit de esa cuota), y una con
+// pre-carga PENDING conserva la propia. Ver visitDateFor.
 // Requiere latest_next_visit definido antes en el mismo WITH.
 // =============================================================================
 const CTE_CUSTOMER_NEXT_VISIT = `
@@ -121,17 +122,29 @@ const CTE_CUSTOMER_NEXT_VISIT = `
 
 /**
  * Expresión SQL de la visita que manda en una cuota (#218): la del cliente si la
- * cuota está vencida a la fecha de referencia, y la propia si no lo está. Única
- * regla para la planilla y el detalle del crédito.
+ * cuota vence a la fecha de referencia o antes (vencida, o vence ese día: lo que
+ * vence mientras hay una visita programada espera esa visita), y la propia si
+ * vence después. Una cuota con pre-carga PENDING conserva siempre la propia: ya
+ * tiene un cobro en camino y la visita de otra cuota no la cambia. Única regla
+ * para la planilla y el detalle del crédito.
  * @param {string} dueDate - expresión del vencimiento de la cuota
  * @param {string} refDate - expresión de la fecha de referencia (planilla u hoy)
  * @param {string} customerVisit - alias de customer_next_visit
  * @param {string} ownVisit - alias de latest_next_visit de la cuota
- * @param {string} [column='next_visit_date'] - columna a elegir de la visita
+ * @param {object} [opts]
+ * @param {string} [opts.column='next_visit_date'] - columna a elegir de la visita
+ * @param {string} [opts.pendingPreload] - expresión booleana "la cuota tiene una
+ *   pre-carga PENDING"; la planilla no la pasa porque esas cuotas no son candidatas
  * @returns {string}
  */
-const visitDateFor = (dueDate, refDate, customerVisit, ownVisit, column = 'next_visit_date') =>
-  `CASE WHEN ${dueDate}::date < ${refDate}::date
+const visitDateFor = (
+  dueDate,
+  refDate,
+  customerVisit,
+  ownVisit,
+  { column = 'next_visit_date', pendingPreload } = {},
+) =>
+  `CASE WHEN ${dueDate}::date <= ${refDate}::date${pendingPreload ? ` AND NOT (${pendingPreload})` : ''}
         THEN ${customerVisit}.${column}
         ELSE ${ownVisit}.${column} END`;
 
