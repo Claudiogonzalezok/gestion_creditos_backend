@@ -76,6 +76,7 @@ src/
 - Al adelantar cuotas: marcarlas `PAID` con nota "Pago adelantado" y correr fechas de las restantes (guardar `original_due_date`).
 - Si era la última cuota pendiente: crédito pasa a `SETTLED` automáticamente.
 - Mora y pre-cargas: el cron no cobra mora sobre la parte del saldo cubierta por pre-cargas `PENDING`, y una renovación `PENDING` congela la mora de la cuota (#170). La demora en aprobar es de la empresa, no del cliente.
+- Visita y pre-cargas: no se puede programar una visita (`SCHEDULED_VISIT`) sobre una cuota con una pre-carga `PENDING` (409, #220). Hay un cobro en camino; la visita se programa cuando el admin lo aprueba o lo rechaza. El front oculta el botón, y la planilla del cobrador ya bloquea "No pagó" / "No encontrado" en ese caso.
 
 ### Comisiones
 - Solo ventas tipo SALE generan comisión: **total de la venta × `commission_rate`** (default 8%), donde total = enganche + suma de las cuotas generadas al aprobar (`original_amount`, el plan con interés). En contado el total es el precio. Se fija al aprobar: un cambio de plan posterior no la recalcula (#206). Las comisiones anteriores a #206 quedaron calculadas sobre `total_amount` (precio de contado) y no se recalcularon. La base queda guardada en `commissions.sale_amount` (migración 061; las anteriores con `total_amount`), y es lo que las pantallas muestran como "Venta".
