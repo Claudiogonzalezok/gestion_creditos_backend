@@ -332,7 +332,7 @@ describe('J — Reglas de inclusión en planilla', () => {
       for (const inst of insts) expect(includes(rows, inst.id)).toBe(false);
     });
 
-    it('una cuota que vence antes de la visita tampoco entra', async () => {
+    it('caso A: una cuota que vence el día de la planilla queda cubierta por la visita futura del cliente', async () => {
       const collector = await createUserFixture({ role: 'COLLECTOR' });
       const { creditB, insts } = await seedCustomerWithTwoCredits(collector);
       const dueToday = await createInstallmentFixture({
@@ -351,7 +351,9 @@ describe('J — Reglas de inclusión en planilla', () => {
           today(),
           filter,
         );
+        // Vence mientras hay una visita programada: espera esa visita, como las vencidas.
         expect(includes(rows, dueToday.id)).toBe(false);
+        for (const inst of insts) expect(includes(rows, inst.id)).toBe(false);
       }
     });
 
@@ -407,6 +409,218 @@ describe('J — Reglas de inclusión en planilla', () => {
         'TODAY',
       );
       for (const inst of insts) expect(includes(rows, inst.id)).toBe(true);
+    });
+
+    // ── #218: la visita del cliente solo alcanza a sus cuotas VENCIDAS ─────────
+    // Una cuota no vencida sigue su vencimiento, salvo que tenga visita propia.
+    const futureInstallment = (credit, number, days) =>
+      createInstallmentFixture({
+        credit_id: credit.id,
+        installment_number: number,
+        due_date: daysFromNow(days),
+        original_amount: 1000,
+        amount_paid: 0,
+        status: 'PENDING',
+      });
+
+    const scheduleVisitLater = (inst, collector, date) =>
+      pool.query(
+        `INSERT INTO collection_attempts
+           (installment_id, collector_id, created_by, attempt_type, next_visit_date, notes, created_at)
+         VALUES ($1, $2, $2, 'SCHEDULED_VISIT', $3, 'reprogramada', NOW() + INTERVAL '1 minute')`,
+        [inst.id, collector.id, date],
+      );
+
+    it('#218 programar la cuota 1: el día de la visita entran solo las vencidas, no las futuras', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const { creditA, insts } = await seedCustomerWithTwoCredits(collector);
+      const future = await futureInstallment(creditA, 3, 10);
+      await scheduleVisit(insts[0], collector, today());
+
+      for (const filter of ['TODAY', 'TODAY_AND_OVERDUE']) {
+        const rows = await collectionsQueries.findInstallmentsForSheet(
+          collector.id,
+          today(),
+          filter,
+        );
+        for (const inst of insts) {
+          const row = rows.find((r) => r.installment_id === inst.id);
+          expect(row).toBeDefined();
+          // En "vencidas + hoy" la razón de una vencida es OVERDUE (regla 5); la
+          // visita de hoy la pone primera en el recorrido (op_priority 1).
+          if (filter === 'TODAY') expect(row.inclusion_reason).toBe('SCHEDULED_VISIT');
+          expect(row.op_priority).toBe(1);
+        }
+        expect(includes(rows, future.id)).toBe(false);
+      }
+    });
+
+    it('#218 programar la cuota 3 (no vencida): entra ella y las vencidas del cliente, no otra futura', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const { creditA, insts } = await seedCustomerWithTwoCredits(collector);
+      const cuota3 = await futureInstallment(creditA, 3, 10);
+      const cuota4 = await futureInstallment(creditA, 4, 20);
+      await scheduleVisit(cuota3, collector, today());
+
+      const rows = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        today(),
+        'TODAY',
+      );
+      for (const inst of [...insts, cuota3]) {
+        const row = rows.find((r) => r.installment_id === inst.id);
+        expect(row).toBeDefined();
+        expect(row.inclusion_reason).toBe('SCHEDULED_VISIT');
+      }
+      expect(includes(rows, cuota4.id)).toBe(false);
+    });
+
+    it('#218 programar la cuota 3 para más adelante esconde a las vencidas hasta esa fecha', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const { creditA, insts } = await seedCustomerWithTwoCredits(collector);
+      const cuota3 = await futureInstallment(creditA, 3, 10);
+      await scheduleVisit(cuota3, collector, daysFromNow(5));
+
+      const rows = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        today(),
+        'TODAY_AND_OVERDUE',
+      );
+      for (const inst of [...insts, cuota3]) expect(includes(rows, inst.id)).toBe(false);
+    });
+
+    it('#218 visita del cliente vencida: vuelven a mora las vencidas, no una cuota futura sin visita propia', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const { creditB, insts } = await seedCustomerWithTwoCredits(collector);
+      const future = await futureInstallment(creditB, 2, 10);
+      await scheduleVisit(insts[2], collector, daysAgo(2));
+
+      const rows = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        today(),
+        'TODAY_AND_OVERDUE',
+      );
+      for (const inst of insts) {
+        const row = rows.find((r) => r.installment_id === inst.id);
+        expect(row).toBeDefined();
+        expect(row.inclusion_reason).toBe('OVERDUE');
+      }
+      expect(includes(rows, future.id)).toBe(false);
+    });
+
+    it('#218 una cuota que vence hoy con visita propia futura espera su visita', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const { creditB } = await seedCustomerWithTwoCredits(collector);
+      const dueToday = await futureInstallment(creditB, 2, 0);
+      await scheduleVisit(dueToday, collector, daysFromNow(3));
+
+      for (const filter of ['TODAY', 'TODAY_AND_OVERDUE']) {
+        const rows = await collectionsQueries.findInstallmentsForSheet(
+          collector.id,
+          today(),
+          filter,
+        );
+        expect(includes(rows, dueToday.id)).toBe(false);
+      }
+    });
+
+    it('#218 una cuota no vencida conserva su visita aunque el cliente tenga otra más nueva', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const { creditA, insts } = await seedCustomerWithTwoCredits(collector);
+      const cuota3 = await futureInstallment(creditA, 3, 10);
+      await scheduleVisit(cuota3, collector, today());
+      const later = daysFromNow(5);
+      await scheduleVisitLater(insts[0], collector, later);
+
+      const rows = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        today(),
+        'TODAY',
+      );
+      const row = rows.find((r) => r.installment_id === cuota3.id);
+      expect(row).toBeDefined();
+      expect(row.inclusion_reason).toBe('SCHEDULED_VISIT');
+      expect(row.next_visit_date).toBe(today());
+      // Las vencidas esperan la visita más nueva del cliente.
+      for (const inst of insts) expect(includes(rows, inst.id)).toBe(false);
+    });
+
+    it('caso B: sin vencidas, la visita de la cuota 3 cubre a la cuota 2 que vence antes', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const { credit, inst: cuota2 } = await seedAssignedInstallment(collector, {
+        installment_number: 2,
+        due_date: today(),
+        original_amount: 1000,
+        amount_paid: 0,
+        status: 'PENDING',
+      });
+      const cuota3 = await futureInstallment(credit, 3, 10);
+      const visit = daysFromNow(5);
+      await scheduleVisit(cuota3, collector, visit);
+
+      const rowsToday = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        today(),
+        'TODAY_AND_OVERDUE',
+      );
+      expect(includes(rowsToday, cuota2.id)).toBe(false);
+      expect(includes(rowsToday, cuota3.id)).toBe(false);
+
+      // El día de la visita entran las dos.
+      const rowsVisit = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        visit,
+        'TODAY',
+      );
+      expect(includes(rowsVisit, cuota2.id)).toBe(true);
+      expect(includes(rowsVisit, cuota3.id)).toBe(true);
+    });
+
+    it('sin visitas, una cuota que vence el día de la planilla entra como DUE_TODAY', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const { inst } = await seedAssignedInstallment(collector, {
+        due_date: today(),
+        original_amount: 1000,
+        amount_paid: 0,
+        status: 'PENDING',
+      });
+
+      const rows = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        today(),
+        'TODAY',
+      );
+      expect(rows.find((r) => r.installment_id === inst.id)?.inclusion_reason).toBe('DUE_TODAY');
+    });
+
+    it('la visita de un cobro parcial pendiente cubre a las demás vencidas hasta esa fecha', async () => {
+      const collector = await createUserFixture({ role: 'COLLECTOR' });
+      const { insts } = await seedCustomerWithTwoCredits(collector);
+      const visit = daysFromNow(4);
+      await createPendingPaymentFixture({
+        installment_id: insts[0].id,
+        collector_id: collector.id,
+        amount_received: 300,
+        next_visit_date: visit,
+        status: 'PENDING',
+      });
+
+      const rowsToday = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        today(),
+        'TODAY_AND_OVERDUE',
+      );
+      for (const inst of insts) expect(includes(rowsToday, inst.id)).toBe(false);
+
+      // El día de la visita entran las otras; la de la pre-carga no, hasta que se resuelva.
+      const rowsVisit = await collectionsQueries.findInstallmentsForSheet(
+        collector.id,
+        visit,
+        'TODAY',
+      );
+      expect(includes(rowsVisit, insts[0].id)).toBe(false);
+      expect(includes(rowsVisit, insts[1].id)).toBe(true);
+      expect(includes(rowsVisit, insts[2].id)).toBe(true);
     });
 
     it('una pre-carga PENDING sin visita no esconde al resto del cliente', async () => {

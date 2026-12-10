@@ -64,6 +64,11 @@ Consecuencias del diseño:
   un actor de campo).
 - El dinero entra a la caja **solo al aprobar**: ahí se exige caja operativa abierta y se
   imputa con desglose por medio (efectivo / transferencia).
+- Mientras las pre-cargas `PENDING` de una cuota cubren todo su saldo, la cuota no admite
+  una visita programada (`SCHEDULED_VISIT` → 409, #220): ese cobro ya está en camino. Al
+  aprobarlas o rechazarlas, la visita se puede volver a programar. Con una pre-carga parcial
+  la cuota sigue debiendo y la visita se puede programar o cambiar. El bloqueo es por cuota:
+  una pre-carga en otra cuota no lo activa.
 
 > **Excepción — enganche y cuotas prepagas al firmar:** es la única "cobranza" que no pasa
 > por pre-carga, porque se cobra *dentro de la aprobación del crédito por el Admin* (esa
@@ -169,3 +174,23 @@ Diferencia      = declared_cash - cash_amount (efectivo)
 - Si se regenera para el mismo cobrador y fecha, la anterior pasa a `REGENERATED` (baja lógica, se conserva el historial). Con `skip_if_exists` no se regenera: se devuelve la existente.
 - Cobradores y no-admins no ven las planillas `REGENERATED`.
 - Cada cobrador solo ve su propia planilla.
+
+## Próxima visita (#204, #218)
+
+- **Dónde se guarda:** por cuota. Sale de `collection_attempts.next_visit_date` (visita programada, "no pagó", "no encontrado"; las anuladas no cuentan) o de `payments.next_visit_date` de un cobro `PENDING` o `APPROVED` (los rechazados no cuentan). Por cuota manda la más reciente por `created_at` (CTE `latest_next_visit`).
+- **Visita del cliente:** la más reciente entre las cuotas de todos sus créditos `ACTIVE` (CTE `customer_next_visit`). La visita es del cliente, no del crédito.
+- **A qué cuotas alcanza** (`visitDateFor` en `collections.queries`, la misma regla en la planilla y en el detalle):
+  - Cuota que **vence hasta la fecha de referencia**, ese día incluido (en la planilla, su fecha; en el detalle, hoy), de cualquier crédito del cliente: manda la visita del cliente. Así, una cuota que vence mientras hay una visita programada queda cubierta, aunque el cliente no tuviera vencidas al programarla.
+  - Cuota que **vence después**: sigue su vencimiento. Si tiene visita propia, manda esa fecha, sea antes o después del vencimiento.
+  - Cuota con **pre-carga `PENDING` por todo su saldo** (sola o sumando varias): conserva su propia visita; la visita programada en otra cuota no la cambia.
+  - Cuota con **pre-carga `PENDING` parcial**: sigue debiendo, así que recibe la visita del cliente como cualquier otra, y se le puede programar o cambiar la visita.
+  - En los dos casos la cuota no entra en la planilla hasta que el admin resuelva el cobro. Si lo rechaza, vuelve a entrar; si lo aprueba y queda saldo, entra con las reglas normales y la visita que tenga.
+  - La fecha que carga el cobrador con un cobro parcial cuenta como visita del cliente aunque el cobro esté pendiente, y alcanza a sus demás cuotas vencidas.
+- **En la planilla** (filtros "Trabajo diario" y "Solo vencidas"):
+  - visita futura → las cuotas vencidas del cliente no entran;
+  - el día de la visita → entran;
+  - visita pasada sin cobro → vuelven como mora;
+  - una cuota que vence el día de la planilla también espera la visita futura del cliente; sin visitas, entra como "vence hoy".
+  - "Todas las pendientes" trae todas las cuotas con saldo y no mira las visitas.
+- **En el detalle del crédito:** las cuotas con saldo vencidas o que vencen hoy muestran la visita del cliente y quién la programó; las que vencen después y las que tienen pre-cargas pendientes por todo su saldo, solo la propia. Una cuota pagada no muestra visita.
+- **Quién programa** (`SCHEDULED_VISIT`): admin, vendedor y mixto, sobre cuotas `PENDING`, `PARTIAL` u `OVERDUE`, con fecha desde hoy y observación obligatoria. Queda imputada al cobrador asignado del cliente, para que caiga en su planilla. Programarla sobre una cuota no vencida también cubre las vencidas del cliente.

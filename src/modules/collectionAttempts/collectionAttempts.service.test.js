@@ -261,6 +261,26 @@ describe('collectionAttempts.create — compat flujo cobrador (NO_PAYMENT)', () 
   });
 });
 
+describe('collectionAttempts.create — visita con pre-carga pendiente total (#220)', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('rechaza con 409 si la cuota tiene una pre-carga PENDING y no registra nada', async () => {
+    mockInstallment({ pending_covers_balance: true });
+    await expect(
+      service.create(
+        {
+          installment_id: 'inst-1',
+          attempt_type: 'SCHEDULED_VISIT',
+          next_visit_date: '2026-06-30',
+          notes: 'Cliente llamó',
+        },
+        ADMIN,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(queries.create).not.toHaveBeenCalled();
+  });
+});
+
 describe('collectionAttempts.getVisitCoverage (#222)', () => {
   beforeEach(() => jest.clearAllMocks());
 

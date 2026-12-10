@@ -785,6 +785,235 @@ const simulate = async ({
 };
 
 /**
+ * Plan de un préstamo al aprobarlo: tasa por frecuencia, cuotas y monto, monto
+ * de la cuota y vencimientos. Única fuente del cálculo: lo usan approve() y la
+ * vista previa (#216), así lo que se ve antes de aprobar es lo que se genera.
+ * @param {object} credit - crédito LOAN (fila de findById)
+ * @param {number} installmentsCount - cantidad de cuotas a generar
+ * @returns {Promise<{rate: number, installmentAmount: number, dueDates: Date[]}>}
+ */
+const buildLoanApprovalPlan = async (credit, installmentsCount) => {
+  const rateRecord = await irQueries.findActiveRate(
+    credit.payment_frequency,
+    installmentsCount,
+    credit.total_amount,
+  );
+  if (!rateRecord)
+    throw {
+      status: 409,
+      message: 'No existe tasa de interés activa para esta combinación y monto.',
+    };
+
+  const installmentAmount = getInstallmentAmount(
+    credit.total_amount,
+    rateRecord.rate,
+    installmentsCount,
+  );
+  // Ancla del cronograma: si el credito tiene first_payment_date persistido
+  // (elegido en el wizard), arrancamos desde ahi. Sino fallback a "hoy +
+  // frecuencia" (comportamiento legacy para creditos pre-migracion 028).
+  const baseDueDates = getDueDatesFromFirstPayment(
+    credit.first_payment_date,
+    installmentsCount,
+    credit.payment_frequency,
+  );
+  const dueDates = await applyBusinessDayRuleToDueDates(baseDueDates, credit.payment_frequency);
+  return { rate: rateRecord.rate, installmentAmount, dueDates };
+};
+
+/**
+ * Plan de una venta financiada al aprobarla: tasa de cada producto, cuota total
+ * (con el enganche descontado del capital) y vencimientos. Toma el precio con
+ * el que se cargó la venta (historical_price), no el precio actual. Única
+ * fuente del cálculo: lo usan approve() y la vista previa (#216).
+ * @param {object} credit - crédito SALE financiado (fila de findById)
+ * @param {Array<object>} creditUnits - unidades de la venta (findCreditUnits)
+ * @param {number} installmentsCount - cantidad de cuotas a generar
+ * @returns {Promise<{downPayment: number, financedAmount: number, productGroups: Map, totalInstallment: number, dueDates: Date[]}>}
+ */
+const buildSaleApprovalPlan = async (credit, creditUnits, installmentsCount) => {
+  const downPayment = parseFloat(credit.down_payment || 0);
+  const totalBase = parseFloat(credit.total_amount);
+  const financedAmount = getFinancedAmount(totalBase, downPayment);
+  const capitalRatio = downPayment > 0 ? financedAmount / totalBase : 1;
+
+  // Agrupar por product_id para buscar la tasa (la tasa es por producto, no por variante)
+  const productGroups = new Map();
+  for (const u of creditUnits) {
+    if (!productGroups.has(u.product_id)) {
+      const rateRecord = await prQueries.findActiveRate(
+        u.product_id,
+        credit.payment_frequency,
+        installmentsCount,
+      );
+      if (!rateRecord)
+        throw {
+          status: 409,
+          message: `No existe tasa configurada para "${u.title}" con ${installmentsCount} cuotas ${credit.payment_frequency}.`,
+        };
+      productGroups.set(u.product_id, {
+        rate: parseFloat(rateRecord.rate),
+        description: u.title,
+        lineTotal: 0,
+        creditProductIds: [],
+      });
+    }
+    const g = productGroups.get(u.product_id);
+    g.lineTotal += u.historical_price;
+    g.creditProductIds.push(u.credit_product_id);
+  }
+
+  let totalInstallment = 0;
+  for (const g of productGroups.values()) {
+    const netLine = g.lineTotal * capitalRatio;
+    totalInstallment += getProductInstallmentContribution(netLine, g.rate, installmentsCount);
+  }
+
+  // Ancla del cronograma: si el credito tiene first_payment_date persistido
+  // (elegido en el wizard), arrancamos desde ahi. Sino fallback a "hoy +
+  // frecuencia" (comportamiento legacy para creditos pre-migracion 028).
+  const baseDueDates = getDueDatesFromFirstPayment(
+    credit.first_payment_date,
+    installmentsCount,
+    credit.payment_frequency,
+  );
+  const dueDates = await applyBusinessDayRuleToDueDates(baseDueDates, credit.payment_frequency);
+  return { downPayment, financedAmount, productGroups, totalInstallment, dueDates };
+};
+
+/**
+ * Corta si alguna unidad de la venta ya no está reservada para el crédito.
+ * Lo usan approve() y la vista previa (#216), con el mismo mensaje.
+ * @param {Array<object>} creditUnits - unidades de la venta (findCreditUnits)
+ */
+const assertUnitsReserved = (creditUnits) => {
+  for (const u of creditUnits) {
+    if (u.unit_status !== 'RESERVED')
+      throw {
+        status: 409,
+        message: `La unidad del producto "${u.title}" ya no está disponible (estado: ${u.unit_status}).`,
+      };
+  }
+};
+
+/**
+ * Productos de la venta para la vista previa: uno por producto, con el total
+ * de sus unidades al precio con el que se cargó la venta.
+ * @param {Array<object>} creditUnits - unidades de la venta (findCreditUnits)
+ * @returns {Array<{title: string, amount: number}>}
+ */
+const previewProducts = (creditUnits) => {
+  const byProduct = new Map();
+  for (const u of creditUnits) {
+    const line = byProduct.get(u.product_id) || { title: u.title, amount: 0 };
+    line.amount = round2(line.amount + u.historical_price);
+    byProduct.set(u.product_id, line);
+  }
+  return [...byProduct.values()];
+};
+
+/**
+ * Vista previa de la aprobación (#216): cómo quedaría el crédito si se aprueba
+ * ahora, sin guardar nada. Usa los mismos planes que approve(). Con cuotas
+ * adelantadas replica lo que hace la aprobación: las adelantadas vencen hoy
+ * (se cobran al aprobar) y las demás ocupan las fechas desde la primera cuota
+ * (o desde hoy, si ya pasó), igual que shiftInstallmentDates.
+ * @param {string} id - crédito PENDING_APPROVAL
+ * @returns {Promise<object>} operación, productos, montos y cronograma
+ */
+const getApprovalPreview = async (id) => {
+  const credit = await queries.findById(id);
+  if (!credit) throw { status: 404, message: 'Crédito no encontrado.' };
+  if (credit.status !== 'PENDING_APPROVAL')
+    throw {
+      status: 409,
+      message: 'Solo los créditos pendientes de aprobación tienen vista previa.',
+    };
+
+  const today = localDate();
+  const totalAmount = parseFloat(credit.total_amount);
+  const result = (fields, schedule) => ({
+    type: credit.type,
+    payment_condition: credit.payment_condition,
+    payment_frequency: credit.payment_frequency,
+    total_amount: totalAmount,
+    down_payment: 0,
+    financed_amount: totalAmount,
+    products: [],
+    prepaid_installments: 0,
+    ...fields,
+    installments_count: schedule.length,
+    installment_amount: schedule.length ? schedule[schedule.length - 1].amount : 0,
+    total_to_return: round2(schedule.reduce((sum, row) => sum + row.amount, 0)),
+    schedule,
+  });
+  const row = (index, dueDate, amount, prepaid = false) => ({
+    installment_number: index + 1,
+    due_date: dueDate,
+    amount,
+    prepaid,
+  });
+
+  if (credit.type === 'LOAN') {
+    const { installmentAmount, dueDates } = await buildLoanApprovalPlan(
+      credit,
+      credit.installments_count,
+    );
+    const amount = round2(installmentAmount);
+    return result(
+      {},
+      dueDates.map((d, i) => row(i, toApiDate(d), amount)),
+    );
+  }
+
+  const creditUnits = await queries.findCreditUnits(id);
+  if (!creditUnits.length)
+    throw { status: 409, message: 'El crédito no tiene unidades asociadas.' };
+  assertUnitsReserved(creditUnits);
+  const products = previewProducts(creditUnits);
+
+  // Contado: una sola cuota por el total, cobrada en el acto.
+  if (credit.payment_condition === 'CASH')
+    return result({ products }, [row(0, today, totalAmount, true)]);
+
+  const count = credit.installments_count;
+  const { downPayment, financedAmount, totalInstallment, dueDates } = await buildSaleApprovalPlan(
+    credit,
+    creditUnits,
+    count,
+  );
+  const amount = round2(totalInstallment);
+  const prepaid = Math.min(parseInt(credit.prepaid_installments || 0), count);
+  let schedule = dueDates.map((d, i) => row(i, toApiDate(d), amount));
+  if (prepaid > 0) {
+    // Misma base que approve() le pasa a shiftInstallmentDates: first_payment_date
+    // tal como está guardada (sin regla de día hábil), o hoy si ya pasó o no hay
+    // (GREATEST ignora el NULL).
+    const firstPayment = credit.first_payment_date;
+    const shiftBase = firstPayment && firstPayment > today ? firstPayment : today;
+    const shifted = getDueDatesFromFirstPayment(
+      shiftBase,
+      count - prepaid,
+      credit.payment_frequency,
+    );
+    schedule = schedule.map((r, i) =>
+      i < prepaid
+        ? { ...r, due_date: today, prepaid: true }
+        : { ...r, due_date: toApiDate(shifted[i - prepaid]) },
+    );
+  }
+  return result(
+    {
+      products,
+      down_payment: downPayment,
+      financed_amount: financedAmount,
+      prepaid_installments: prepaid,
+    },
+    schedule,
+  );
+};
+
+/**
  * Aprueba un crédito pendiente y congela sus condiciones históricas.
  * Para SALE toma product_rates por producto y registra enganches sin afectar la comisión.
  * El adelanto de cuotas posterior se procesa exclusivamente desde el módulo de cobros.
@@ -812,31 +1041,10 @@ const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {
 
   // ── LOAN ─────────────────────────────────────────────────────
   if (credit.type === 'LOAN') {
-    const rateRecord = await irQueries.findActiveRate(
-      credit.payment_frequency,
-      installmentsCount,
-      credit.total_amount,
-    );
-    if (!rateRecord)
-      throw {
-        status: 409,
-        message: 'No existe tasa de interés activa para esta combinación y monto.',
-      };
-
-    const installmentAmount = getInstallmentAmount(
-      credit.total_amount,
-      rateRecord.rate,
+    const { rate, installmentAmount, dueDates } = await buildLoanApprovalPlan(
+      credit,
       installmentsCount,
     );
-    // Ancla del cronograma: si el credito tiene first_payment_date persistido
-    // (elegido en el wizard), arrancamos desde ahi. Sino fallback a "hoy +
-    // frecuencia" (comportamiento legacy para creditos pre-migracion 028).
-    const baseDueDates = getDueDatesFromFirstPayment(
-      credit.first_payment_date,
-      installmentsCount,
-      credit.payment_frequency,
-    );
-    const dueDates = await applyBusinessDayRuleToDueDates(baseDueDates, credit.payment_frequency);
 
     // Desglose de la entrega (#214): el que manda el admin al aprobar o, si no
     // manda nada, el que declaró el vendedor al crear.
@@ -911,7 +1119,7 @@ const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {
         client,
         id,
         adminId,
-        rateRecord.rate,
+        rate,
         installmentsCount,
         activeSession.id,
         disbursement,
@@ -938,13 +1146,7 @@ const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {
     const creditUnits = await queries.findCreditUnits(id);
     if (!creditUnits.length)
       throw { status: 409, message: 'El crédito no tiene unidades asociadas.' };
-    for (const u of creditUnits) {
-      if (u.unit_status !== 'RESERVED')
-        throw {
-          status: 409,
-          message: `La unidad del producto "${u.title}" ya no está disponible (estado: ${u.unit_status}).`,
-        };
-    }
+    assertUnitsReserved(creditUnits);
 
     const totalBase = parseFloat(credit.total_amount);
     // Split declarado al crear (guardado en prepaid_installments_*). Se valida
@@ -1029,60 +1231,13 @@ const approve = async (id, adminId, newInstallmentsCount, disbursementChange = {
   if (!creditUnits.length)
     throw { status: 409, message: 'El crédito no tiene unidades asociadas.' };
 
-  const downPayment = parseFloat(credit.down_payment || 0);
-  const totalBase = parseFloat(credit.total_amount);
-  const financedAmount = getFinancedAmount(totalBase, downPayment);
-  const capitalRatio = downPayment > 0 ? financedAmount / totalBase : 1;
+  assertUnitsReserved(creditUnits);
 
-  for (const u of creditUnits) {
-    if (u.unit_status !== 'RESERVED')
-      throw {
-        status: 409,
-        message: `La unidad del producto "${u.title}" ya no está disponible (estado: ${u.unit_status}).`,
-      };
-  }
-
-  // Agrupar por product_id para buscar la tasa (la tasa es por producto, no por variante)
-  const productGroups = new Map();
-  for (const u of creditUnits) {
-    if (!productGroups.has(u.product_id)) {
-      const rateRecord = await prQueries.findActiveRate(
-        u.product_id,
-        credit.payment_frequency,
-        installmentsCount,
-      );
-      if (!rateRecord)
-        throw {
-          status: 409,
-          message: `No existe tasa configurada para "${u.title}" con ${installmentsCount} cuotas ${credit.payment_frequency}.`,
-        };
-      productGroups.set(u.product_id, {
-        rate: parseFloat(rateRecord.rate),
-        description: u.title,
-        lineTotal: 0,
-        creditProductIds: [],
-      });
-    }
-    const g = productGroups.get(u.product_id);
-    g.lineTotal += u.historical_price;
-    g.creditProductIds.push(u.credit_product_id);
-  }
-
-  let totalInstallment = 0;
-  for (const g of productGroups.values()) {
-    const netLine = g.lineTotal * capitalRatio;
-    totalInstallment += getProductInstallmentContribution(netLine, g.rate, installmentsCount);
-  }
-
-  // Ancla del cronograma: si el credito tiene first_payment_date persistido
-  // (elegido en el wizard), arrancamos desde ahi. Sino fallback a "hoy +
-  // frecuencia" (comportamiento legacy para creditos pre-migracion 028).
-  const baseDueDates = getDueDatesFromFirstPayment(
-    credit.first_payment_date,
+  const { downPayment, productGroups, totalInstallment, dueDates } = await buildSaleApprovalPlan(
+    credit,
+    creditUnits,
     installmentsCount,
-    credit.payment_frequency,
   );
-  const dueDates = await applyBusinessDayRuleToDueDates(baseDueDates, credit.payment_frequency);
   const registerDate = await getActiveJornadaDate();
 
   // V4.3: si el crédito implica un movimiento de caja (downPayment o prepaid),
@@ -2046,6 +2201,7 @@ module.exports = {
   simulate,
   simulateAll,
   approve,
+  getApprovalPreview,
   changeSeller,
   reject,
   earlySettlement,

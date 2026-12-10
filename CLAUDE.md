@@ -65,6 +65,7 @@ src/
 - Al aprobar SALE: buscar tasa en `product_rates` (por `product_id + frequency + installments_count`).
 - Al aprobar LOAN: buscar tasa en `interest_rates` (por `frequency + installments_count + monto`).
 - El préstamo se entrega en efectivo, transferencia o mixto (#214): el vendedor lo declara al crear (`disbursement_*`) y el admin puede cambiarlo al aprobar. Sale de la caja del día, y cada parte se valida contra el saldo de la caja en ese medio. Sin desglose, todo en efectivo.
+- Vista previa antes de aprobar (`GET /credits/:id/approval-preview`, solo ADMIN, #216): sale de `buildLoanApprovalPlan` / `buildSaleApprovalPlan`, las mismas funciones que usa `approve()`. Si cambia el cálculo de la aprobación, la vista previa lo sigue sola.
 - La tasa se congela en `credit_products.historical_rate` e `installments.original_amount` al aprobar.
 - Stock: se descuenta al aprobar (no al crear). Unidades van `AVAILABLE → RESERVED → SOLD`.
 - `down_payment` reduce el capital financiado. La comisión es sobre el total de la venta, enganche incluido (#206).
@@ -76,6 +77,13 @@ src/
 - Al adelantar cuotas: marcarlas `PAID` con nota "Pago adelantado" y correr fechas de las restantes (guardar `original_due_date`).
 - Si era la última cuota pendiente: crédito pasa a `SETTLED` automáticamente.
 - Mora y pre-cargas: el cron no cobra mora sobre la parte del saldo cubierta por pre-cargas `PENDING`, y una renovación `PENDING` congela la mora de la cuota (#170). La demora en aprobar es de la empresa, no del cliente.
+- Visita y pre-cargas: no se puede programar una visita (`SCHEDULED_VISIT`) sobre una cuota cuyas pre-cargas `PENDING` cubren todo su saldo (409, #220). Ese cobro ya está en camino; la visita se programa cuando el admin lo aprueba o lo rechaza. Con una pre-carga parcial la cuota sigue debiendo, y la visita se puede programar o cambiar aunque el cobro ya traiga una fecha. El front oculta el botón solo en el caso total, y la planilla del cobrador ya bloquea "No pagó" / "No encontrado" con cualquier pre-carga pendiente.
+
+### Próxima visita (#204, #218)
+- La visita se guarda por cuota: `collection_attempts.next_visit_date` (visita programada, "no pagó", "no encontrado") o `payments.next_visit_date` de un cobro `PENDING`/`APPROVED`. La que manda es la del **cliente**: la más reciente (`created_at`) entre las cuotas de todos sus créditos `ACTIVE`.
+- La visita del cliente alcanza **solo a las cuotas que vencen hasta la fecha de referencia**, ese día incluido (en la planilla, su fecha; en el detalle del crédito, hoy), de cualquiera de sus créditos. Así, lo que vence mientras hay una visita programada espera esa visita. Una cuota que vence después sigue su vencimiento, salvo que tenga visita propia: entonces manda esa fecha, sea antes o después del vencimiento. Una cuota cuyas pre-cargas `PENDING` cubren todo su saldo conserva su propia visita; con una pre-carga parcial sigue debiendo y recibe la visita del cliente. Con cualquier pre-carga pendiente, la cuota no entra en la planilla hasta que el admin resuelva el cobro: si lo aprueba y queda saldo, entra con las reglas normales. Una sola regla para la planilla y el detalle: `visitDateFor` en `collections.queries`.
+- Planilla con "Trabajo diario" o "Solo vencidas": una visita futura saca de la planilla las cuotas vencidas del cliente y las que vencen el día de la planilla; el día de la visita entran; si la visita pasa sin cobro, vuelven a mora. La fecha que carga el cobrador con un cobro parcial es una visita más y alcanza a las demás vencidas. Sin visitas, una cuota que vence el día de la planilla entra como "vence hoy". "Todas las pendientes" no mira las visitas.
+- Programan visitas (`SCHEDULED_VISIT`) el admin, el vendedor y el mixto, sobre cuotas `PENDING`/`PARTIAL`/`OVERDUE`, con fecha desde hoy y observación obligatoria. Se imputa al cobrador asignado del cliente. Programarla sobre una cuota no vencida también cubre las vencidas del cliente.
 
 ### Comisiones
 - Solo ventas tipo SALE generan comisión: **total de la venta × `commission_rate`** (default 8%), donde total = enganche + suma de las cuotas generadas al aprobar (`original_amount`, el plan con interés). En contado el total es el precio. Se fija al aprobar: un cambio de plan posterior no la recalcula (#206). Las comisiones anteriores a #206 quedaron calculadas sobre `total_amount` (precio de contado) y no se recalcularon. La base queda guardada en `commissions.sale_amount` (migración 061; las anteriores con `total_amount`), y es lo que las pantallas muestran como "Venta".
@@ -126,5 +134,5 @@ src/
 - **No leer el proyecto completo al iniciar. Leer solo lo necesario.**
 
 ## Referencia completa
-- Casos de uso: `docs/casos-de-uso.md`.
+- Casos de uso: `docs/claude-casos-de-uso.md`.
 - **Modelo de Caja V4 (fuente de verdad arquitectónica):** `docs/cash-model-v4.md`.
