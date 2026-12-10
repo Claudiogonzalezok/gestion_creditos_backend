@@ -267,7 +267,6 @@ describe('collectionAttempts.getVisitCoverage (#222)', () => {
   const COUNTS = {
     visit_date: '2026-06-30',
     overdue_installments: 2,
-    upcoming_installments: 1,
     credits_count: 2,
   };
 

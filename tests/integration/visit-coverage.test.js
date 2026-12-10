@@ -1,6 +1,7 @@
-// #222 — aviso al programar una visita: cuántas cuotas del cliente, aparte de la
-// que se gestiona, quedarían cubiertas por una visita en esa fecha (vencidas y
-// las que vencen hasta la visita), de todos sus créditos ACTIVE. Las cuotas con
+// #222 — aviso al programar una visita: cuántas cuotas VENCIDAS del cliente,
+// aparte de la que se gestiona, toman la fecha de la visita, de todos sus
+// créditos ACTIVE. Las que todavía no vencen no se cuentan: el aviso no habla de
+// ellas, aunque la regla las cubra cuando venzan antes de la visita. Las cuotas con
 // pre-cargas PENDING por todo su saldo no cuentan: conservan su propia visita.
 // Una pre-carga parcial sí cuenta, porque la cuota sigue debiendo.
 
@@ -78,7 +79,7 @@ const seedCustomer = async (collector) => {
 };
 
 describe('#222 — GET /collection-attempts/visit-coverage', () => {
-  it('cuenta las otras vencidas y las que vencen hasta la visita, en todos los créditos ACTIVE', async () => {
+  it('cuenta las otras vencidas, en todos los créditos ACTIVE', async () => {
     const collector = await createUserFixture({ role: 'COLLECTOR' });
     const admin = await createUserFixture({ role: 'ADMIN' });
     const { a1 } = await seedCustomer(collector);
@@ -88,17 +89,15 @@ describe('#222 — GET /collection-attempts/visit-coverage', () => {
 
     expect(res.status).toBe(200);
     // a2, b1 y b3 (pre-carga parcial) vencidas. a1 es la gestionada, b2 tiene
-    // pre-carga por todo el saldo y C no está ACTIVE. a3 vence antes de la
-    // visita; a4, después.
+    // pre-carga por todo el saldo y C no está ACTIVE. a3 y a4 no vencieron.
     expect(res.body.data).toEqual({
       visit_date: visit,
       overdue_installments: 3,
-      upcoming_installments: 1,
       credits_count: 2,
     });
   });
 
-  it('una visita para hoy no suma cuotas futuras', async () => {
+  it('programar una cuota no vencida cuenta las vencidas del cliente', async () => {
     const collector = await createUserFixture({ role: 'COLLECTOR' });
     const admin = await createUserFixture({ role: 'ADMIN' });
     const { a3 } = await seedCustomer(collector);
@@ -106,26 +105,43 @@ describe('#222 — GET /collection-attempts/visit-coverage', () => {
     const res = await coverage(admin, a3.id, today());
 
     expect(res.status).toBe(200);
-    expect(res.body.data).toMatchObject({
+    expect(res.body.data).toEqual({
+      visit_date: today(),
       overdue_installments: 4,
-      upcoming_installments: 0,
       credits_count: 2,
     });
   });
 
-  it('sin otras cuotas cubiertas devuelve ceros', async () => {
+  it('crédito sin vencidas: programar la última cuota no cuenta las anteriores no vencidas', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
     const credit = await createCreditFixture();
-    const only = await inst(credit, 1, daysFromNow(10), { status: 'PENDING' });
+    const pending = { status: 'PENDING' };
+    await inst(credit, 1, daysFromNow(2), pending);
+    await inst(credit, 2, daysFromNow(9), pending);
+    const last = await inst(credit, 3, daysFromNow(16), pending);
 
-    const res = await coverage(admin, only.id, daysFromNow(3));
+    const res = await coverage(admin, last.id, daysFromNow(20));
 
     expect(res.status).toBe(200);
-    expect(res.body.data).toMatchObject({
+    expect(res.body.data).toEqual({
+      visit_date: daysFromNow(20),
       overdue_installments: 0,
-      upcoming_installments: 0,
       credits_count: 0,
     });
+  });
+
+  it('credits_count cuenta solo los créditos con vencidas', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const customer = await createCustomerFixture();
+    const withOverdue = await createCreditFixture({ customer_id: customer.id });
+    const onlyFuture = await createCreditFixture({ customer_id: customer.id });
+    const target = await inst(withOverdue, 1, daysAgo(10));
+    await inst(withOverdue, 2, daysAgo(3));
+    await inst(onlyFuture, 1, daysFromNow(2), { status: 'PENDING' });
+
+    const res = await coverage(admin, target.id, daysFromNow(5));
+
+    expect(res.body.data).toMatchObject({ overdue_installments: 1, credits_count: 1 });
   });
 
   it('el cobrador consulta su cartera, no la de otro', async () => {
