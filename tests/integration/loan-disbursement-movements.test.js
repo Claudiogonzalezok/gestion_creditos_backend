@@ -74,6 +74,8 @@ describe('#127 — egresos de préstamo en el listado de movimientos de la sesi�
     expect(loan.monto).toBe(40000);
     expect(loan.metodo_pago).toBe('EFECTIVO');
     expect(loan.credit_id).toBe(credit.id);
+    // Un desembolso no es un cobro: "Ver operación" lleva al crédito (#224).
+    expect(loan.payment_id).toBeNull();
     expect(loan.concepto).toMatch(/préstamo/i);
     expect(loan.fecha_hora).not.toBeNull();
   });
@@ -86,6 +88,7 @@ describe('#127 — egresos de préstamo en el listado de movimientos de la sesi�
     const refund = rows.find((r) => r.id === refundId);
     expect(refund).toMatchObject({ tipo: 'EGRESO', monto: 2000, metodo_pago: 'EFECTIVO' });
     expect(refund.credit_id).toBe(credit.id);
+    expect(refund.payment_id).toBeNull();
 
     const totals = await cashSessionsQueries.computeSessionTotals(session.id);
     const listed = rows
