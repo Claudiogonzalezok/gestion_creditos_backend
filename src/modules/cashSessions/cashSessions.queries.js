@@ -769,7 +769,9 @@ const createConversion = async (
  * Lista los movimientos imputados a una caja operativa en una sola consulta,
  * incluidos los egresos por desembolso de préstamos y devoluciones por cambio de plan.
  * `credit_id` viene informado en cobros, anticipos y egresos de préstamo (null en el resto).
- * `payment_id` solo en los cobros (#224): con él, Caja abre el detalle del cobro.
+ * `payment_id` solo en los cobros (#224): con él, Caja abre el detalle del cobro. En esas
+ * filas es igual al `id` (el id del cobro); la columna existe para distinguir un cobro de
+ * un anticipo o un desembolso, que también traen `credit_id`.
  * @param {string} cashSessionId - Caja operativa a consultar.
  * @returns {Promise<object[]>} Movimientos normalizados para la vista de jornada.
  */
