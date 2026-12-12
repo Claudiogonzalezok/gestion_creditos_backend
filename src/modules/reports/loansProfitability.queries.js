@@ -85,16 +85,22 @@ const getPeriodSeries = async (dateFrom, dateTo, groupBy) => {
      ),
      dated AS (
        SELECT p.*,
-              COALESCE(p.own_date, par.own_date, p.approved_at::date) AS day,
+              -- La reversión de una cuota hija no tiene caja ni padre: toma la
+              -- jornada de la reversión del cobro padre.
+              COALESCE(p.own_date, par.own_date, rpar.own_date, p.approved_at::date) AS day,
               -- Una reversión hereda el tipo del cobro que revierte.
               COALESCE(orig.generation_type, p.generation_type) AS kind,
-              CASE
+              -- Una reversión cuyo original no está aprobado no imputa nada: sin
+              -- el 0, su NULL haría contar otra vez todo lo cobrado de la cuota.
+              COALESCE(CASE
                 WHEN p.is_reversal THEN -(orig.amount - COALESCE(och.amount, 0))
                 ELSE p.amount - COALESCE(ch.amount, 0)
-              END AS applied
+              END, 0) AS applied
        FROM pay p
        LEFT JOIN pay par       ON par.id = p.parent_payment_id
        LEFT JOIN pay orig      ON orig.id = p.reversed_by_payment_id
+       LEFT JOIN pay rpar      ON rpar.is_reversal
+                              AND rpar.reversed_by_payment_id = orig.parent_payment_id
        LEFT JOIN children ch   ON ch.id = p.id
        LEFT JOIN children och  ON och.id = orig.id
      ),
