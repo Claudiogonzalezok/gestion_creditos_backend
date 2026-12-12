@@ -22,6 +22,7 @@ const {
   createCreditFixture,
   createInstallmentFixture,
   createUserFixture,
+  createPendingPaymentFixture,
 } = require('./helpers/fixtures');
 const { today, daysAgo, daysFromNow } = require('./helpers/dates');
 const { generateInternalToken } = require('../../src/utils/jwt');
@@ -360,6 +361,80 @@ describe('GET /api/reports/loans-profitability — período', () => {
 
     const { period } = (await get({ date_from: today(), date_to: today() })).body.data;
     expect(period.collected).toMatchObject({ capital: 400, interest: 100 });
+  });
+});
+
+describe('GET /api/reports/loans-profitability — reversiones', () => {
+  it('la reversión de una cuota hija toma la jornada de la reversión del padre', async () => {
+    const L = await loan({
+      total: 1000,
+      approvedAt: '2026-05-01T12:00:00-03:00',
+      installments: [{ original_amount: 625 }, { original_amount: 625 }],
+    });
+    const parent = await insertPayment({
+      installment_id: L.inst[0].id,
+      amount: 1000,
+      date: '2026-05-10',
+    });
+    const child = await insertPayment({
+      installment_id: L.inst[1].id,
+      amount: 375,
+      approved_at: '2026-05-10T12:00:00-03:00',
+      generation_type: 'ADVANCE_DISTRIBUTION',
+      parent_payment_id: parent,
+    });
+    // La reversión se hace en la jornada del 20/5; la de la hija no tiene caja y
+    // se aprobó pasada la medianoche.
+    await insertPayment({
+      installment_id: L.inst[0].id,
+      amount: 1000,
+      date: '2026-05-20',
+      is_reversal: true,
+      reversed_by_payment_id: parent,
+    });
+    await insertPayment({
+      installment_id: L.inst[1].id,
+      amount: 375,
+      approved_at: '2026-05-21T00:30:00-03:00',
+      is_reversal: true,
+      reversed_by_payment_id: child,
+    });
+
+    const { series, period } = (
+      await get({ date_from: '2026-05-01', date_to: '2026-05-31', group_by: 'day' })
+    ).body.data;
+
+    expect(series.find((r) => r.period_start === '2026-05-20')).toMatchObject({
+      capital: -800,
+      interest: -200,
+    });
+    expect(series.find((r) => r.period_start === '2026-05-21')).toBeUndefined();
+    expect(period.collected).toMatchObject({ capital: 0, interest: 0, total: 0 });
+  });
+
+  it('una reversión cuyo cobro original no está aprobado no vuelve a contar lo cobrado', async () => {
+    const L = await loan({
+      total: 1000,
+      approvedAt: '2026-05-01T12:00:00-03:00',
+      installments: [{ original_amount: 1250 }],
+    });
+    await insertPayment({ installment_id: L.inst[0].id, amount: 500, date: '2026-05-10' });
+    const pending = await createPendingPaymentFixture({
+      installment_id: L.inst[0].id,
+      amount_received: 300,
+    });
+    await insertPayment({
+      installment_id: L.inst[0].id,
+      amount: 300,
+      date: '2026-05-11',
+      is_reversal: true,
+      reversed_by_payment_id: pending.id,
+    });
+
+    const { period } = (await get({ date_from: '2026-05-01', date_to: '2026-05-31' })).body.data;
+
+    // Solo el cobro de 500: 400 de capital y 100 de interés, una sola vez.
+    expect(period.collected).toMatchObject({ capital: 400, interest: 100, penalty: 0, total: 500 });
   });
 });
 
