@@ -85,6 +85,13 @@ src/
 - Planilla con "Trabajo diario" o "Solo vencidas": una visita futura saca de la planilla las cuotas vencidas del cliente y las que vencen el día de la planilla; el día de la visita entran; si la visita pasa sin cobro, vuelven a mora. La fecha que carga el cobrador con un cobro parcial es una visita más y alcanza a las demás vencidas. Sin visitas, una cuota que vence el día de la planilla entra como "vence hoy". "Todas las pendientes" no mira las visitas.
 - Programan visitas (`SCHEDULED_VISIT`) el admin, el vendedor y el mixto, sobre cuotas `PENDING`/`PARTIAL`/`OVERDUE`, con fecha desde hoy y observación obligatoria. Se imputa al cobrador asignado del cliente. Programarla sobre una cuota no vencida también cubre las vencidas del cliente.
 
+### Rentabilidad de préstamos (Reportes, rama vpsClaudio)
+- `GET /reports/loans-profitability?date_from&date_to&group_by` (solo ADMIN, solo lectura, solo `LOAN`). Queries en `reports/loansProfitability.queries.js`.
+- **Prorrateo:** el total pactado de un préstamo es Σ `original_amount` de sus cuotas sin las `PLAN_CHANGE_CANCELLED` (el mismo "total a devolver" del detalle). Cada peso cobrado cubre primero el importe original de la cuota y se reparte capital/interés en la proporción capital / total pactado. Lo que excede el importe original de la cuota es **mora**: ganancia, informada aparte. Las renovaciones (`RENEWAL`) son ganancia completa y no bajan el capital.
+- Las reversiones restan; el excedente de un cobro se imputa a cada cuota hija (`ADVANCE_DISTRIBUTION`, que toma la jornada del padre) y el padre imputa a su cuota solo el resto. La fecha de un cobro es su jornada (caja → `business_days`) o `legacy_register_date`.
+- Prestado en el período = préstamos aprobados en esa jornada, sin refinanciaciones (no sale dinero). Castigos: capital perdido = capital − capital recuperado.
+- La cartera (capital en la calle, ganancia esperada/cobrada/por cobrar, mora pendiente, antigüedad del atraso) es de los préstamos `ACTIVE` a hoy y sale de `amount_paid` de las cuotas.
+
 ### Comisiones
 - Solo ventas tipo SALE generan comisión: **total de la venta × `commission_rate`** (default 8%), donde total = enganche + suma de las cuotas generadas al aprobar (`original_amount`, el plan con interés). En contado el total es el precio. Se fija al aprobar: un cambio de plan posterior no la recalcula (#206). Las comisiones anteriores a #206 quedaron calculadas sobre `total_amount` (precio de contado) y no se recalcularon. La base queda guardada en `commissions.sale_amount` (migración 061; las anteriores con `total_amount`), y es lo que las pantallas muestran como "Venta".
 - Se registra en la misma transacción atómica que aprueba el crédito.
