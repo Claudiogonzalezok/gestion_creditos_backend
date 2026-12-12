@@ -70,6 +70,8 @@ describe('GET /api/cash-sessions/:id/movements', () => {
           'monto',
           'metodo_pago',
           'credit_id',
+          // Cobro de la fila (#224): abre su detalle desde Caja; null si no es un cobro.
+          'payment_id',
           'monto_efectivo',
           'monto_transferencia',
           // Origen del ingreso manual (MANUAL / GENERAL_CASH, #128); null en el resto.
@@ -87,12 +89,14 @@ describe('GET /api/cash-sessions/:id/movements', () => {
       responsable: admin.full_name,
     });
     expect(ingreso.credit_id).toEqual(expect.any(String));
+    expect(ingreso.payment_id).toBe(payment.id);
     const egreso = rows.find((r) => r.tipo === 'EGRESO');
     expect(egreso).toMatchObject({
       concepto: 'gasto qa',
       monto: 100,
       metodo_pago: 'EFECTIVO',
       credit_id: null,
+      payment_id: null,
       monto_efectivo: 100,
       monto_transferencia: 0,
     });

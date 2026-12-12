@@ -769,12 +769,15 @@ const createConversion = async (
  * Lista los movimientos imputados a una caja operativa en una sola consulta,
  * incluidos los egresos por desembolso de préstamos y devoluciones por cambio de plan.
  * `credit_id` viene informado en cobros, anticipos y egresos de préstamo (null en el resto).
+ * `payment_id` solo en los cobros (#224): con él, Caja abre el detalle del cobro. En esas
+ * filas es igual al `id` (el id del cobro); la columna existe para distinguir un cobro de
+ * un anticipo o un desembolso, que también traen `credit_id`.
  * @param {string} cashSessionId - Caja operativa a consultar.
  * @returns {Promise<object[]>} Movimientos normalizados para la vista de jornada.
  */
 const findMovementsBySessionId = async (cashSessionId) => {
   const r = await pool.query(
-    `SELECT id, concepto, fecha_hora, responsable, tipo, monto, metodo_pago, credit_id,
+    `SELECT id, concepto, fecha_hora, responsable, tipo, monto, metodo_pago, credit_id, payment_id,
             monto_efectivo, monto_transferencia, source
      FROM (
        SELECT
@@ -790,6 +793,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
            ELSE p.payment_method
          END AS metodo_pago,
          cr.id AS credit_id,
+         p.id AS payment_id,
          p.amount_cash::float8 AS monto_efectivo,
          p.amount_transfer::float8 AS monto_transferencia,
          NULL::text AS source
@@ -816,6 +820,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
            ELSE e.payment_method
          END AS metodo_pago,
          NULL::uuid AS credit_id,
+         NULL::uuid AS payment_id,
          (CASE WHEN e.payment_method = 'CASH' THEN e.amount ELSE 0 END)::float8 AS monto_efectivo,
          (CASE WHEN e.payment_method = 'TRANSFER' THEN e.amount ELSE 0 END)::float8 AS monto_transferencia,
          NULL::text AS source
@@ -839,6 +844,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
            ELSE mi.payment_method
          END AS metodo_pago,
          NULL::uuid AS credit_id,
+         NULL::uuid AS payment_id,
          mi.amount_cash::float8 AS monto_efectivo,
          mi.amount_transfer::float8 AS monto_transferencia,
          mi.source AS source
@@ -864,6 +870,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
            ELSE cdp.payment_method
          END AS metodo_pago,
          cdp.credit_id AS credit_id,
+         NULL::uuid AS payment_id,
          cdp.amount_cash::float8 AS monto_efectivo,
          cdp.amount_transfer::float8 AS monto_transferencia,
          NULL::text AS source
@@ -891,6 +898,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
            CASE cc.target_method WHEN 'CASH' THEN 'EFECTIVO' ELSE 'TRANSFERENCIA' END
          ) AS metodo_pago,
          NULL::uuid AS credit_id,
+         NULL::uuid AS payment_id,
          (CASE WHEN cc.source_method = 'CASH' THEN -cc.amount WHEN cc.target_method = 'CASH' THEN cc.amount ELSE 0 END)::float8 AS monto_efectivo,
          (CASE WHEN cc.source_method = 'TRANSFER' THEN -cc.amount WHEN cc.target_method = 'TRANSFER' THEN cc.amount ELSE 0 END)::float8 AS monto_transferencia,
          NULL::text AS source
@@ -915,6 +923,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
            ELSE d.payment_method
          END AS metodo_pago,
          NULL::uuid AS credit_id,
+         NULL::uuid AS payment_id,
          (CASE WHEN d.payment_method = 'CASH' THEN d.amount ELSE 0 END)::float8 AS monto_efectivo,
          (CASE WHEN d.payment_method = 'TRANSFER' THEN d.amount ELSE 0 END)::float8 AS monto_transferencia,
          NULL::text AS source
@@ -940,6 +949,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
            ELSE c.disbursement_method
          END AS metodo_pago,
          c.id AS credit_id,
+         NULL::uuid AS payment_id,
          c.disbursement_cash::float8 AS monto_efectivo,
          c.disbursement_transfer::float8 AS monto_transferencia,
          NULL::text AS source
@@ -961,6 +971,7 @@ const findMovementsBySessionId = async (cashSessionId) => {
          pc.excess_amount::float8 AS monto,
          'EFECTIVO' AS metodo_pago,
          pc.credit_id,
+         NULL::uuid AS payment_id,
          pc.excess_amount::float8 AS monto_efectivo,
          0::float8 AS monto_transferencia,
          NULL::text AS source
