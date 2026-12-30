@@ -6,7 +6,7 @@ const { getSalaryWeekStart } = require('./salaryWeek');
 // ── Comisiones ────────────────────────────────────────────────
 
 const findCommissions = async (
-  { userId, status, weekStart, available, liquidationId, pagination } = {},
+  { userId, status, weekStart, available, liquidationId, liquidationIds, pagination } = {},
   db = pool,
 ) => {
   let q = `
@@ -63,6 +63,10 @@ const findCommissions = async (
   if (liquidationId) {
     params.push(liquidationId);
     q += ` AND cm.liquidation_id = $${params.length}`;
+  }
+  if (liquidationIds) {
+    params.push(liquidationIds);
+    q += ` AND cm.liquidation_id = ANY($${params.length}::uuid[])`;
   }
   q += ` ORDER BY cm.created_at DESC, cm.id DESC`;
   return runListQuery(q, params, pagination, db);
@@ -254,7 +258,7 @@ const findSalaryWeekHolder = async (client, userId, salaryWeekStart, excludeId =
   return r.rows[0]?.status ?? null;
 };
 
-const findLiquidations = async ({ id, userId, status } = {}) => {
+const findLiquidations = async ({ id, userId, status, dateFrom, dateTo } = {}) => {
   let q = `
     SELECT cl.id, cl.user_id, cl.week_start, cl.week_end,
            cl.commissions_total::float8, cl.salary_amount::float8, cl.total_paid::float8,
@@ -280,6 +284,16 @@ const findLiquidations = async ({ id, userId, status } = {}) => {
   if (status) {
     params.push(status);
     q += ` AND cl.status = $${params.length}`;
+  }
+  // Día de pago en hora de Argentina; sin paid_at no coincide.
+  const paidDay = `(cl.paid_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date`;
+  if (dateFrom) {
+    params.push(dateFrom);
+    q += ` AND ${paidDay} >= $${params.length}::date`;
+  }
+  if (dateTo) {
+    params.push(dateTo);
+    q += ` AND ${paidDay} <= $${params.length}::date`;
   }
   q += ` ORDER BY COALESCE(cl.paid_at, cl.created_at) DESC, cl.id DESC`;
   return (await pool.query(q, params)).rows;

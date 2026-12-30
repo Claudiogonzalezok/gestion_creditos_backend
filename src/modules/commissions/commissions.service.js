@@ -377,16 +377,37 @@ const liquidate = async (data, adminId) => {
   }
 };
 
+/** Agrega a cada liquidación sus comisiones, con una sola consulta. */
+const withCommissions = async (liquidations) => {
+  const commissions = await queries.findCommissions({
+    liquidationIds: liquidations.map((l) => l.id),
+  });
+  const byLiquidation = new Map(liquidations.map((l) => [l.id, []]));
+  for (const c of commissions) byLiquidation.get(c.liquidation_id).push(c);
+  return liquidations.map((l) => ({ ...l, commissions: byLiquidation.get(l.id) }));
+};
+
 /** Listado. Sin status solo trae las pagadas; el Admin recibe además lo pendiente. */
-const getLiquidations = async ({ userId, status }, requestingUser) => {
-  if (requestingUser.role !== 'ADMIN') {
-    return { items: await queries.findLiquidations({ userId: requestingUser.id, status: 'PAID' }) };
+const getLiquidations = async (
+  { userId, status, dateFrom, dateTo, includeCommissions },
+  requestingUser,
+) => {
+  const isAdmin = requestingUser.role === 'ADMIN';
+  if (includeCommissions && !isAdmin)
+    throw { status: 403, message: 'Solo el administrador puede incluir las comisiones.' };
+  const dates = { dateFrom, dateTo };
+  if (!isAdmin) {
+    const own = { ...dates, userId: requestingUser.id, status: 'PAID' };
+    return { items: await queries.findLiquidations(own) };
   }
   const [items, total] = await Promise.all([
-    queries.findLiquidations({ userId, status: status || 'PAID' }),
+    queries.findLiquidations({ ...dates, userId, status: status || 'PAID' }),
     queries.getPendingLiquidationsTotal(userId),
   ]);
-  return { items, summary: { total_to_pay: total } };
+  return {
+    items: includeCommissions ? await withCommissions(items) : items,
+    summary: { total_to_pay: total },
+  };
 };
 
 const getLiquidation = async (id) => {

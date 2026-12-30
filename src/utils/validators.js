@@ -1300,6 +1300,18 @@ const liquidationItemsRules = [
 
 const liquidationId = [isUUIDParam('id', 'El ID de la liquidación')];
 
+/** true si es un string 'YYYY-MM-DD' de una fecha que existe (año 0000 no). */
+const isRealDay = (value) => {
+  if (typeof value !== 'string' || !/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const day = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(value);
+};
+
+const dayQuery = (field) =>
+  query(field)
+    .custom((value) => value === undefined || isRealDay(value))
+    .withMessage(`${field} debe ser una fecha válida en formato YYYY-MM-DD.`);
+
 const commissions = {
   listFilters: ['user_id', 'status', 'week_start', 'available'].map((field) =>
     ofType(field, 'string', { location: query }),
@@ -1324,6 +1336,24 @@ const commissions = {
       .optional()
       .isIn(['PENDING', 'PAID', 'CANCELLED'])
       .withMessage('status debe ser PENDING, PAID o CANCELLED.'),
+    dayQuery('date_from'),
+    dayQuery('date_to'),
+    query('date_from')
+      .custom((from, { req }) => {
+        const to = req.query.date_to;
+        return !isRealDay(from) || !isRealDay(to) || from <= to;
+      })
+      .withMessage('date_from no puede ser posterior a date_to.'),
+    query('include_commissions')
+      .custom((value) => value === undefined || value === 'true' || value === 'false')
+      .withMessage('include_commissions debe ser true o false.'),
+    // A los demás roles se les responde 403 en el servicio.
+    query('include_commissions')
+      .custom(
+        (value, { req }) =>
+          value !== 'true' || req.user.role !== 'ADMIN' || Boolean(req.query.user_id),
+      )
+      .withMessage('include_commissions requiere user_id.'),
   ],
   liquidationId,
   createLiquidation: [
