@@ -30,8 +30,8 @@ alta de cliente → solicitud → aprobación → cuotas → cobranza → cierre
 
 **Flujo:** Login con DNI + contraseña → JWT según portal (interno: 8hs, cliente: 30min).
 **Primer acceso:** Contraseña temporal → cambio obligatorio antes de operar.
-**Bloqueo:** 3 intentos fallidos → Admin desbloquea manualmente.
-**No hay recuperación automática:** el Admin resetea y comunica la nueva contraseña.
+**Bloqueo:** 3 intentos fallidos → desbloqueo manual (usuarios del sistema: Admin; clientes del portal: ver CU11).
+**No hay recuperación automática:** el Admin resetea y comunica la nueva contraseña a los usuarios del sistema (clientes del portal: ver CU11).
 **JWT doble:** `sistema-interno` y `portal-cliente` son incompatibles entre sí.
 **Cambio de rol:** invalida inmediatamente todos los tokens del usuario (`force_relogin_at`).
 
@@ -143,7 +143,7 @@ No persiste ningún dato. Resultados orientativos.
 
 ## CU11 — Ver estado de cuenta propio (portal cliente)
 
-Cliente accede con DNI + contraseña. El Admin habilita el acceso previamente.
+Cliente accede con DNI + contraseña. El acceso se habilita previamente; el portal (habilitar, deshabilitar, resetear contraseña, desbloquear) lo gestionan `ADMIN`, `SELLER`, `COLLECTOR` y `SELLER_COLLECTOR`; un `COLLECTOR` puro solo con sus clientes asignados (404 si no).
 Solo lectura: deuda total, cuotas próximas a vencer, cronograma de créditos.
 Sesión de 30 minutos de inactividad. Bloqueo tras 3 intentos fallidos.
 

@@ -104,7 +104,7 @@ const activate = async (req, res) => {
 // PATCH /api/customers/:id/enable-portal
 const enablePortal = async (req, res) => {
   try {
-    const result = await service.enablePortal(req.params.id);
+    const result = await service.enablePortal(req.params.id, req.user);
     return response.success(
       res,
       result,
@@ -120,7 +120,7 @@ const enablePortal = async (req, res) => {
 // PATCH /api/customers/:id/disable-portal
 const disablePortal = async (req, res) => {
   try {
-    await service.disablePortal(req.params.id);
+    await service.disablePortal(req.params.id, req.user);
     return response.success(res, null, 'Acceso al portal deshabilitado.');
   } catch (err) {
     if (err.status === 404) return response.notFound(res, err.message);
@@ -132,7 +132,7 @@ const disablePortal = async (req, res) => {
 // PATCH /api/customers/:id/reset-portal-password
 const resetPortalPassword = async (req, res) => {
   try {
-    const result = await service.resetPortalPassword(req.params.id);
+    const result = await service.resetPortalPassword(req.params.id, req.user);
     return response.success(
       res,
       result,
@@ -148,7 +148,7 @@ const resetPortalPassword = async (req, res) => {
 // PATCH /api/customers/:id/unlock-portal
 const unlockPortal = async (req, res) => {
   try {
-    await service.unlockPortal(req.params.id);
+    await service.unlockPortal(req.params.id, req.user);
     return response.success(res, null, 'Cuenta del portal desbloqueada correctamente.');
   } catch (err) {
     if (err.status === 404) return response.notFound(res, err.message);

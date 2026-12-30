@@ -450,9 +450,9 @@ GET    /api/customers/:id            → COLLECTOR: solo clientes asignados (404
 POST   /api/customers
 PUT    /api/customers/:id            # campo omitido no cambia; null o "" en phone/email/address/assigned_collector_id lo deja en NULL
 PATCH  /api/customers/:id/deactivate | activate
-PATCH  /api/customers/:id/enable-portal | disable-portal
-PATCH  /api/customers/:id/reset-portal-password
-PATCH  /api/customers/:id/unlock-portal
+PATCH  /api/customers/:id/enable-portal | disable-portal   # ADMIN, SELLER, COLLECTOR, SELLER_COLLECTOR
+PATCH  /api/customers/:id/reset-portal-password            # COLLECTOR: solo clientes asignados (404 si no)
+PATCH  /api/customers/:id/unlock-portal                    # mismos roles y misma regla
 ```
 
 ### Productos

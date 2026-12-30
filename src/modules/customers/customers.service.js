@@ -43,6 +43,21 @@ const stripFieldsByRole = (customer, requestingUser) => {
   return customer;
 };
 
+/**
+ * Lanza 404 si el cliente no existe o el usuario no puede verlo: un COLLECTOR
+ * puro solo ve sus clientes asignados (misma regla que getAll).
+ * @param {object | null} customer
+ * @param {{ role: string, id: string }} requestingUser
+ */
+const assertVisible = (customer, requestingUser) => {
+  if (
+    !customer ||
+    (requestingUser.role === 'COLLECTOR' && customer.collector_id !== requestingUser.id)
+  ) {
+    throw { status: 404, message: 'Cliente no encontrado.' };
+  }
+};
+
 const getAll = async (filters, requestingUser) => {
   const normalizedFilters = {
     ...filters,
@@ -62,17 +77,13 @@ const getAll = async (filters, requestingUser) => {
 };
 
 /**
- * Devuelve el detalle de un cliente. Un COLLECTOR puro solo ve sus clientes
- * asignados (misma regla que getAll); si no le corresponde → 404.
+ * Devuelve el detalle de un cliente; si el usuario no puede verlo → 404.
  * @param {string} id
  * @param {{ role: string, id: string }} requestingUser
  */
 const getById = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
-  if (requestingUser.role === 'COLLECTOR' && customer.collector_id !== requestingUser.id) {
-    throw { status: 404, message: 'Cliente no encontrado.' };
-  }
+  assertVisible(customer, requestingUser);
   return stripFieldsByRole(customer, requestingUser);
 };
 
@@ -84,11 +95,7 @@ const getById = async (id, requestingUser) => {
  */
 const getWizardSummary = async (id, requestingUser) => {
   const summary = await queries.findWizardSummaryById(id, await getGraceDays());
-  if (!summary) throw { status: 404, message: 'Cliente no encontrado.' };
-
-  if (requestingUser.role === 'COLLECTOR' && summary.collector_id !== requestingUser.id) {
-    throw { status: 404, message: 'Cliente no encontrado.' };
-  }
+  assertVisible(summary, requestingUser);
 
   const baseCustomer = stripFieldsByRole(
     {
@@ -193,9 +200,15 @@ const activate = async (id) => {
 
 // ── Portal público ────────────────────────────────────────────
 
-const enablePortal = async (id) => {
+/**
+ * Habilita el acceso al portal y genera una contraseña temporal.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ * @returns {Promise<{ tempPassword: string }>}
+ */
+const enablePortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  assertVisible(customer, requestingUser);
   if (customer.status !== 'ACTIVE')
     throw {
       status: 409,
@@ -214,9 +227,14 @@ const enablePortal = async (id) => {
   return { tempPassword };
 };
 
-const disablePortal = async (id) => {
+/**
+ * Deshabilita el acceso del cliente al portal.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ */
+const disablePortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  assertVisible(customer, requestingUser);
   if (!customer.portal_enabled)
     throw {
       status: 409,
@@ -225,9 +243,15 @@ const disablePortal = async (id) => {
   await queries.disablePortal(id);
 };
 
-const resetPortalPassword = async (id) => {
+/**
+ * Reemplaza la contraseña del portal por una temporal nueva.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ * @returns {Promise<{ tempPassword: string }>}
+ */
+const resetPortalPassword = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  assertVisible(customer, requestingUser);
   if (!customer.portal_enabled)
     throw {
       status: 409,
@@ -241,9 +265,14 @@ const resetPortalPassword = async (id) => {
   return { tempPassword };
 };
 
-const unlockPortal = async (id) => {
+/**
+ * Desbloquea la cuenta del portal bloqueada por seguridad.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ */
+const unlockPortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  assertVisible(customer, requestingUser);
   if (!customer.portal_locked_at) throw { status: 409, message: 'El cliente no está bloqueado.' };
   await queries.unlockPortal(id);
 };
