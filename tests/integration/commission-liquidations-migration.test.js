@@ -3,7 +3,9 @@
 // Se arma una base descartable con 001-062, se cargan liquidaciones como las
 // dejaba el código anterior y recién ahí se aplica la 063.
 
+const { spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { Pool, types } = require('pg');
 const { loadTestEnv, assertTestDatabase } = require('./helpers/testDbGuard');
@@ -37,6 +39,94 @@ const oldInsert = async (db, { userId, weekStart, salary = 0, paidAt }) => {
   return r.rows[0].id;
 };
 
+const migrationFiles = fs
+  .readdirSync(MIGRATIONS_DIR)
+  .filter((f) => f.endsWith('.sql'))
+  .sort();
+const target = migrationFiles.find((f) => f.startsWith('063_'));
+const readMigration = (file) => fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
+
+/** Base descartable con 001-062 aplicadas (y registradas) y un usuario. */
+const buildOldDatabase = async (server, name) => {
+  assertTestDatabase({ ...process.env, DB_NAME: name });
+  await server.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+  await server.query(`CREATE DATABASE "${name}"`);
+  const db = connect(name);
+  await db.query(
+    'CREATE TABLE _migrations (filename VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW())',
+  );
+  for (const file of migrationFiles.filter((f) => f < target)) {
+    await db.query(readMigration(file));
+    await db.query('INSERT INTO _migrations (filename) VALUES ($1)', [file]);
+  }
+  const userId = (
+    await db.query(
+      `INSERT INTO users (full_name, dni, password_hash, role)
+       VALUES ('Usuario Viejo', '12345678', 'x', 'ADMIN') RETURNING id`,
+    )
+  ).rows[0].id;
+  return { db, userId };
+};
+
+const dropDatabase = async (server, db, name) => {
+  if (db) await db.end();
+  await server.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+  await server.end();
+};
+
+describe('migración 063 con sueldos repetidos', () => {
+  const name = `p228_repeated_${process.pid}_test`;
+  let server;
+  let db;
+  let repeated;
+
+  beforeAll(async () => {
+    server = connect('postgres');
+    const old = await buildOldDatabase(server, name);
+    db = old.db;
+    const insert = (weekStart, paidAt) =>
+      oldInsert(db, { userId: old.userId, weekStart, salary: 1000, paidAt });
+    repeated = [
+      await insert('2026-06-01', '2026-06-08T10:00:00-03:00'),
+      // Domingo 23:30 local (lunes en UTC): misma semana.
+      await insert('2026-06-08', '2026-06-14T23:30:00-03:00'),
+    ];
+  }, 60000);
+
+  afterAll(() => dropDatabase(server, db, name));
+
+  it('el migrador termina con error, informa los ids y no aplica nada', async () => {
+    const schema = async () =>
+      (
+        await db.query(
+          `SELECT table_name, column_name, is_nullable, column_default
+             FROM information_schema.columns WHERE table_schema = 'public'
+            ORDER BY 1, 2`,
+        )
+      ).rows;
+    const data = async () =>
+      (await db.query('SELECT * FROM commission_liquidations ORDER BY id')).rows;
+    const before = { schema: await schema(), data: await data() };
+
+    // Se corre desde una carpeta vacía para que no lea ningún .env.
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'p228-'));
+    const run = spawnSync(
+      process.execPath,
+      [path.join(__dirname, '../../src/scripts/migration.run.js')],
+      { cwd, env: { ...process.env, DB_NAME: name }, encoding: 'utf8', timeout: 30000 },
+    );
+    fs.rmSync(cwd, { recursive: true, force: true });
+
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain('sueldos repetidos');
+    for (const id of repeated) expect(run.stderr).toContain(id);
+    expect(run.stderr).not.toContain('Usuario Viejo');
+    expect({ schema: await schema(), data: await data() }).toEqual(before);
+    const applied = await db.query('SELECT 1 FROM _migrations WHERE filename = $1', [target]);
+    expect(applied.rows).toEqual([]);
+  }, 60000);
+});
+
 describe('migración 063 sobre datos previos', () => {
   let server;
   let db;
@@ -44,38 +134,13 @@ describe('migración 063 sobre datos previos', () => {
   const ids = {};
 
   beforeAll(async () => {
-    assertTestDatabase({ ...process.env, DB_NAME });
     server = connect('postgres');
-    await server.query(`DROP DATABASE IF EXISTS "${DB_NAME}" WITH (FORCE)`);
-    await server.query(`CREATE DATABASE "${DB_NAME}"`);
-    db = connect(DB_NAME);
-
-    const files = fs
-      .readdirSync(MIGRATIONS_DIR)
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
-    const apply = (file) => db.query(fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
-    const target = files.find((f) => f.startsWith('063_'));
-    expect(target).toBeDefined();
-    for (const file of files.filter((f) => f < target)) await apply(file);
-
-    userId = (
-      await db.query(
-        `INSERT INTO users (full_name, dni, password_hash, role)
-         VALUES ('Usuario Viejo', '12345678', 'x', 'ADMIN') RETURNING id`,
-      )
-    ).rows[0].id;
-    // Dos sueldos pagados en la misma semana (lunes 2026-06-08), uno en otra
-    // semana y una fila sin sueldo. El domingo 23:30 local es lunes en UTC.
+    ({ db, userId } = await buildOldDatabase(server, DB_NAME));
+    // Un sueldo por semana y una fila sin sueldo. El domingo 23:30 local es
+    // lunes en UTC: la semana se calcula en hora de Argentina.
     ids.first = await oldInsert(db, {
       userId,
       weekStart: '2026-06-01',
-      salary: 1000,
-      paidAt: '2026-06-08T10:00:00-03:00',
-    });
-    ids.repeated = await oldInsert(db, {
-      userId,
-      weekStart: '2026-06-08',
       salary: 1000,
       paidAt: '2026-06-14T23:30:00-03:00',
     });
@@ -83,24 +148,18 @@ describe('migración 063 sobre datos previos', () => {
       userId,
       weekStart: '2026-06-15',
       salary: 1000,
-      paidAt: '2026-06-15T09:00:00-03:00',
+      paidAt: '2026-06-15T00:30:00-03:00',
     });
     ids.commissionsOnly = await oldInsert(db, {
       userId,
       weekStart: '2026-06-22',
-      paidAt: '2026-06-22T09:00:00-03:00',
+      paidAt: '2026-06-15T09:00:00-03:00',
     });
 
-    await apply(target);
+    await db.query(readMigration(target));
   }, 60000);
 
-  afterAll(async () => {
-    if (db) await db.end();
-    if (server) {
-      await server.query(`DROP DATABASE IF EXISTS "${DB_NAME}" WITH (FORCE)`);
-      await server.end();
-    }
-  });
+  afterAll(() => dropDatabase(server, db, DB_NAME));
 
   const row = async (id) =>
     (await db.query(`SELECT * FROM commission_liquidations WHERE id = $1`, [id])).rows[0];
@@ -113,7 +172,6 @@ describe('migración 063 sobre datos previos', () => {
       salary_week_start: '2026-06-08',
     });
     expect(first.created_at).toEqual(first.paid_at);
-    expect((await row(ids.repeated)).salary_week_start).toBeNull();
     expect((await row(ids.next)).salary_week_start).toBe('2026-06-15');
     expect((await row(ids.commissionsOnly)).salary_week_start).toBeNull();
   });
@@ -137,7 +195,7 @@ describe('migración 063 sobre datos previos', () => {
     expect((await row(noSalary)).salary_week_start).toBeNull();
   });
 
-  it('respeta la semana enviada y no completa las PENDING', async () => {
+  it('respeta la semana enviada y exige semana a las que tienen sueldo', async () => {
     const insert = async (status, week) =>
       (
         await db.query(
@@ -152,7 +210,16 @@ describe('migración 063 sobre datos previos', () => {
       ).rows[0].salary_week_start;
 
     expect(await insert('PAID', '2026-10-05')).toBe('2026-10-05');
-    expect(await insert('PENDING', null)).toBeNull();
+    expect(await insert('CANCELLED', '2026-10-05')).toBe('2026-10-05');
+    // Con sueldo la semana es obligatoria: un NULL escaparía del índice.
+    await expect(insert('PENDING', null)).rejects.toMatchObject({
+      constraint: 'commission_liquidations_salary_week_check',
+    });
+    // Una PENDING reserva la semana.
+    expect(await insert('PENDING', '2026-10-12')).toBe('2026-10-12');
+    await expect(insert('PENDING', '2026-10-12')).rejects.toMatchObject({
+      constraint: 'uq_comm_liq_salary_week',
+    });
   });
 
   it('PAID exige datos de pago; PENDING no', async () => {
@@ -176,7 +243,7 @@ describe('migración 063 sobre datos previos', () => {
     await expect(
       db.query(
         `UPDATE commission_liquidations SET salary_week_start = '2026-06-08' WHERE id = $1`,
-        [ids.repeated],
+        [ids.next],
       ),
     ).rejects.toMatchObject({ constraint: 'uq_comm_liq_salary_week' });
 

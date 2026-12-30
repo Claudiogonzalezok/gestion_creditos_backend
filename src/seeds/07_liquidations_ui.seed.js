@@ -2,6 +2,7 @@
 // Crea sueldos fijos, comisiones pendientes y liquidaciones históricas.
 
 const pool = require('../config/db');
+const { getSalaryWeekStart } = require('../modules/commissions/salaryWeek');
 
 const seed = async () => {
   const client = await pool.connect();
@@ -132,11 +133,14 @@ const seed = async () => {
       await client.query(
         `INSERT INTO commission_liquidations
            (user_id, paid_by, week_start, week_end, commissions_total, salary_amount,
-            total_paid, payment_method, transfer_reference, paid_at)
-         SELECT $1, $2, $3::date, $4::date, $5, $6, $7, $8, $9, ($4::date + time '12:00')
+            total_paid, payment_method, transfer_reference, paid_at, salary_week_start)
+         SELECT $1, $2, $3::date, $4::date, $5, $6, $7, $8, $9, ($4::date + time '12:00'), $10::date
          WHERE NOT EXISTS (
            SELECT 1 FROM commission_liquidations
-           WHERE user_id = $1 AND week_start = $3::date
+           WHERE user_id = $1
+             AND (week_start = $3::date
+                  OR (salary_week_start = $10::date AND salary_amount > 0
+                      AND status <> 'CANCELLED'))
          )`,
         [
           credit.created_by,
@@ -148,6 +152,8 @@ const seed = async () => {
           commissionAmount + salaryAmount,
           paymentMethod,
           transferRef,
+          // La semana del sueldo es la del pago (week_end al mediodía).
+          salaryAmount > 0 ? getSalaryWeekStart(new Date(`${weekEnd}T12:00:00-03:00`)) : null,
         ],
       );
     }

@@ -18,13 +18,14 @@ const { today } = require('./helpers/dates');
 const { generateInternalToken } = require('../../src/utils/jwt');
 const cashAccountsService = require('../../src/modules/cashAccounts/cashAccounts.service');
 const cashAccountsQueries = require('../../src/modules/cashAccounts/cashAccounts.queries');
-const commissionsQueries = require('../../src/modules/commissions/commissions.queries');
 const { getSalaryWeekStart } = require('../../src/modules/commissions/salaryWeek');
 const testQueries = require('../../src/modules/test/test.queries');
 const seedLiquidations = require('../../src/seeds/07_liquidations_ui.seed');
 const { withTransaction } = require('../../src/utils/transaction');
 
 setupTestSuite();
+
+const ddmmyyyy = (ymd) => ymd.split('-').reverse().join('/');
 
 /** Suma días a una fecha 'YYYY-MM-DD'. */
 const addDays = (ymd, n) => {
@@ -148,7 +149,7 @@ describe('armar (POST /liquidations)', () => {
       total_paid: 1500,
       week_start: '2026-06-01',
       week_end: '2026-06-13',
-      salary_week_start: null,
+      salary_week_start: getSalaryWeekStart(),
       created_by: admin.id,
       paid_by: null,
       paid_at: null,
@@ -473,15 +474,15 @@ describe('un sueldo por empleado y semana de pago', () => {
     const a = await commission(user.id, 100, '2026-06-01');
     const b = await commission(user.id, 200, '2026-06-08');
     const first = await draft(user, [a], { include_salary: true });
-    const second = await draft(user, [b], { include_salary: true });
     expect((await pay(first.id, 1100)).status).toBe(200);
 
-    const res = await pay(second.id, 1200);
+    const res = await create(user, [b], { include_salary: true });
 
     expect([res.status, res.body.code]).toEqual([409, 'SALARY_ALREADY_PAID']);
+    expect(res.body.message).toContain(ddmmyyyy(getSalaryWeekStart()));
     expect(await cash()).toEqual(spent(1100));
-    // Una pendiente con sueldo se puede armar; las comisiones se pagan sin él.
-    expect((await pay(second.id, 200, { include_salary: false })).status).toBe(200);
+    const second = await draft(user, [b]);
+    expect((await pay(second.id, 200)).status).toBe(200);
     expect(await cash()).toEqual(spent(1300, 2));
   });
 
@@ -515,17 +516,50 @@ describe('simultáneos', () => {
     expect(await cash()).toEqual(spent(1300));
   });
 
-  it('dos sueldos a la vez: sale uno solo', async () => {
+  it('dos sueldos pagando al momento: sale uno solo', async () => {
     await fund();
     const user = await seller({ weekly: 1000 });
-    const first = await draft(user, [], { include_salary: true });
-    const second = await draft(user, [], { include_salary: true });
+    const body = {
+      include_salary: true,
+      payment: { payment_method: 'CASH', expected_total: 1000 },
+    };
 
-    const [ok, rejected] = await race(pay(first.id, 1000), pay(second.id, 1000));
+    const [ok, rejected] = await race(create(user, [], body), create(user, [], body));
 
-    expect([ok.status, rejected.status]).toEqual([200, 409]);
+    expect([ok.status, rejected.status]).toEqual([201, 409]);
     expect(rejected.body.code).toBe('SALARY_ALREADY_PAID');
+    expect(await liquidationRows()).toHaveLength(1);
     expect(await cash()).toEqual(spent(1000));
+  });
+
+  it('dos borradores de la misma semana a la vez: queda uno', async () => {
+    const user = await seller({ weekly: 1000 });
+    const body = { include_salary: true };
+
+    const [ok, rejected] = await race(create(user, [], body), create(user, [], body));
+
+    expect([ok.status, rejected.status]).toEqual([201, 409]);
+    expect(rejected.body.code).toBe('SALARY_WEEK_TAKEN');
+    expect(await liquidationRows()).toHaveLength(1);
+  });
+
+  it('pago al momento contra un borrador de la misma semana: queda uno', async () => {
+    await fund();
+    const user = await seller({ weekly: 1000 });
+    const paying = {
+      include_salary: true,
+      payment: { payment_method: 'CASH', expected_total: 1000 },
+    };
+
+    const [ok, rejected] = await race(
+      create(user, [], paying),
+      create(user, [], { include_salary: true }),
+    );
+
+    expect([ok.status, rejected.status]).toEqual([201, 409]);
+    expect(['SALARY_WEEK_TAKEN', 'SALARY_ALREADY_PAID']).toContain(rejected.body.code);
+    expect(await liquidationRows()).toHaveLength(1);
+    expect(await cash()).toEqual(ok.body.data.status === 'PAID' ? spent(1000) : untouched);
   });
 
   it('la misma comisión en dos armados con pago: entra en una sola', async () => {
@@ -829,7 +863,12 @@ describe('sueldo pagado por el código anterior (despliegue o rollback)', () => 
     );
     await commission(user.id, 100);
 
-    expect(await commissionsQueries.hasPaidSalary(pool, user.id, getSalaryWeekStart())).toBe(true);
+    const [row] = await liquidationRows();
+    const { rows } = await pool.query(
+      'SELECT salary_week_start FROM commission_liquidations WHERE id = $1',
+      [row.id],
+    );
+    expect(rows[0].salary_week_start).toBe(getSalaryWeekStart());
     const res = await post('/liquidate', { user_id: user.id, payment_method: 'CASH' });
     expect(res.body.data).toMatchObject({ salary_amount: 0, total_paid: 100 });
     expect(await cash()).toEqual(spent(100));
@@ -865,6 +904,7 @@ describe('entradas con tipo inválido', () => {
       cancel: (patch_) => patch(`/liquidations/${liq.id}/cancel`, { reason: 'x', ...patch_ }),
     };
 
+    const monday = getSalaryWeekStart();
     const cases = [
       ['create', { commission_ids: [[b]] }],
       ['create', { commission_ids: [[]] }],
@@ -887,6 +927,24 @@ describe('entradas con tipo inválido', () => {
           { include_salary: value },
         ]),
       ),
+      ...['create', 'edit', 'pay'].flatMap((target) =>
+        [
+          [monday],
+          [],
+          {},
+          5,
+          null,
+          '',
+          '2026-02-30',
+          addDays(monday, 1),
+          addDays(monday, 7),
+          'ayer',
+        ].map((value) => [target, { include_salary: true, salary_week_start: value }]),
+      ),
+      ['create', { salary_week_start: monday }],
+      ['edit', { salary_week_start: monday }],
+      ['pay', { salary_week_start: monday }],
+      ['pay', { include_salary: false, salary_week_start: monday }],
       ['cancel', { reason: ['x'] }],
       ['cancel', { reason: [] }],
       ['cancel', { reason: 5 }],
@@ -937,5 +995,222 @@ describe('vendedor activo que pasó a ADMIN con sueldo cargado', () => {
     const paid = await post('/liquidate', { user_id: user.id, payment_method: 'CASH' });
     expect(paid.body.data).toMatchObject({ salary_amount: 0, total_paid: 100 });
     expect(await cash()).toEqual(spent(100));
+  });
+});
+
+describe('el Admin elige la semana del sueldo', () => {
+  const current = () => getSalaryWeekStart();
+  const late = () => addDays(current(), -7);
+  const salaried = () => seller({ weekly: 1000 });
+  const withSalary = (user, extra = {}, ids = []) =>
+    create(user, ids, { include_salary: true, ...extra });
+  const edit = (id, extra = {}, ids = []) =>
+    put(`/liquidations/${id}`, { commission_ids: ids, include_salary: true, ...extra });
+  const weeks = async () =>
+    (
+      await pool.query(
+        'SELECT salary_week_start AS week, status FROM commission_liquidations ORDER BY created_at',
+      )
+    ).rows;
+
+  it('por defecto es la actual; se guarda y se devuelve en respuestas, listado y detalle', async () => {
+    const user = await salaried();
+
+    const res = await withSalary(user);
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.salary_week_start).toBe(current());
+    const list = await get('/liquidations?status=PENDING');
+    expect(list.body.data[0].salary_week_start).toBe(current());
+    const detail = await get(`/liquidations/${res.body.data.id}`);
+    expect(detail.body.data.salary_week_start).toBe(current());
+  });
+
+  it('dos borradores con la misma semana: el segundo 409 SALARY_WEEK_TAKEN', async () => {
+    const user = await salaried();
+    await withSalary(user, { salary_week_start: late() });
+
+    const res = await withSalary(user, { salary_week_start: late() });
+
+    expect([res.status, res.body.code]).toEqual([409, 'SALARY_WEEK_TAKEN']);
+    expect(res.body.message).toContain(ddmmyyyy(late()));
+    expect(await liquidationRows()).toHaveLength(1);
+    // Sin sueldo no reserva semana.
+    const a = await commission(user.id, 100);
+    expect((await create(user, [a])).body.data.salary_week_start).toBeNull();
+  });
+
+  it('semana atrasada y actual pagadas el mismo día, una de solo sueldo', async () => {
+    await fund();
+    const user = await salaried();
+    const a = await commission(user.id, 100);
+    const old = await withSalary(user, { salary_week_start: late() });
+    const now = await withSalary(user, {}, [a]);
+
+    const first = await pay(old.body.data.id, 1000);
+    const second = await pay(now.body.data.id, 1100);
+
+    // Pagar un borrador atrasado no le mueve la semana.
+    expect([first.status, first.body.data.salary_week_start]).toEqual([200, late()]);
+    expect([second.status, second.body.data.salary_week_start]).toEqual([200, current()]);
+    expect(await cash()).toEqual(spent(2100, 2));
+  });
+
+  it('cancelar libera la semana y la anulada la conserva como historial', async () => {
+    const user = await salaried();
+    const first = await withSalary(user);
+    await patch(`/liquidations/${first.body.data.id}/cancel`, { reason: 'x' });
+
+    const second = await withSalary(user);
+
+    expect(second.status).toBe(201);
+    expect(await weeks()).toEqual([
+      { week: current(), status: 'CANCELLED' },
+      { week: current(), status: 'PENDING' },
+    ]);
+  });
+
+  it('editar conserva la semana, la cambia o la rechaza si está tomada', async () => {
+    const user = await salaried();
+    const one = (await withSalary(user, { salary_week_start: late() })).body.data;
+
+    expect((await edit(one.id)).body.data.salary_week_start).toBe(late());
+    const earlier = addDays(current(), -14);
+    expect((await edit(one.id, { salary_week_start: earlier })).body.data.salary_week_start).toBe(
+      earlier,
+    );
+    const two = (await withSalary(user)).body.data;
+    const taken = await edit(one.id, { salary_week_start: current() });
+    expect([taken.status, taken.body.code]).toEqual([409, 'SALARY_WEEK_TAKEN']);
+    expect((await weeks()).map((w) => w.week)).toEqual([earlier, current()]);
+
+    // Quitar el sueldo libera la semana.
+    const a = await commission(user.id, 100);
+    const removed = await put(`/liquidations/${two.id}`, {
+      commission_ids: [a],
+      include_salary: false,
+    });
+    expect(removed.body.data.salary_week_start).toBeNull();
+    expect((await edit(one.id, { salary_week_start: current() })).status).toBe(200);
+  });
+
+  it('editar a una semana pagada → 409 SALARY_ALREADY_PAID', async () => {
+    await fund();
+    const user = await salaried();
+    const paid = (await withSalary(user)).body.data;
+    await pay(paid.id, 1000);
+    const one = (await withSalary(user, { salary_week_start: late() })).body.data;
+
+    const res = await edit(one.id, { salary_week_start: current() });
+
+    expect([res.status, res.body.code]).toEqual([409, 'SALARY_ALREADY_PAID']);
+  });
+
+  it('pagar agregando el sueldo con la semana elegida, o cambiándola', async () => {
+    await fund();
+    const user = await salaried();
+    const a = await commission(user.id, 100);
+    const b = await commission(user.id, 200);
+    const first = await draft(user, [a]);
+    const second = await draft(user, [b]);
+
+    const added = await pay(first.id, 1100, { include_salary: true, salary_week_start: late() });
+    expect(added.body.data.salary_week_start).toBe(late());
+
+    const taken = await pay(second.id, 1200, {
+      include_salary: true,
+      salary_week_start: late(),
+    });
+    expect([taken.status, taken.body.code]).toEqual([409, 'SALARY_ALREADY_PAID']);
+    const third = (await withSalary(user, { salary_week_start: addDays(current(), -14) })).body
+      .data;
+    const moved = await pay(third.id, 1000, { salary_week_start: current() });
+    expect(moved.body.data.salary_week_start).toBe(current());
+    expect(await cash()).toEqual(spent(2100, 2));
+  });
+
+  it('pagar al momento usa la semana elegida', async () => {
+    await fund();
+    const user = await salaried();
+
+    const res = await withSalary(user, {
+      salary_week_start: late(),
+      payment: { payment_method: 'CASH', expected_total: 1000 },
+    });
+
+    expect(res.body.data).toMatchObject({ status: 'PAID', salary_week_start: late() });
+  });
+
+  it('/liquidate con la semana reservada por un borrador paga solo comisiones', async () => {
+    await fund();
+    const user = await salaried();
+    await withSalary(user);
+    await commission(user.id, 100);
+    const liquidate = () => post('/liquidate', { user_id: user.id, payment_method: 'CASH' });
+    const summary = await get('/weekly-summary');
+    expect(summary.body.data.employees.find((e) => e.user_id === user.id)).toMatchObject({
+      salary_amount: 0,
+      total_net: 100,
+    });
+
+    const res = await liquidate();
+
+    expect(res.body.data).toMatchObject({
+      salary_amount: 0,
+      total_paid: 100,
+      salary_week_start: null,
+    });
+    const nothing = await liquidate();
+    expect([nothing.status, nothing.body.code]).toEqual([409, 'SALARY_WEEK_TAKEN']);
+    expect(await cash()).toEqual(spent(100));
+  });
+});
+
+describe('choque de semana detectado recién por el índice', () => {
+  /**
+   * Deja sin confirmar una liquidación pendiente de la semana actual (el chequeo
+   * previo no la ve), lanza el request y confirma cuando quedó esperando.
+   */
+  const collide = async (user, request_) => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const week = getSalaryWeekStart();
+      await client.query(
+        `INSERT INTO commission_liquidations
+           (user_id, week_start, week_end, total_paid, salary_amount, salary_week_start, status)
+         VALUES ($1, $2, $2, 1000, 1000, $2, 'PENDING')`,
+        [user.id, week],
+      );
+      const response = request_().then((r) => r);
+      const waiting = `SELECT 1 FROM pg_stat_activity
+                        WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      for (let i = 0; i < 200 && !(await client.query(waiting)).rows.length; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await client.query('COMMIT');
+      return await response;
+    } finally {
+      client.release();
+    }
+  };
+
+  it.each([
+    ['armar', (user) => create(user, [], { include_salary: true })],
+    [
+      'editar',
+      (user, id) => put(`/liquidations/${id}`, { commission_ids: [], include_salary: true }),
+    ],
+    ['pagar', (user, id) => pay(id, 1100, { include_salary: true })],
+  ])('%s → 409 SALARY_WEEK_TAKEN y nada cambia', async (_, request_) => {
+    await fund();
+    const user = await seller({ weekly: 1000 });
+    const liq = await draft(user, [await commission(user.id, 100)]);
+
+    const res = await collide(user, () => request_(user, liq.id));
+
+    expect([res.status, res.body.code]).toEqual([409, 'SALARY_WEEK_TAKEN']);
+    expect(await liquidationRows()).toHaveLength(2);
+    expect(await cash()).toEqual(untouched);
   });
 });

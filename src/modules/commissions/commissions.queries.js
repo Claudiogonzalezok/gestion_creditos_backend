@@ -153,15 +153,33 @@ const LIQUIDATION_COLUMNS = `
 // Se crea siempre PENDING; el pago la pasa a PAID (markLiquidationPaid).
 const createLiquidation = async (
   client,
-  { userId, weekStart, weekEnd, commissionsTotal, salaryAmount, totalPaid, createdBy },
+  {
+    userId,
+    weekStart,
+    weekEnd,
+    commissionsTotal,
+    salaryAmount,
+    totalPaid,
+    salaryWeekStart,
+    createdBy,
+  },
 ) => {
   const r = await client.query(
     `INSERT INTO commission_liquidations
        (user_id, week_start, week_end, commissions_total, salary_amount,
-        total_paid, status, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,'PENDING',$7)
+        total_paid, status, created_by, salary_week_start)
+     VALUES ($1,$2,$3,$4,$5,$6,'PENDING',$7,$8)
      RETURNING ${LIQUIDATION_COLUMNS}`,
-    [userId, weekStart, weekEnd, commissionsTotal, salaryAmount, totalPaid, createdBy],
+    [
+      userId,
+      weekStart,
+      weekEnd,
+      commissionsTotal,
+      salaryAmount,
+      totalPaid,
+      createdBy,
+      salaryWeekStart,
+    ],
   );
   return r.rows[0];
 };
@@ -177,15 +195,15 @@ const lockLiquidation = async (client, id) => {
 const updatePendingLiquidation = async (
   client,
   id,
-  { weekStart, weekEnd, commissionsTotal, salaryAmount, totalPaid },
+  { weekStart, weekEnd, commissionsTotal, salaryAmount, totalPaid, salaryWeekStart },
 ) => {
   const r = await client.query(
     `UPDATE commission_liquidations
         SET week_start = $2, week_end = $3, commissions_total = $4,
-            salary_amount = $5, total_paid = $6
+            salary_amount = $5, total_paid = $6, salary_week_start = $7
       WHERE id = $1
       RETURNING ${LIQUIDATION_COLUMNS}`,
-    [id, weekStart, weekEnd, commissionsTotal, salaryAmount, totalPaid],
+    [id, weekStart, weekEnd, commissionsTotal, salaryAmount, totalPaid, salaryWeekStart],
   );
   return r.rows[0];
 };
@@ -225,13 +243,15 @@ const cancelLiquidation = async (client, id, { cancelledBy, reason }) => {
   return r.rows[0];
 };
 
-const hasPaidSalary = async (client, userId, salaryWeekStart) => {
+// Estado de la liquidación (no anulada) que ya tiene el sueldo de esa semana.
+const findSalaryWeekHolder = async (client, userId, salaryWeekStart, excludeId = null) => {
   const r = await client.query(
-    `SELECT 1 FROM commission_liquidations
-      WHERE user_id = $1 AND salary_week_start = $2 AND status = 'PAID' AND salary_amount > 0`,
-    [userId, salaryWeekStart],
+    `SELECT status FROM commission_liquidations
+      WHERE user_id = $1 AND salary_week_start = $2 AND salary_amount > 0
+        AND status <> 'CANCELLED' AND ($3::uuid IS NULL OR id <> $3)`,
+    [userId, salaryWeekStart, excludeId],
   );
-  return r.rows.length > 0;
+  return r.rows[0]?.status ?? null;
 };
 
 const findLiquidations = async ({ id, userId, status } = {}) => {
@@ -277,8 +297,9 @@ const getPendingLiquidationsTotal = async (userId) => {
 };
 
 // Resumen de lo pendiente de liquidar: todo usuario con comisiones disponibles
-// (PENDING y sin liquidación) y los usuarios activos con sueldo sin pagar en la
-// semana. El sueldo solo se suma a vendedores y cobradores activos, igual que al
+// (PENDING y sin liquidación) y los usuarios activos con sueldo libre en la
+// semana (ni pagado ni reservado por una pendiente). El sueldo solo se suma a
+// vendedores y cobradores activos, igual que al
 // liquidar (#189): un inactivo con comisiones muestra solo lo que se le paga.
 // Muestra todas las comisiones disponibles (puede abarcar varios ciclos).
 const getWeeklySummary = async (salaryWeekStart = getSalaryWeekStart()) => {
@@ -289,7 +310,7 @@ const getWeeklySummary = async (salaryWeekStart = getSalaryWeekStart()) => {
                     AND NOT EXISTS (
                       SELECT 1 FROM commission_liquidations cl
                        WHERE cl.user_id = u.id AND cl.salary_week_start = $1
-                         AND cl.status = 'PAID' AND cl.salary_amount > 0)
+                         AND cl.status <> 'CANCELLED' AND cl.salary_amount > 0)
                    THEN s.weekly_amount
               END AS salary
          FROM users u
@@ -334,7 +355,7 @@ module.exports = {
   updatePendingLiquidation,
   markLiquidationPaid,
   cancelLiquidation,
-  hasPaidSalary,
+  findSalaryWeekHolder,
   findLiquidations,
   getPendingLiquidationsTotal,
   getWeeklySummary,

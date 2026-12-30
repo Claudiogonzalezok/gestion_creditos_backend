@@ -90,7 +90,7 @@ src/
 - Se registra en la misma transacción atómica que aprueba el crédito.
 - Las comisiones conservan su semana lunes-sábado. El Admin arma las liquidaciones con las comisiones que elija, cuando lo decida, con sueldo opcional.
 - Liquidaciones (#228): `PENDING` (armada, editable) → `PAID` o `CANCELLED` (baja lógica con motivo). `commissions.liquidation_id` dice qué comisiones incluye; las liquidaciones anteriores a la migración 063 no lo tienen. Un solo camino de pago (`payLiquidation`), con egreso de Caja General. Orden de bloqueo: liquidación → comisiones por id → Caja General. `POST /commissions/liquidate` queda solo como transición.
-- Sueldo: uno por empleado y semana de pago (lunes a domingo, calculada solo en `commissions/salaryWeek.js`). Regla pendiente de confirmar con el cliente (#228).
+- Sueldo (#228): uno por empleado y semana (lunes a domingo). El Admin elige la semana al armar, editar o pagar (`salary_week_start`, un lunes no futuro; por defecto la actual). Una liquidación pendiente la reserva y anularla la libera. La semana se calcula solo en `commissions/salaryWeek.js`, en hora de Argentina.
 - La falta de pago de un crédito (mora, castigo) **no afecta** las comisiones: la venta genera la comisión, se liquida y listo. El cliente no definió otra regla; si la pide, se implementa aparte (#149). `REVERSED` queda en el CHECK de `commissions.status` reservado y sin uso (el filtro de `GET /commissions` lo sigue aceptando por compatibilidad y devuelve vacío).
 
 ### Caja — Modelo Operativo V4

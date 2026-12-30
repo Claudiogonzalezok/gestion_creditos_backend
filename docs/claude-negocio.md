@@ -140,7 +140,7 @@ Diferencia      = declared_cash - cash_amount (efectivo)
 - Ciclo semanal: lunes a sábado. Cron job cierra el ciclo los sábados a las 23:59.
 - Liquidación: el Admin la arma con las comisiones que elija, cuando lo decida, con sueldo fijo opcional.
 - Una liquidación se arma (PENDING), se paga (PAID) o se anula (CANCELLED), y guarda qué comisiones incluye (#228). Sale de Caja General.
-- Sueldo: uno por empleado y semana de pago (lunes a domingo), sin importar de qué semanas sean las comisiones. Regla pendiente de confirmar con el cliente.
+- Sueldo: uno por empleado y semana (lunes a domingo). El Admin elige la semana al armar, editar o pagar (`salary_week_start`, un lunes no futuro; por defecto la actual). Una liquidación pendiente la reserva y anularla la libera. No depende de las semanas de las comisiones.
 - Nunca se eliminan registros de comisión; las reversiones son registros negativos.
 
 ## Mora

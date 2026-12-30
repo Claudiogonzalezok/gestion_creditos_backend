@@ -2232,6 +2232,11 @@ const swaggerSpec = {
                   user_id: { $ref: '#/components/schemas/UUID' },
                   commission_ids: { type: 'array', items: { $ref: '#/components/schemas/UUID' } },
                   include_salary: { type: 'boolean' },
+                  salary_week_start: {
+                    type: 'string',
+                    format: 'date',
+                    description: 'Lunes no futuro; solo si incluye sueldo',
+                  },
                   payment: {
                     type: 'object',
                     required: ['payment_method', 'expected_total'],
@@ -2253,7 +2258,7 @@ const swaggerSpec = {
           201: { description: 'Liquidación creada' },
           409: {
             description:
-              'COMMISSION_NOT_AVAILABLE, NOTHING_TO_LIQUIDATE, SALARY_NOT_AVAILABLE y, con payment, TOTAL_CHANGED, SALARY_ALREADY_PAID o saldo insuficiente',
+              'COMMISSION_NOT_AVAILABLE, NOTHING_TO_LIQUIDATE, SALARY_NOT_AVAILABLE y, con payment, TOTAL_CHANGED, SALARY_ALREADY_PAID, SALARY_WEEK_TAKEN o saldo insuficiente',
           },
         },
       },
@@ -2296,6 +2301,11 @@ const swaggerSpec = {
                 properties: {
                   commission_ids: { type: 'array', items: { $ref: '#/components/schemas/UUID' } },
                   include_salary: { type: 'boolean' },
+                  salary_week_start: {
+                    type: 'string',
+                    format: 'date',
+                    description: 'Lunes no futuro; solo si incluye sueldo',
+                  },
                 },
               },
             },
@@ -2305,7 +2315,7 @@ const swaggerSpec = {
           200: { description: 'Liquidación actualizada' },
           409: {
             description:
-              'LIQUIDATION_NOT_PENDING, COMMISSION_NOT_AVAILABLE, NOTHING_TO_LIQUIDATE o SALARY_NOT_AVAILABLE',
+              'LIQUIDATION_NOT_PENDING, COMMISSION_NOT_AVAILABLE, NOTHING_TO_LIQUIDATE, SALARY_NOT_AVAILABLE, SALARY_ALREADY_PAID o SALARY_WEEK_TAKEN',
           },
         },
       },
@@ -2316,7 +2326,7 @@ const swaggerSpec = {
         tags: ['Commissions'],
         summary: 'Pagar una liquidación PENDING (Admin)',
         description:
-          'Vuelve a leer el sueldo. Un sueldo por empleado y semana de pago (lunes a domingo; regla pendiente de confirmar con el cliente).',
+          'Vuelve a leer el sueldo. Uno por empleado y semana (lunes a domingo). Sin salary_week_start se respeta la semana guardada, o la actual.',
         security: [{ internalAuth: [] }],
         parameters: [
           {
@@ -2341,6 +2351,11 @@ const swaggerSpec = {
                     type: 'boolean',
                     description: 'Sin el campo se respeta lo armado',
                   },
+                  salary_week_start: {
+                    type: 'string',
+                    format: 'date',
+                    description: 'Lunes no futuro; solo si incluye sueldo',
+                  },
                 },
               },
             },
@@ -2350,7 +2365,7 @@ const swaggerSpec = {
           200: { description: 'Liquidación pagada' },
           409: {
             description:
-              'TOTAL_CHANGED (con data.total), SALARY_ALREADY_PAID, LIQUIDATION_NOT_PENDING, COMMISSION_NOT_AVAILABLE, INSUFFICIENT_BALANCE u otros de saldo',
+              'TOTAL_CHANGED (con data.total), SALARY_ALREADY_PAID, SALARY_WEEK_TAKEN, LIQUIDATION_NOT_PENDING, COMMISSION_NOT_AVAILABLE, INSUFFICIENT_BALANCE u otros de saldo',
           },
         },
       },
@@ -2393,7 +2408,7 @@ const swaggerSpec = {
         tags: ['Commissions'],
         summary: 'Liquidar en un paso (transición)',
         description:
-          'Paga las comisiones disponibles y el sueldo de la semana si no se pagó. Se reemplaza por /commissions/liquidations.',
+          'Paga las comisiones disponibles y el sueldo de la semana actual si no está pagado ni reservado. Se reemplaza por /commissions/liquidations.',
         security: [{ internalAuth: [] }],
         requestBody: {
           required: true,

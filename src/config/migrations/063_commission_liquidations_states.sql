@@ -2,6 +2,32 @@
 -- Una liquidación ahora se arma (PENDING), se paga (PAID) o se anula
 -- (CANCELLED), y guarda qué comisiones incluye.
 
+-- Un sueldo por empleado y semana. Si ya hay repetidos, se corta antes de
+-- cambiar nada: se revisan a mano, la migración no los resuelve. El migrador
+-- corre cada archivo en una transacción, así que no queda nada aplicado.
+DO $$
+DECLARE
+  repeated INTEGER;
+  ids TEXT;
+BEGIN
+  SELECT COUNT(*), string_agg(liquidations, '; ' ORDER BY liquidations)
+    INTO repeated, ids
+    FROM (
+      SELECT string_agg(id::text, ', ' ORDER BY paid_at, id) AS liquidations
+        FROM commission_liquidations
+       WHERE salary_amount > 0
+       GROUP BY user_id,
+                date_trunc('week', paid_at AT TIME ZONE 'America/Argentina/Buenos_Aires')
+      HAVING COUNT(*) > 1
+    ) AS duplicates;
+  IF repeated > 0 THEN
+    RAISE EXCEPTION
+      'Hay % caso(s) de sueldos repetidos en una misma semana. Revisarlos antes de migrar. Liquidaciones: %',
+      repeated, ids;
+  END IF;
+END;
+$$;
+
 -- status tiene DEFAULT 'PAID' a propósito: el deploy migra antes de reiniciar y
 -- el INSERT del código anterior (que no manda status) tiene que quedar PAID.
 ALTER TABLE commission_liquidations
@@ -29,24 +55,17 @@ ALTER TABLE commission_liquidations
     OR (paid_by IS NOT NULL AND paid_at IS NOT NULL AND payment_method IS NOT NULL)
   );
 
--- Semana del sueldo de las liquidaciones viejas: lunes de la semana de pago.
--- Si hay sueldos repetidos en una semana, solo la primera la lleva, para que el
--- índice único no frene el deploy. No se vinculan comisiones viejas.
-WITH salaries_paid AS (
-  SELECT id,
-         date_trunc('week', paid_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date AS week,
-         ROW_NUMBER() OVER (
-           PARTITION BY user_id,
-                        date_trunc('week', paid_at AT TIME ZONE 'America/Argentina/Buenos_Aires')
-           ORDER BY paid_at, id
-         ) AS position
-    FROM commission_liquidations
-   WHERE salary_amount > 0
-)
-UPDATE commission_liquidations cl
-   SET salary_week_start = s.week
-  FROM salaries_paid s
- WHERE s.id = cl.id AND s.position = 1;
+-- Semana del sueldo de las liquidaciones viejas: lunes de la semana de pago en
+-- hora de Argentina. No se vinculan comisiones viejas.
+UPDATE commission_liquidations
+   SET salary_week_start =
+         date_trunc('week', paid_at AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
+ WHERE salary_amount > 0;
+
+-- Con sueldo, la semana es obligatoria: un NULL escaparía del índice único.
+ALTER TABLE commission_liquidations
+  ADD CONSTRAINT commission_liquidations_salary_week_check
+  CHECK (salary_amount = 0 OR salary_week_start IS NOT NULL);
 
 -- Sin IF EXISTS: si el nombre no coincide, la migración tiene que fallar.
 ALTER TABLE commission_liquidations
@@ -54,7 +73,7 @@ ALTER TABLE commission_liquidations
 
 CREATE UNIQUE INDEX uq_comm_liq_salary_week
   ON commission_liquidations (user_id, salary_week_start)
-  WHERE status = 'PAID' AND salary_amount > 0;
+  WHERE salary_amount > 0 AND status <> 'CANCELLED';
 
 ALTER TABLE commissions
   ADD COLUMN liquidation_id UUID NULL

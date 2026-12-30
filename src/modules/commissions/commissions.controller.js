@@ -4,6 +4,7 @@ const response = require('../../utils/response');
 
 /** Traduce los errores de negocio de las liquidaciones a la respuesta HTTP. */
 const handleError = (res, err) => {
+  if (err.status === 400) return response.badRequest(res, err.message);
   if (err.status === 404) return response.notFound(res, err.message);
   if (err.status === 409)
     return response.conflict(res, err.message, err.data ?? null, err.code ?? null);

@@ -187,7 +187,7 @@ Cada cobrador solo ve su propia planilla.
 **Liquidación:** el Admin la arma con las comisiones que elija, cuando lo decida, con sueldo fijo opcional.
 Método: CASH o TRANSFER. Opera en transacción atómica.
 **Estados (#228):** se arma eligiendo comisiones (`PENDING`, se puede editar), se paga (`PAID`, egreso de Caja General) o se anula con motivo (`CANCELLED`, libera las comisiones). Armar y pagar puede ser un solo paso. Al pagar se vuelve a leer el sueldo y el Admin confirma el total.
-**Sueldo:** uno por empleado y semana de pago, lunes a domingo (regla pendiente de confirmar con el cliente).
+**Sueldo:** uno por empleado y semana (lunes a domingo). El Admin elige la semana al armar, editar o pagar (`salary_week_start`, un lunes no futuro; por defecto la actual). Una liquidación pendiente la reserva y anularla la libera.
 Los registros de comisión nunca se eliminan; reversiones son registros negativos.
 
 ---

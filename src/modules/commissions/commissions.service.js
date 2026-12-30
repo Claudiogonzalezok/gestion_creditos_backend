@@ -65,7 +65,6 @@ const isSalaryEligible = (user) => user.status === 'ACTIVE' && SALARY_ROLES.incl
 
 const SALARY_INDEX = 'uq_comm_liq_salary_week';
 const ALREADY_LIQUIDATED = 'Este empleado ya fue liquidado para el período correspondiente.';
-const SALARY_ALREADY_PAID = 'El sueldo de esta semana ya fue pagado a este empleado.';
 
 const arsAmount = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2 });
 
@@ -132,13 +131,49 @@ const summarize = (commissions, salaryAmount) => {
   };
 };
 
+const formatDate = (ymd) => ymd.split('-').reverse().join('/');
+
+/** Semana del sueldo: la elegida; si no, la ya guardada o la actual. */
+const resolveSalaryWeek = (salaryAmount, requested, saved = null) =>
+  salaryAmount > 0 ? (requested ?? saved ?? getSalaryWeekStart()) : null;
+
+const salaryWeekConflict = (holder, week) =>
+  holder === 'PAID'
+    ? conflict(
+        'SALARY_ALREADY_PAID',
+        `El sueldo de la semana del ${formatDate(week)} ya fue pagado a este empleado.`,
+      )
+    : conflict(
+        'SALARY_WEEK_TAKEN',
+        `El sueldo de la semana del ${formatDate(week)} ya está reservado en una liquidación pendiente.`,
+      );
+
+/**
+ * Ejecuta una escritura que ocupa la semana del sueldo. Chequea antes y, si otra
+ * transacción la tomó mientras tanto, traduce el choque de ese índice.
+ */
+const takingSalaryWeek = async (client, { userId, week, excludeId }, write) => {
+  if (!week) return write();
+  const holder = () => queries.findSalaryWeekHolder(client, userId, week, excludeId);
+  const current = await holder();
+  if (current) throw salaryWeekConflict(current, week);
+  await client.query('SAVEPOINT salary_week');
+  try {
+    return await write();
+  } catch (err) {
+    if (err.code !== '23505' || err.constraint !== SALARY_INDEX) throw err;
+    await client.query('ROLLBACK TO SAVEPOINT salary_week');
+    throw salaryWeekConflict(await holder(), week);
+  }
+};
+
 /**
  * Único camino de pago (crear y pagar, /pay y /liquidate). La liquidación y sus
  * comisiones ya tienen que estar bloqueadas por la transacción.
  */
 const payLiquidation = async (
   client,
-  { liquidation, user, commissions, salaryAmount, payment, adminId },
+  { liquidation, user, commissions, salaryAmount, salaryWeekStart, payment, adminId },
 ) => {
   const totals = summarize(commissions, salaryAmount);
   const { expected_total, payment_method, transfer_reference } = payment;
@@ -149,33 +184,23 @@ const payLiquidation = async (
       { total: totals.totalPaid },
     );
 
-  const salaryWeekStart = salaryAmount > 0 ? getSalaryWeekStart() : null;
-  if (salaryWeekStart && (await queries.hasPaidSalary(client, user.id, salaryWeekStart)))
-    throw conflict('SALARY_ALREADY_PAID', SALARY_ALREADY_PAID);
-
   const generalCash = await cashAccountsQueries.findGeneralCashAccount(client);
   if (!generalCash) throw { status: 500, message: 'No hay Caja General configurada.' };
 
-  await queries.markCommissionsPaid(
-    client,
-    commissions.map((r) => r.id),
-  );
-
-  let paid;
-  try {
-    paid = await queries.markLiquidationPaid(client, liquidation.id, {
+  const week = { userId: user.id, week: salaryWeekStart, excludeId: liquidation.id };
+  const paid = await takingSalaryWeek(client, week, async () => {
+    await queries.markCommissionsPaid(
+      client,
+      commissions.map((r) => r.id),
+    );
+    return queries.markLiquidationPaid(client, liquidation.id, {
       ...totals,
       salaryWeekStart,
       paymentMethod: payment_method,
       transferReference: transfer_reference,
       paidBy: adminId,
     });
-  } catch (err) {
-    // Otro pago simultáneo del mismo sueldo: solo se traduce ese índice.
-    if (err.code === '23505' && err.constraint === SALARY_INDEX)
-      throw conflict('SALARY_ALREADY_PAID', SALARY_ALREADY_PAID);
-    throw err;
-  }
+  });
 
   // La regla de saldo no negativo puede rechazar el egreso; en ese caso revierte
   // toda la transacción y nada queda pagado.
@@ -197,12 +222,19 @@ const payLiquidation = async (
 };
 
 /** Inserta la liquidación PENDING y le asigna las comisiones ya bloqueadas. */
-const insertDraft = async (client, { userId, commissions, salaryAmount, adminId }) => {
-  const liquidation = await queries.createLiquidation(client, {
-    ...summarize(commissions, salaryAmount),
-    userId,
-    createdBy: adminId,
-  });
+const insertDraft = async (
+  client,
+  { userId, commissions, salaryAmount, salaryWeekStart, adminId },
+) => {
+  const totals = summarize(commissions, salaryAmount);
+  const liquidation = await takingSalaryWeek(client, { userId, week: salaryWeekStart }, () =>
+    queries.createLiquidation(client, {
+      ...totals,
+      salaryWeekStart,
+      userId,
+      createdBy: adminId,
+    }),
+  );
   await queries.assignCommissions(
     client,
     liquidation.id,
@@ -230,7 +262,8 @@ const createLiquidation = async (data, adminId) =>
     const ids = normalizeIds(data.commission_ids);
     const commissions = assertAvailable(await queries.lockCommissions(client, ids), ids, user.id);
     const salaryAmount = await resolveSalary(client, user, include_salary);
-    const draft = { commissions, salaryAmount, adminId };
+    const salaryWeekStart = resolveSalaryWeek(salaryAmount, data.salary_week_start);
+    const draft = { commissions, salaryAmount, salaryWeekStart, adminId };
     const liquidation = await insertDraft(client, { ...draft, userId: user.id });
     if (!payment) return liquidation;
     return payLiquidation(client, { ...draft, liquidation, user, payment });
@@ -246,9 +279,17 @@ const updateLiquidation = async (id, data) =>
     const commissions = assertAvailable(rows, ids, user.id, liquidation.id);
     const salaryAmount = await resolveSalary(client, user, data.include_salary);
     const totals = summarize(commissions, salaryAmount);
+    const salaryWeekStart = resolveSalaryWeek(
+      salaryAmount,
+      data.salary_week_start,
+      liquidation.salary_week_start,
+    );
     await queries.releaseCommissions(client, liquidation.id);
     await queries.assignCommissions(client, liquidation.id, ids);
-    return queries.updatePendingLiquidation(client, liquidation.id, totals);
+    const week = { userId: user.id, week: salaryWeekStart, excludeId: liquidation.id };
+    return takingSalaryWeek(client, week, () =>
+      queries.updatePendingLiquidation(client, liquidation.id, { ...totals, salaryWeekStart }),
+    );
   });
 
 const payPendingLiquidation = async (id, data, adminId) =>
@@ -260,12 +301,22 @@ const payPendingLiquidation = async (id, data, adminId) =>
     assertAvailable(commissions, ids, user.id, liquidation.id);
     // Sin include_salary se respeta lo armado; el monto se vuelve a leer.
     const includeSalary = data.include_salary ?? liquidation.salary_amount > 0;
+    if (data.salary_week_start !== undefined && !includeSalary)
+      throw {
+        status: 400,
+        message: 'salary_week_start solo se puede enviar si la liquidación incluye sueldo.',
+      };
     const salaryAmount = await resolveSalary(client, user, includeSalary);
     return payLiquidation(client, {
       liquidation,
       user,
       commissions,
       salaryAmount,
+      salaryWeekStart: resolveSalaryWeek(
+        salaryAmount,
+        data.salary_week_start,
+        liquidation.salary_week_start,
+      ),
       payment: data,
       adminId,
     });
@@ -282,7 +333,8 @@ const cancelLiquidation = async (id, reason, adminId) =>
 
 /**
  * Liquidación en un paso (transición, hasta que el front use /liquidations):
- * todas las comisiones disponibles más el sueldo si no se pagó esta semana.
+ * todas las comisiones disponibles más el sueldo de la semana actual si está
+ * libre (ni pagado ni reservado).
  */
 const liquidate = async (data, adminId) => {
   const { user_id, payment_method, transfer_reference } = data;
@@ -295,12 +347,13 @@ const liquidate = async (data, adminId) => {
       // cambiado de rol. El sueldo, solo a vendedores y cobradores activos.
       const salaryEligible = isSalaryEligible(user);
       const record = salaryEligible ? await queries.findSalary(user.id, client) : null;
-      const salaryPaid =
-        record !== null && (await queries.hasPaidSalary(client, user.id, getSalaryWeekStart()));
-      const salaryAmount = record && !salaryPaid ? record.weekly_amount : 0;
+      const currentWeek = getSalaryWeekStart();
+      const holder = record
+        ? await queries.findSalaryWeekHolder(client, user.id, currentWeek)
+        : null;
+      const salaryAmount = record && !holder ? record.weekly_amount : 0;
 
-      if (salaryPaid && !commissions.length)
-        throw conflict('SALARY_ALREADY_PAID', ALREADY_LIQUIDATED);
+      if (holder && !commissions.length) throw salaryWeekConflict(holder, currentWeek);
       const commissionsCents = commissions.reduce((sum, r) => sum + toCents(r.amount), 0);
       if (!salaryEligible && commissionsCents <= 0)
         throw conflict(
@@ -308,7 +361,8 @@ const liquidate = async (data, adminId) => {
           'El usuario no tiene comisiones pendientes. El sueldo solo se liquida a vendedores y cobradores activos.',
         );
 
-      const draft = { commissions, salaryAmount, adminId };
+      const salaryWeekStart = salaryAmount > 0 ? currentWeek : null;
+      const draft = { commissions, salaryAmount, salaryWeekStart, adminId };
       const liquidation = await insertDraft(client, { ...draft, userId: user.id });
       const payment = { payment_method, transfer_reference };
       return payLiquidation(client, { ...draft, liquidation, user, payment });

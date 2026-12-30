@@ -1,4 +1,5 @@
 const { body, param, query } = require('express-validator');
+const { isValidSalaryWeek } = require('../modules/commissions/salaryWeek');
 
 // ============================================================
 //  REGLAS REUTILIZABLES — bloques atómicos que se combinan
@@ -1275,7 +1276,15 @@ const liquidationPaymentRules = (prefix = '') => {
   ];
 };
 
+const salaryWeekRule = body('salary_week_start')
+  .custom((value) => value === undefined || isValidSalaryWeek(value))
+  .withMessage('salary_week_start debe ser un lunes (YYYY-MM-DD) no posterior a la semana actual.');
+
 const liquidationItemsRules = [
+  salaryWeekRule,
+  body('salary_week_start')
+    .custom((value, { req }) => value === undefined || req.body.include_salary === true)
+    .withMessage('salary_week_start solo se puede enviar si se incluye el sueldo.'),
   ofType('commission_ids.*', 'string'),
   ofType('include_salary', 'boolean', { required: true }),
   body('commission_ids')
@@ -1330,6 +1339,7 @@ const commissions = {
     ...liquidationId,
     ...liquidationPaymentRules(),
     ofType('include_salary', 'boolean'),
+    salaryWeekRule,
   ],
   cancelLiquidation: [
     ...liquidationId,
