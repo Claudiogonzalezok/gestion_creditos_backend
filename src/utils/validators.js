@@ -1235,8 +1235,68 @@ const notifications = {
 };
 
 // ── COMMISSIONS ───────────────────────────────────────────────
+/**
+ * Exige el tipo JSON exacto. Los validadores comunes aceptan arrays (validan cada
+ * elemento), así que va antes de ellos y de cualquier sanitizador.
+ */
+const ofType = (field, type, { location = body, nullable = false, required = false } = {}) =>
+  location(field)
+    .custom((value) => {
+      if (value === undefined) return !required;
+      return (nullable && value === null) || typeof value === type;
+    })
+    .withMessage(`${field} tiene un formato inválido.`);
+
+/**
+ * Datos de pago de una liquidación.
+ * @param {string} [prefix] - 'payment.' cuando vienen anidados en un payment opcional
+ */
+const liquidationPaymentRules = (prefix = '') => {
+  const field = (name) => {
+    const rule = body(`${prefix}${name}`);
+    // La condición va primero: .if() solo afecta a lo declarado después.
+    return prefix ? rule.if(body('payment').exists({ values: 'null' })) : rule;
+  };
+  return [
+    ofType(`${prefix}payment_method`, 'string'),
+    ofType(`${prefix}transfer_reference`, 'string', { nullable: true }),
+    ofType(`${prefix}expected_total`, 'number'),
+    field('payment_method')
+      .isIn(['CASH', 'TRANSFER'])
+      .withMessage('El método de pago debe ser CASH o TRANSFER.'),
+    field('transfer_reference')
+      .optional({ nullable: true, checkFalsy: true })
+      .trim()
+      .isLength({ max: 100 })
+      .withMessage('La referencia no puede superar los 100 caracteres.'),
+    field('expected_total')
+      .isFloat({ gt: 0 })
+      .withMessage('El total esperado debe ser un número mayor a 0.'),
+  ];
+};
+
+const liquidationItemsRules = [
+  ofType('commission_ids.*', 'string'),
+  ofType('include_salary', 'boolean', { required: true }),
+  body('commission_ids')
+    .isArray({ max: 1000 })
+    .withMessage('commission_ids debe ser una lista de hasta 1000 comisiones.')
+    .bail()
+    .custom((ids) => new Set(ids.map((id) => String(id).toLowerCase())).size === ids.length)
+    .withMessage('commission_ids no puede tener comisiones repetidas.'),
+  body('commission_ids.*').isUUID().withMessage('Cada comisión debe ser un UUID válido.'),
+];
+
+const liquidationId = [isUUIDParam('id', 'El ID de la liquidación')];
+
 const commissions = {
+  listFilters: ['user_id', 'status', 'week_start', 'available'].map((field) =>
+    ofType(field, 'string', { location: query }),
+  ),
   liquidate: [
+    ofType('user_id', 'string'),
+    ofType('payment_method', 'string'),
+    ofType('transfer_reference', 'string', { nullable: true }),
     isUUID('user_id', 'El usuario a liquidar'),
     isEnum('payment_method', 'El método de pago', ['CASH', 'TRANSFER']),
     body('transfer_reference')
@@ -1244,6 +1304,37 @@ const commissions = {
       .trim()
       .isLength({ max: 100 })
       .withMessage('La referencia no puede superar los 100 caracteres.'),
+  ],
+  listLiquidations: [
+    ofType('user_id', 'string', { location: query }),
+    ofType('status', 'string', { location: query }),
+    query('user_id').optional().isUUID().withMessage('user_id debe ser un UUID válido.'),
+    query('status')
+      .optional()
+      .isIn(['PENDING', 'PAID', 'CANCELLED'])
+      .withMessage('status debe ser PENDING, PAID o CANCELLED.'),
+  ],
+  liquidationId,
+  createLiquidation: [
+    ofType('user_id', 'string'),
+    isUUID('user_id', 'El usuario a liquidar'),
+    ...liquidationItemsRules,
+    body('payment')
+      .optional({ nullable: true })
+      .isObject()
+      .withMessage('payment debe ser un objeto.'),
+    ...liquidationPaymentRules('payment.'),
+  ],
+  updateLiquidation: [...liquidationId, ...liquidationItemsRules],
+  payLiquidation: [
+    ...liquidationId,
+    ...liquidationPaymentRules(),
+    ofType('include_salary', 'boolean'),
+  ],
+  cancelLiquidation: [
+    ...liquidationId,
+    ofType('reason', 'string'),
+    isString('reason', 'El motivo', { max: 500 }),
   ],
 };
 

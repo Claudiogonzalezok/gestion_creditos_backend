@@ -4,6 +4,8 @@ const cashAccountsQueries = require('../cashAccounts/cashAccounts.queries');
 const cashAccountsService = require('../cashAccounts/cashAccounts.service');
 const { withTransaction } = require('../../utils/transaction');
 const { getWeekBounds } = require('../../utils/creditCalculator');
+const { toCents, fromCents } = require('../../utils/money');
+const { getSalaryWeekStart } = require('./salaryWeek');
 
 // ── Consultas de comisiones ───────────────────────────────────
 
@@ -57,121 +59,283 @@ const SALARY_ROLES = ['SELLER', 'COLLECTOR', 'SELLER_COLLECTOR'];
  */
 const isSalaryEligible = (user) => user.status === 'ACTIVE' && SALARY_ROLES.includes(user.role);
 
-const liquidate = async (data, adminId) => {
-  const { user_id, payment_method, transfer_reference } = data;
+// ── Liquidaciones ─────────────────────────────────────────────
+// Orden de bloqueo en todos los caminos: liquidación, comisiones (por id) y
+// Caja General (insertMovementWithBalance).
 
-  // Verificar usuario (full_name necesario como beneficiary_name del movimiento)
-  const userCheck = await pool.query(
-    `SELECT id, role, status, full_name FROM users WHERE id = $1`,
-    [user_id],
-  );
-  if (!userCheck.rows.length) throw { status: 404, message: 'Usuario no encontrado.' };
-  const user = userCheck.rows[0];
+const SALARY_INDEX = 'uq_comm_liq_salary_week';
+const ALREADY_LIQUIDATED = 'Este empleado ya fue liquidado para el período correspondiente.';
+const SALARY_ALREADY_PAID = 'El sueldo de esta semana ya fue pagado a este empleado.';
 
-  // #189: las comisiones PENDING se liquidan aunque el usuario esté inactivo o
-  // haya cambiado de rol (la venta generó la comisión y el resumen semanal las
-  // muestra). El sueldo, en cambio, es solo para vendedores y cobradores activos,
-  // el mismo criterio que usa queries.getWeeklySummary.
-  const salaryEligible = isSalaryEligible(user);
+const conflict = (code, message, data) => ({ status: 409, code, message, data });
 
-  // Pre-check rápido fuera de la transacción para fallo temprano
-  const salaryRecord = salaryEligible ? await queries.findSalary(user_id) : null;
-  const salaryAmount = salaryRecord ? parseFloat(salaryRecord.weekly_amount) : 0;
-  const preTotal = await queries.getPendingTotal(user_id);
-  if (!salaryEligible && preTotal <= 0)
-    throw {
-      status: 409,
-      message:
-        'El usuario no tiene comisiones pendientes. El sueldo solo se liquida a vendedores y cobradores activos.',
-    };
-  if (preTotal + salaryAmount <= 0)
-    throw {
-      status: 409,
-      message: `El total neto es $${(preTotal + salaryAmount).toFixed(2)}. No hay monto positivo a liquidar.`,
-    };
-
-  // Fase 3: la liquidación se imputa a la Caja General (tesorería), no a la
-  // caja operativa del admin. Ya no se exige caja OPEN del admin.
-  const generalCash = await cashAccountsQueries.findGeneralCashAccount();
-  if (!generalCash) throw { status: 500, message: 'No hay Caja General configurada.' };
-
-  return withTransaction(async (client) => {
-    const pendingRows = await queries.getPendingIds(client, user_id);
-    const pendingIds = pendingRows.map((r) => r.id);
-
-    // Total calculado dentro de la transacción para evitar race conditions
-    const commissionsTotal = pendingRows.reduce((sum, r) => sum + parseFloat(r.amount), 0);
-    const totalNet = commissionsTotal + salaryAmount;
-
-    if (totalNet <= 0)
-      throw {
-        status: 409,
-        message: `El total neto es $${totalNet.toFixed(2)}. No hay monto positivo a liquidar.`,
-      };
-
-    // Rango real de semanas que cubre esta liquidación
-    const weekStart = pendingRows.length
-      ? pendingRows.reduce(
-          (min, r) => (r.week_start < min ? r.week_start : min),
-          pendingRows[0].week_start,
-        )
-      : getWeekBounds().week_start;
-    const weekEnd = pendingRows.length
-      ? pendingRows.reduce(
-          (max, r) => (r.week_end > max ? r.week_end : max),
-          pendingRows[0].week_end,
-        )
-      : getWeekBounds().week_end;
-
-    await queries.markCommissionsPaid(client, pendingIds);
-
-    let liquidation;
-    try {
-      liquidation = await queries.createLiquidation(client, {
-        userId: user_id,
-        weekStart,
-        weekEnd,
-        commissionsTotal,
-        salaryAmount,
-        totalPaid: totalNet,
-        paymentMethod: payment_method,
-        transferReference: transfer_reference,
-        paidBy: adminId,
-        cashSessionId: null, // ya no se imputa a la caja del admin
-      });
-    } catch (err) {
-      if (err.code === '23505')
-        throw {
-          status: 409,
-          message: 'Este empleado ya fue liquidado para el período correspondiente.',
-        };
-      throw err;
-    }
-
-    // Imputar el egreso a Caja General. La regla universal de saldo no-negativo
-    // puede rechazar (409 INSUFFICIENT_BALANCE); en ese caso TODA la tx revierte
-    // y las comisiones vuelven a PENDING — la liquidación queda como no-op.
-    await cashAccountsService.insertMovementWithBalance(client, {
-      cashAccountId: generalCash.id,
-      movementType: 'SALARY_PAYMENT',
-      direction: 'OUT',
-      amount: totalNet,
-      // El medio declarado en la liquidación define de qué saldo sale (#93).
-      ...cashAccountsService.splitByMethod(payment_method, totalNet),
-      description: `Liquidación ${user.full_name} (${weekStart}..${weekEnd})`,
-      beneficiaryName: user.full_name,
-      referenceType: 'COMMISSION_LIQUIDATION',
-      referenceId: liquidation.id,
-      createdBy: adminId,
-    });
-
-    return liquidation;
-  });
+const findUser = async (client, userId) => {
+  const r = await client.query(`SELECT id, role, status, full_name FROM users WHERE id = $1`, [
+    userId,
+  ]);
+  if (!r.rows.length) throw { status: 404, message: 'Usuario no encontrado.' };
+  return r.rows[0];
 };
 
-const getLiquidations = async (filters, requestingUser) => {
-  if (requestingUser.role !== 'ADMIN') filters = { ...filters, userId: requestingUser.id };
-  return queries.findLiquidations(filters);
+/** Sueldo vigente a incluir: 0 si no se pidió; 409 si se pidió y no corresponde. */
+const resolveSalary = async (client, user, includeSalary) => {
+  if (!includeSalary) return 0;
+  const record = isSalaryEligible(user) ? await queries.findSalary(user.id, client) : null;
+  if (!record)
+    throw conflict(
+      'SALARY_NOT_AVAILABLE',
+      'El empleado no tiene un sueldo para liquidar. Solo cobran sueldo los vendedores y cobradores activos con sueldo cargado.',
+    );
+  return record.weekly_amount;
+};
+
+/** Las comisiones deben ser del empleado, estar PENDING y no estar en otra liquidación. */
+const assertAvailable = (rows, ids, userId, liquidationId = null) => {
+  const found = rows.filter((r) => ids.includes(r.id));
+  const usable = found.every(
+    (r) =>
+      r.user_id === userId &&
+      r.status === 'PENDING' &&
+      (r.liquidation_id === null || r.liquidation_id === liquidationId),
+  );
+  if (found.length !== ids.length || !usable)
+    throw conflict(
+      'COMMISSION_NOT_AVAILABLE',
+      'Alguna comisión ya no está disponible. Actualizá la lista e intentá de nuevo.',
+    );
+  return found;
+};
+
+/**
+ * Totales y rango de semanas de una liquidación, sumando en centavos.
+ * Sin comisiones, las semanas son las actuales.
+ */
+const summarize = (commissions, salaryAmount) => {
+  const commissionsCents = commissions.reduce((sum, r) => sum + toCents(r.amount), 0);
+  const totalCents = commissionsCents + toCents(salaryAmount);
+  if (totalCents <= 0)
+    throw conflict(
+      'NOTHING_TO_LIQUIDATE',
+      `El total neto es $${fromCents(totalCents).toFixed(2)}. No hay monto positivo a liquidar.`,
+    );
+  const bounds = getWeekBounds();
+  const starts = commissions.map((r) => r.week_start).sort();
+  const ends = commissions.map((r) => r.week_end).sort();
+  return {
+    commissionsTotal: fromCents(commissionsCents),
+    salaryAmount,
+    totalPaid: fromCents(totalCents),
+    weekStart: starts[0] ?? bounds.week_start,
+    weekEnd: ends[ends.length - 1] ?? bounds.week_end,
+  };
+};
+
+/**
+ * Único camino de pago (crear y pagar, /pay y /liquidate). La liquidación y sus
+ * comisiones ya tienen que estar bloqueadas por la transacción.
+ */
+const payLiquidation = async (
+  client,
+  { liquidation, user, commissions, salaryAmount, payment, adminId },
+) => {
+  const totals = summarize(commissions, salaryAmount);
+  const { expected_total, payment_method, transfer_reference } = payment;
+  if (expected_total !== undefined && toCents(expected_total) !== toCents(totals.totalPaid))
+    throw conflict(
+      'TOTAL_CHANGED',
+      `El total cambió: ahora es $${totals.totalPaid.toFixed(2)}. Revisalo antes de pagar.`,
+      { total: totals.totalPaid },
+    );
+
+  const salaryWeekStart = salaryAmount > 0 ? getSalaryWeekStart() : null;
+  if (salaryWeekStart && (await queries.hasPaidSalary(client, user.id, salaryWeekStart)))
+    throw conflict('SALARY_ALREADY_PAID', SALARY_ALREADY_PAID);
+
+  const generalCash = await cashAccountsQueries.findGeneralCashAccount(client);
+  if (!generalCash) throw { status: 500, message: 'No hay Caja General configurada.' };
+
+  await queries.markCommissionsPaid(
+    client,
+    commissions.map((r) => r.id),
+  );
+
+  let paid;
+  try {
+    paid = await queries.markLiquidationPaid(client, liquidation.id, {
+      ...totals,
+      salaryWeekStart,
+      paymentMethod: payment_method,
+      transferReference: transfer_reference,
+      paidBy: adminId,
+    });
+  } catch (err) {
+    // Otro pago simultáneo del mismo sueldo: solo se traduce ese índice.
+    if (err.code === '23505' && err.constraint === SALARY_INDEX)
+      throw conflict('SALARY_ALREADY_PAID', SALARY_ALREADY_PAID);
+    throw err;
+  }
+
+  // La regla de saldo no negativo puede rechazar el egreso; en ese caso revierte
+  // toda la transacción y nada queda pagado.
+  await cashAccountsService.insertMovementWithBalance(client, {
+    cashAccountId: generalCash.id,
+    movementType: 'SALARY_PAYMENT',
+    direction: 'OUT',
+    amount: totals.totalPaid,
+    // El medio declarado en la liquidación define de qué saldo sale (#93).
+    ...cashAccountsService.splitByMethod(payment_method, totals.totalPaid),
+    description: `Liquidación ${user.full_name} (${totals.weekStart}..${totals.weekEnd})`,
+    beneficiaryName: user.full_name,
+    referenceType: 'COMMISSION_LIQUIDATION',
+    referenceId: paid.id,
+    createdBy: adminId,
+  });
+
+  return paid;
+};
+
+/** Inserta la liquidación PENDING y le asigna las comisiones ya bloqueadas. */
+const insertDraft = async (client, { userId, commissions, salaryAmount, adminId }) => {
+  const liquidation = await queries.createLiquidation(client, {
+    ...summarize(commissions, salaryAmount),
+    userId,
+    createdBy: adminId,
+  });
+  await queries.assignCommissions(
+    client,
+    liquidation.id,
+    commissions.map((r) => r.id),
+  );
+  return liquidation;
+};
+
+/** Bloquea la liquidación y exige que siga PENDING. */
+const lockPending = async (client, id) => {
+  const liquidation = await queries.lockLiquidation(client, id);
+  if (!liquidation) throw { status: 404, message: 'Liquidación no encontrada.' };
+  if (liquidation.status !== 'PENDING')
+    throw conflict('LIQUIDATION_NOT_PENDING', 'La liquidación ya no está pendiente.');
+  return liquidation;
+};
+
+const normalizeIds = (ids) => ids.map((id) => id.toLowerCase());
+
+/** Arma una liquidación; con `payment` además la paga en la misma transacción. */
+const createLiquidation = async (data, adminId) =>
+  withTransaction(async (client) => {
+    const { user_id, include_salary, payment } = data;
+    const user = await findUser(client, user_id);
+    const ids = normalizeIds(data.commission_ids);
+    const commissions = assertAvailable(await queries.lockCommissions(client, ids), ids, user.id);
+    const salaryAmount = await resolveSalary(client, user, include_salary);
+    const draft = { commissions, salaryAmount, adminId };
+    const liquidation = await insertDraft(client, { ...draft, userId: user.id });
+    if (!payment) return liquidation;
+    return payLiquidation(client, { ...draft, liquidation, user, payment });
+  });
+
+/** Reemplaza las comisiones y el sueldo de una liquidación PENDING. */
+const updateLiquidation = async (id, data) =>
+  withTransaction(async (client) => {
+    const liquidation = await lockPending(client, id);
+    const user = await findUser(client, liquidation.user_id);
+    const ids = normalizeIds(data.commission_ids);
+    const rows = await queries.lockCommissions(client, ids, liquidation.id);
+    const commissions = assertAvailable(rows, ids, user.id, liquidation.id);
+    const salaryAmount = await resolveSalary(client, user, data.include_salary);
+    const totals = summarize(commissions, salaryAmount);
+    await queries.releaseCommissions(client, liquidation.id);
+    await queries.assignCommissions(client, liquidation.id, ids);
+    return queries.updatePendingLiquidation(client, liquidation.id, totals);
+  });
+
+const payPendingLiquidation = async (id, data, adminId) =>
+  withTransaction(async (client) => {
+    const liquidation = await lockPending(client, id);
+    const user = await findUser(client, liquidation.user_id);
+    const commissions = await queries.lockCommissions(client, [], liquidation.id);
+    const ids = commissions.map((r) => r.id);
+    assertAvailable(commissions, ids, user.id, liquidation.id);
+    // Sin include_salary se respeta lo armado; el monto se vuelve a leer.
+    const includeSalary = data.include_salary ?? liquidation.salary_amount > 0;
+    const salaryAmount = await resolveSalary(client, user, includeSalary);
+    return payLiquidation(client, {
+      liquidation,
+      user,
+      commissions,
+      salaryAmount,
+      payment: data,
+      adminId,
+    });
+  });
+
+/** Baja lógica de una liquidación PENDING: libera sus comisiones. */
+const cancelLiquidation = async (id, reason, adminId) =>
+  withTransaction(async (client) => {
+    const liquidation = await lockPending(client, id);
+    await queries.lockCommissions(client, [], liquidation.id);
+    await queries.releaseCommissions(client, liquidation.id);
+    return queries.cancelLiquidation(client, liquidation.id, { cancelledBy: adminId, reason });
+  });
+
+/**
+ * Liquidación en un paso (transición, hasta que el front use /liquidations):
+ * todas las comisiones disponibles más el sueldo si no se pagó esta semana.
+ */
+const liquidate = async (data, adminId) => {
+  const { user_id, payment_method, transfer_reference } = data;
+  try {
+    return await withTransaction(async (client) => {
+      const user = await findUser(client, user_id);
+      const commissions = await queries.lockAvailableCommissions(client, user.id);
+
+      // #189: las comisiones se liquidan aunque el usuario esté inactivo o haya
+      // cambiado de rol. El sueldo, solo a vendedores y cobradores activos.
+      const salaryEligible = isSalaryEligible(user);
+      const record = salaryEligible ? await queries.findSalary(user.id, client) : null;
+      const salaryPaid =
+        record !== null && (await queries.hasPaidSalary(client, user.id, getSalaryWeekStart()));
+      const salaryAmount = record && !salaryPaid ? record.weekly_amount : 0;
+
+      if (salaryPaid && !commissions.length)
+        throw conflict('SALARY_ALREADY_PAID', ALREADY_LIQUIDATED);
+      const commissionsCents = commissions.reduce((sum, r) => sum + toCents(r.amount), 0);
+      if (!salaryEligible && commissionsCents <= 0)
+        throw conflict(
+          'NOTHING_TO_LIQUIDATE',
+          'El usuario no tiene comisiones pendientes. El sueldo solo se liquida a vendedores y cobradores activos.',
+        );
+
+      const draft = { commissions, salaryAmount, adminId };
+      const liquidation = await insertDraft(client, { ...draft, userId: user.id });
+      const payment = { payment_method, transfer_reference };
+      return payLiquidation(client, { ...draft, liquidation, user, payment });
+    });
+  } catch (err) {
+    // Se conserva el mensaje del contrato anterior.
+    if (err.code === 'SALARY_ALREADY_PAID')
+      throw conflict('SALARY_ALREADY_PAID', ALREADY_LIQUIDATED);
+    throw err;
+  }
+};
+
+/** Listado. Sin status solo trae las pagadas; el Admin recibe además lo pendiente. */
+const getLiquidations = async ({ userId, status }, requestingUser) => {
+  if (requestingUser.role !== 'ADMIN') {
+    return { items: await queries.findLiquidations({ userId: requestingUser.id, status: 'PAID' }) };
+  }
+  const [items, total] = await Promise.all([
+    queries.findLiquidations({ userId, status: status || 'PAID' }),
+    queries.getPendingLiquidationsTotal(userId),
+  ]);
+  return { items, summary: { total_to_pay: total } };
+};
+
+const getLiquidation = async (id) => {
+  const [liquidation] = await queries.findLiquidations({ id });
+  if (!liquidation) throw { status: 404, message: 'Liquidación no encontrada.' };
+  const commissions = await queries.findCommissions({ liquidationId: id });
+  return { ...liquidation, commissions };
 };
 
 module.exports = {
@@ -181,4 +345,9 @@ module.exports = {
   getWeeklySummary,
   liquidate,
   getLiquidations,
+  getLiquidation,
+  createLiquidation,
+  updateLiquidation,
+  payPendingLiquidation,
+  cancelLiquidation,
 };
