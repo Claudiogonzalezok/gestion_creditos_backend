@@ -1,7 +1,7 @@
-const bdQueries = require("../businessDays/businessDays.queries");
-const queries = require("./test.queries");
-const { withTransaction } = require("../../utils/transaction");
-const { localDate } = require("../../utils/date");
+const bdQueries = require('../businessDays/businessDays.queries');
+const queries = require('./test.queries');
+const { withTransaction } = require('../../utils/transaction');
+const { localDate } = require('../../utils/date');
 
 /**
  * Resetea la jornada de hoy (sucursal default) para tests E2E.
@@ -20,21 +20,13 @@ const { localDate } = require("../../utils/date");
 const resetToday = async () =>
   withTransaction(async (client) => {
     const branch = await bdQueries.findDefaultBranch(client);
-    if (!branch) return { deleted: false, reason: "NO_DEFAULT_BRANCH" };
+    if (!branch) return { deleted: false, reason: 'NO_DEFAULT_BRANCH' };
 
     const businessDate = localDate();
-    const businessDay = await bdQueries.findByDateAndBranch(
-      businessDate,
-      branch.id,
-      client,
-    );
-    if (!businessDay)
-      return { deleted: false, reason: "NO_BUSINESS_DAY_TODAY" };
+    const businessDay = await bdQueries.findByDateAndBranch(businessDate, branch.id, client);
+    if (!businessDay) return { deleted: false, reason: 'NO_BUSINESS_DAY_TODAY' };
 
-    const sessionIds = await queries.findCashSessionIdsByBusinessDay(
-      client,
-      businessDay.id,
-    );
+    const sessionIds = await queries.findCashSessionIdsByBusinessDay(client, businessDay.id);
 
     await queries.unlinkMovements(client, sessionIds);
     await queries.unlinkCreditDisbursements(client, sessionIds);
@@ -59,13 +51,9 @@ const resetToday = async () =>
  */
 const forceInstallmentDueDate = async (installmentId, dueDate) =>
   withTransaction(async (client) => {
-    const installment = await queries.forceInstallmentDueDate(
-      client,
-      installmentId,
-      dueDate,
-    );
+    const installment = await queries.forceInstallmentDueDate(client, installmentId, dueDate);
     if (!installment) {
-      const err = new Error("Cuota no encontrada.");
+      const err = new Error('Cuota no encontrada.');
       err.status = 404;
       throw err;
     }
@@ -74,9 +62,8 @@ const forceInstallmentDueDate = async (installmentId, dueDate) =>
 
 /**
  * Borra todas las liquidaciones de comisiones de un usuario (E2E de
- * liquidación semanal). No toca el status de las comisiones: solo libera el
- * período para que `commissions.liquidate` no choque con el constraint
- * único de "una liquidación por usuario por semana".
+ * liquidación semanal). No toca el status de las comisiones: las suelta de su
+ * liquidación y libera el sueldo de la semana.
  * @param {string} userId
  * @returns {Promise<{deleted_count: number}>}
  */
@@ -97,7 +84,7 @@ const forceCreditCreatedAt = async (creditId, createdAt) =>
   withTransaction(async (client) => {
     const credit = await queries.forceCreditCreatedAt(client, creditId, createdAt);
     if (!credit) {
-      const err = new Error("Crédito no encontrado.");
+      const err = new Error('Crédito no encontrado.');
       err.status = 404;
       throw err;
     }

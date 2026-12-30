@@ -9,7 +9,7 @@ const seed = async () => {
     await client.query('BEGIN');
 
     const adminRow = await client.query(
-      `SELECT id FROM users WHERE role = 'ADMIN' AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1`
+      `SELECT id FROM users WHERE role = 'ADMIN' AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1`,
     );
     if (!adminRow.rows[0]) throw new Error('Admin no encontrado. Ejecutar semilla 01 primero.');
     const adminId = adminRow.rows[0].id;
@@ -18,14 +18,15 @@ const seed = async () => {
       `SELECT id, role
        FROM users
        WHERE role IN ('SELLER','COLLECTOR','SELLER_COLLECTOR') AND status = 'ACTIVE'
-       ORDER BY created_at ASC`
+       ORDER BY created_at ASC`,
     );
-    if (!usersRes.rows.length) throw new Error('No hay usuarios operativos activos. Ejecutar semilla 04 primero.');
+    if (!usersRes.rows.length)
+      throw new Error('No hay usuarios operativos activos. Ejecutar semilla 04 primero.');
 
     const userByRole = {
-      SELLER: usersRes.rows.find(u => u.role === 'SELLER'),
-      COLLECTOR: usersRes.rows.find(u => u.role === 'COLLECTOR'),
-      SELLER_COLLECTOR: usersRes.rows.find(u => u.role === 'SELLER_COLLECTOR'),
+      SELLER: usersRes.rows.find((u) => u.role === 'SELLER'),
+      COLLECTOR: usersRes.rows.find((u) => u.role === 'COLLECTOR'),
+      SELLER_COLLECTOR: usersRes.rows.find((u) => u.role === 'SELLER_COLLECTOR'),
     };
 
     for (const [role, amount] of [
@@ -34,10 +35,9 @@ const seed = async () => {
     ]) {
       const user = userByRole[role];
       if (!user) continue;
-      const salaryRow = await client.query(
-        `SELECT id FROM salaries WHERE user_id = $1 LIMIT 1`,
-        [user.id]
-      );
+      const salaryRow = await client.query(`SELECT id FROM salaries WHERE user_id = $1 LIMIT 1`, [
+        user.id,
+      ]);
       if (salaryRow.rows[0]) {
         await client.query(
           `UPDATE salaries
@@ -45,14 +45,14 @@ const seed = async () => {
                active = TRUE,
                updated_at = NOW()
            WHERE id = $2`,
-          [amount, salaryRow.rows[0].id]
+          [amount, salaryRow.rows[0].id],
         );
         continue;
       }
       await client.query(
         `INSERT INTO salaries (user_id, weekly_amount, active)
          VALUES ($1, $2, TRUE)`,
-        [user.id, amount]
+        [user.id, amount],
       );
     }
 
@@ -66,7 +66,7 @@ const seed = async () => {
       [
         userByRole.SELLER ? userByRole.SELLER.id : null,
         userByRole.SELLER_COLLECTOR ? userByRole.SELLER_COLLECTOR.id : null,
-      ]
+      ],
     );
 
     const pendingWindows = [
@@ -92,7 +92,7 @@ const seed = async () => {
              AND status = 'PENDING'
              AND week_start = $4::date
          )`,
-        [credit.created_by, credit.id, amount, weekStart, weekEnd]
+        [credit.created_by, credit.id, amount, weekStart, weekEnd],
       );
       pendingInserted++;
     }
@@ -110,9 +110,10 @@ const seed = async () => {
       ['2026-04-14', '2026-04-20', 6200, 8000, 'CASH', null],
     ];
 
-    for (let i = 0; i < paidWindows.length && (i + 5) < sellerCreditsRes.rows.length; i++) {
+    for (let i = 0; i < paidWindows.length && i + 5 < sellerCreditsRes.rows.length; i++) {
       const credit = sellerCreditsRes.rows[i + 5];
-      const [weekStart, weekEnd, commissionAmount, salaryAmount, paymentMethod, transferRef] = paidWindows[i];
+      const [weekStart, weekEnd, commissionAmount, salaryAmount, paymentMethod, transferRef] =
+        paidWindows[i];
 
       await client.query(
         `INSERT INTO commissions (user_id, credit_id, amount, status, week_start, week_end, created_at)
@@ -125,15 +126,18 @@ const seed = async () => {
              AND status = 'PAID'
              AND week_start = $4::date
          )`,
-        [credit.created_by, credit.id, commissionAmount, weekStart, weekEnd]
+        [credit.created_by, credit.id, commissionAmount, weekStart, weekEnd],
       );
 
       await client.query(
         `INSERT INTO commission_liquidations
            (user_id, paid_by, week_start, week_end, commissions_total, salary_amount,
             total_paid, payment_method, transfer_reference, paid_at)
-         VALUES ($1, $2, $3::date, $4::date, $5, $6, $7, $8, $9, ($4::date + time '12:00'))
-         ON CONFLICT (user_id, week_start) DO NOTHING`,
+         SELECT $1, $2, $3::date, $4::date, $5, $6, $7, $8, $9, ($4::date + time '12:00')
+         WHERE NOT EXISTS (
+           SELECT 1 FROM commission_liquidations
+           WHERE user_id = $1 AND week_start = $3::date
+         )`,
         [
           credit.created_by,
           adminId,
@@ -144,7 +148,7 @@ const seed = async () => {
           commissionAmount + salaryAmount,
           paymentMethod,
           transferRef,
-        ]
+        ],
       );
     }
 
