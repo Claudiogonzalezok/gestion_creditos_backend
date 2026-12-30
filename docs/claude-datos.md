@@ -21,7 +21,7 @@
 | 15 | `token_blacklist` | `token_jti`, `user_id` o `customer_id`, `expires_at`. |
 | 16 | `salaries` | `user_id`, `weekly_amount`, `active`. Solo para COLLECTOR/SELLER_COLLECTOR. |
 | 17 | `commissions` | `user_id`, `credit_id`, `amount`, `status` (PENDING/PAID; REVERSED reservado sin uso, #149), `week_start`, `week_end`. |
-| 18 | `commission_liquidations` | `user_id`, `week_start`, `week_end`, `commissions_total`, `salary_amount`, `total_paid`. |
+| 18 | `commission_liquidations` | `user_id`, `week_start`, `week_end`, `commissions_total`, `salary_amount`, `total_paid`, `status` (PENDING/PAID/CANCELLED), `salary_week_start`. Sus comisiones: `commissions.liquidation_id` (migración 063, #228; las anteriores no tienen detalle). |
 | 19 | `expenses` | `amount`, `description`, `expense_date`, `payment_method`, `category_id`, `created_by`. |
 | 20 | `system_config` | `key` (PK), `value` (string), `description`, `updated_by`. |
 
@@ -118,7 +118,10 @@ PATCH  /api/installments/:id/waive-penalty
 PATCH  /api/installments/:id/early-pay
 
 POST   /api/collections             (planilla: collector_id, date, filter?)
-POST   /api/commissions/liquidate   (user_id, payment_method)
+POST   /api/commissions/liquidations        (user_id, commission_ids, include_salary, payment?)
+POST   /api/commissions/liquidations/:id/pay (payment_method, expected_total, include_salary?)
+PATCH  /api/commissions/liquidations/:id/cancel (reason)
+POST   /api/commissions/liquidate   (user_id, payment_method; transición)
 GET    /api/commissions/weekly-summary
 
 GET    /api/expenses

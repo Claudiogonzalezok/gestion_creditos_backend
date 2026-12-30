@@ -680,8 +680,13 @@ PATCH  /api/collection-attempts/:id/void → Solo quien lo creó (created_by) o 
 ```
 GET    /api/commissions
 GET    /api/commissions/weekly-summary
-GET    /api/commissions/liquidations
-POST   /api/commissions/liquidate
+GET    /api/commissions/liquidations          → ?user_id=&status= (sin status: solo PAID)
+POST   /api/commissions/liquidations          → ADMIN. Arma (PENDING); con payment además paga
+GET    /api/commissions/liquidations/:id      → ADMIN. Detalle con sus comisiones
+PUT    /api/commissions/liquidations/:id      → ADMIN. Solo PENDING
+POST   /api/commissions/liquidations/:id/pay  → ADMIN. Egreso de Caja General
+PATCH  /api/commissions/liquidations/:id/cancel → ADMIN. Anula con motivo
+POST   /api/commissions/liquidate             → Un paso (transición)
 GET    /api/commissions/salary/:userId
 PUT    /api/commissions/salary/:userId
 ```
@@ -910,7 +915,7 @@ Caja operativa (cash_sessions):
 
 Tesorería (cash_accounts):
   └── Recibe drops de caja, paga sueldos/comisiones/proveedores
-  └── SALARY_PAYMENT solo disponible vía commissions.liquidate (no por endpoint público)
+  └── SALARY_PAYMENT solo disponible vía liquidaciones de comisiones (no por endpoint público)
   └── current_balance con CHECK >= 0 en BD
 ```
 
