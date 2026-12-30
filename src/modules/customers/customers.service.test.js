@@ -116,6 +116,7 @@ describe('customers.service — visibilidad y portal por rol', () => {
   describe.each(ACTIONS)('$name', ({ name, ok, conflict, returnsPassword }) => {
     const expectSuccess = async (role, collectorId) => {
       queries.findById.mockResolvedValue(customerFor(collectorId, ok));
+      queries[name].mockResolvedValue(true);
 
       const result = await service[name]('c1', asRole(role));
 
@@ -155,6 +156,17 @@ describe('customers.service — visibilidad y portal por rol', () => {
       expectNotFound('COLLECTOR', customerFor(other, conflict)));
 
     it('rechaza (404) si el cliente no existe', () => expectNotFound('ADMIN', null));
+  });
+
+  it('enablePortal rechaza (409) si otra llamada habilitó el portal primero', async () => {
+    queries.findById.mockResolvedValue(customerFor(other, { portal_enabled: false }));
+    queries.enablePortal.mockResolvedValue(false);
+
+    // rejects garantiza además que no se devuelve ninguna tempPassword.
+    await expect(service.enablePortal('c1', asRole('ADMIN'))).rejects.toEqual({
+      status: 409,
+      message: 'El portal ya está habilitado para este cliente.',
+    });
   });
 
   describe.each([

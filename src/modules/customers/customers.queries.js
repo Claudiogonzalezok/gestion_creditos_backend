@@ -295,8 +295,13 @@ const activate = async (id) => {
 
 // ── Portal público ────────────────────────────────────────────
 
+/**
+ * Habilita el portal solo si no estaba habilitado. La condición va en el UPDATE
+ * para que, entre llamadas concurrentes, una sola guarde su contraseña temporal.
+ * @returns {Promise<boolean>} false si el portal ya estaba habilitado
+ */
 const enablePortal = async (id, password_hash) => {
-  await pool.query(
+  const result = await pool.query(
     `UPDATE customers
      SET portal_enabled          = TRUE,
          portal_password_hash    = $1,
@@ -304,9 +309,10 @@ const enablePortal = async (id, password_hash) => {
          portal_failed_attempts  = 0,
          portal_locked_at        = NULL,
          updated_at              = NOW()
-     WHERE id = $2`,
+     WHERE id = $2 AND portal_enabled IS NOT TRUE`,
     [password_hash, id],
   );
+  return result.rowCount > 0;
 };
 
 const disablePortal = async (id) => {

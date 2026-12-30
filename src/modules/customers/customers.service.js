@@ -201,6 +201,15 @@ const activate = async (id) => {
 // ── Portal público ────────────────────────────────────────────
 
 /**
+ * Error 409 compartido por el chequeo previo y el UPDATE condicional.
+ * @returns {{ status: number, message: string }}
+ */
+const portalAlreadyEnabled = () => ({
+  status: 409,
+  message: 'El portal ya está habilitado para este cliente.',
+});
+
+/**
  * Habilita el acceso al portal y genera una contraseña temporal.
  * @param {string} id
  * @param {{ role: string, id: string }} requestingUser
@@ -214,15 +223,12 @@ const enablePortal = async (id, requestingUser) => {
       status: 409,
       message: 'No se puede habilitar el portal de un cliente inactivo.',
     };
-  if (customer.portal_enabled)
-    throw {
-      status: 409,
-      message: 'El portal ya está habilitado para este cliente.',
-    };
+  if (customer.portal_enabled) throw portalAlreadyEnabled();
 
   const tempPassword = generateTempPassword();
   const password_hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-  await queries.enablePortal(id, password_hash);
+  const enabled = await queries.enablePortal(id, password_hash);
+  if (!enabled) throw portalAlreadyEnabled();
 
   return { tempPassword };
 };
