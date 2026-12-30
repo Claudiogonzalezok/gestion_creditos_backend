@@ -362,3 +362,69 @@ describe('migración 064 sin datos viejos y con volumen', () => {
     expect(r.rows[0].n).toBe(30000);
   }, 90000);
 });
+
+describe('migración 064: qué comisiones y liquidaciones quedan fuera', () => {
+  let db;
+  let credit;
+
+  const run064 = () => db.query(readMigration(migrationFiles.find((f) => f.startsWith('064_'))));
+  const linkOf = async (id) =>
+    (await db.query('SELECT liquidation_id FROM commissions WHERE id = $1', [id])).rows[0]
+      .liquidation_id;
+  const add = (user, amount, createdAt) => commission(db, credit, user, amount, createdAt);
+
+  beforeAll(async () => {
+    ({ db } = await buildOldDatabase('excluded'));
+    credit = await createCredit(db);
+    await applyStates(db);
+  }, 60000);
+
+  it('una comisión ya vinculada a otra liquidación conserva su vínculo', async () => {
+    const user = await createUser(db);
+    const taken = await add(user, 5, at('06-02'));
+    const free = await add(user, 20, at('06-03'));
+    // El total coincidiría solo si se contara la ya vinculada.
+    const old = await oldLiquidation(db, user, 25, at('06-08'));
+    const other = await oldLiquidation(db, user, 5, at('06-15'));
+    await db.query('UPDATE commissions SET liquidation_id = $1 WHERE id = $2', [other, taken]);
+
+    await run064();
+
+    expect(await linkOf(taken)).toBe(other);
+    expect(await linkOf(free)).not.toBe(old);
+  });
+
+  it('la creada en el instante del pago anterior es de la anterior', async () => {
+    const user = await createUser(db);
+    const boundary = await add(user, 10, at('06-08'));
+    const next = await add(user, 20, at('06-10'));
+    const first = await oldLiquidation(db, user, 10, at('06-08'));
+    const second = await oldLiquidation(db, user, 20, at('06-15'));
+
+    await run064();
+
+    expect(await linkOf(boundary)).toBe(first);
+    expect(await linkOf(next)).toBe(second);
+  });
+
+  it.each(['PENDING', 'CANCELLED'])(
+    'una liquidación %s no corta la ventana ni recibe comisiones',
+    async (status) => {
+      const user = await createUser(db);
+      const early = await add(user, 30, at('06-02'));
+      const late = await add(user, 40, at('06-10'));
+      // Con fecha de pago, que el esquema admite: así solo la excluye su estado.
+      const unpaid = await oldLiquidation(db, user, 30, at('06-08'));
+      await db.query('UPDATE commission_liquidations SET status = $1 WHERE id = $2', [
+        status,
+        unpaid,
+      ]);
+      const paid = await oldLiquidation(db, user, 70, at('06-15'));
+
+      await run064();
+
+      expect(await linkOf(early)).toBe(paid);
+      expect(await linkOf(late)).toBe(paid);
+    },
+  );
+});
