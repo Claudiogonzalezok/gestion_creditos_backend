@@ -67,6 +67,8 @@ const SALARY_INDEX = 'uq_comm_liq_salary_week';
 const ALREADY_LIQUIDATED = 'Este empleado ya fue liquidado para el período correspondiente.';
 const SALARY_ALREADY_PAID = 'El sueldo de esta semana ya fue pagado a este empleado.';
 
+const arsAmount = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2 });
+
 const conflict = (code, message, data) => ({ status: 409, code, message, data });
 
 const findUser = async (client, userId) => {
@@ -143,7 +145,7 @@ const payLiquidation = async (
   if (expected_total !== undefined && toCents(expected_total) !== toCents(totals.totalPaid))
     throw conflict(
       'TOTAL_CHANGED',
-      `El total cambió: ahora es $${totals.totalPaid.toFixed(2)}. Revisalo antes de pagar.`,
+      `El total cambió: ahora es $${arsAmount.format(totals.totalPaid)}. Revisalo antes de pagar.`,
       { total: totals.totalPaid },
     );
 

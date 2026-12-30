@@ -349,6 +349,9 @@ describe('pagar (POST /liquidations/:id/pay)', () => {
     const stale = await pay(liq.id, 1000);
     expect([stale.status, stale.body.code]).toEqual([409, 'TOTAL_CHANGED']);
     expect(stale.body.data).toEqual({ total: 1200 });
+    expect(stale.body.message).toBe(
+      'El total cambió: ahora es $1.200,00. Revisalo antes de pagar.',
+    );
     expect((await liquidationRows())[0].status).toBe('PENDING');
     expect(await cash()).toEqual(untouched);
 
