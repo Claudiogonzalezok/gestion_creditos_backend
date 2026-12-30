@@ -50,7 +50,8 @@ alta de cliente → solicitud → aprobación → cuotas → cobranza → cierre
 
 ## CU03 — Gestionar clientes
 
-**Admin y Vendedor** pueden crear y consultar.
+**Admin, Vendedor y Vendedor-Cobrador** pueden crear, consultar y editar (nombre, DNI, teléfono, email, domicilio).
+**Solo Admin** cambia el cobrador asignado.
 **Solo Admin** puede desactivar.
 **Restricciones:**
 - No se puede desactivar un cliente con créditos ACTIVE o PENDING_APPROVAL.
@@ -84,7 +85,7 @@ alta de cliente → solicitud → aprobación → cuotas → cobranza → cierre
 ## CU06 — Ver estado de cuenta de clientes
 
 Solo lectura. Diferencia de vistas:
-- **Admin / Vendedor:** datos completos, historial de créditos, resumen financiero.
+- **Admin / Vendedor / Vendedor-Cobrador:** datos completos (incluido el domicilio), historial de créditos, resumen financiero.
 - **Cobrador:** créditos activos + cuotas pendientes/vencidas. Sin domicilio, sin historial completo.
 
 ---
