@@ -29,11 +29,18 @@ describe('getSalaryWeekStart', () => {
 describe('isValidSalaryWeek', () => {
   const now = new Date('2026-06-14T23:30:00-03:00');
 
-  it.each(['2026-06-08', '2026-06-01', '2025-12-29'])('acepta el lunes %s', (value) => {
-    expect(isValidSalaryWeek(value, now)).toBe(true);
-  });
+  it.each(['2026-06-08', '2026-06-01', '2025-12-29', '2000-01-03'])(
+    'acepta el lunes %s',
+    (value) => {
+      expect(isValidSalaryWeek(value, now)).toBe(true);
+    },
+  );
 
   it.each([
+    '0000-01-03',
+    '0001-01-01',
+    '1900-01-01',
+    '1999-12-27',
     '2026-06-09',
     '2026-06-15',
     '2026-02-30',

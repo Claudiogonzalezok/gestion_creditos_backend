@@ -1278,7 +1278,9 @@ const liquidationPaymentRules = (prefix = '') => {
 
 const salaryWeekRule = body('salary_week_start')
   .custom((value) => value === undefined || isValidSalaryWeek(value))
-  .withMessage('salary_week_start debe ser un lunes (YYYY-MM-DD) no posterior a la semana actual.');
+  .withMessage(
+    'salary_week_start debe ser un lunes (YYYY-MM-DD) desde 2000 y no posterior a la semana actual.',
+  );
 
 const liquidationItemsRules = [
   salaryWeekRule,

@@ -936,6 +936,9 @@ describe('entradas con tipo inválido', () => {
           null,
           '',
           '2026-02-30',
+          '0000-01-03',
+          '0001-01-01',
+          '1900-01-01',
           addDays(monday, 1),
           addDays(monday, 7),
           'ayer',
@@ -1212,5 +1215,66 @@ describe('choque de semana detectado recién por el índice', () => {
     expect([res.status, res.body.code]).toEqual([409, 'SALARY_WEEK_TAKEN']);
     expect(await liquidationRows()).toHaveLength(2);
     expect(await cash()).toEqual(untouched);
+  });
+});
+
+describe('período de la liquidación según la semana del sueldo', () => {
+  const late = () => addDays(getSalaryWeekStart(), -14);
+  const period = (weekStart) => ({ week_start: weekStart, week_end: addDays(weekStart, 5) });
+  const descriptions = async () =>
+    (
+      await pool.query(
+        `SELECT description FROM cash_account_movements WHERE movement_type = 'SALARY_PAYMENT'`,
+      )
+    ).rows.map((r) => r.description);
+  const salaried = () => seller({ weekly: 1000 });
+
+  it('solo sueldo atrasado: el período es esa semana al armar, editar y pagar', async () => {
+    await fund();
+    const user = await salaried();
+
+    const created = await create(user, [], { include_salary: true, salary_week_start: late() });
+    expect(created.body.data).toMatchObject(period(late()));
+    const earlier = addDays(late(), -7);
+    const edited = await put(`/liquidations/${created.body.data.id}`, {
+      commission_ids: [],
+      include_salary: true,
+      salary_week_start: earlier,
+    });
+    expect(edited.body.data).toMatchObject(period(earlier));
+    const paid = await pay(created.body.data.id, 1000, { salary_week_start: late() });
+    expect(paid.body.data).toMatchObject(period(late()));
+    expect(await descriptions()).toEqual([
+      `Liquidación Test User (${late()}..${addDays(late(), 5)})`,
+    ]);
+  });
+
+  it('un borrador que pierde sus comisiones toma la semana del sueldo', async () => {
+    const user = await salaried();
+    const a = await commission(user.id, 100, '2026-06-01');
+    const extra = { include_salary: true, salary_week_start: late() };
+    const liq = await draft(user, [a], extra);
+    expect(liq).toMatchObject(period('2026-06-01'));
+
+    const res = await put(`/liquidations/${liq.id}`, {
+      commission_ids: [],
+      include_salary: true,
+    });
+
+    expect(res.body.data).toMatchObject(period(late()));
+  });
+
+  it('con comisiones el período no cambia y la descripción aclara la semana del sueldo', async () => {
+    await fund();
+    const user = await salaried();
+    const a = await commission(user.id, 100, '2026-06-01');
+    const liq = await draft(user, [a], { include_salary: true, salary_week_start: late() });
+
+    const res = await pay(liq.id, 1100);
+
+    expect(res.body.data).toMatchObject(period('2026-06-01'));
+    expect(await descriptions()).toEqual([
+      `Liquidación Test User (2026-06-01..2026-06-06), sueldo semana ${ddmmyyyy(late())}`,
+    ]);
   });
 });

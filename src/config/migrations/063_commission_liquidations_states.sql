@@ -88,7 +88,7 @@ CREATE UNIQUE INDEX uq_cam_commission_liquidation
 -- Solo cubre al código anterior (ventana de despliegue o rollback), que no manda
 -- la semana del sueldo: sin ella el mismo sueldo se podría pagar de nuevo. La
 -- regla de la aplicación vive en modules/commissions/salaryWeek.js. Se elimina
--- junto con /liquidate. Va después del backfill: los NULL históricos quedan.
+-- junto con /liquidate.
 CREATE FUNCTION fill_legacy_salary_week_start() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog

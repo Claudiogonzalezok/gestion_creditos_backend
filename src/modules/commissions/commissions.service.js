@@ -3,9 +3,8 @@ const queries = require('./commissions.queries');
 const cashAccountsQueries = require('../cashAccounts/cashAccounts.queries');
 const cashAccountsService = require('../cashAccounts/cashAccounts.service');
 const { withTransaction } = require('../../utils/transaction');
-const { getWeekBounds } = require('../../utils/creditCalculator');
 const { toCents, fromCents } = require('../../utils/money');
-const { getSalaryWeekStart } = require('./salaryWeek');
+const { getSalaryWeekStart, getSalaryWeekEnd } = require('./salaryWeek');
 
 // ── Consultas de comisiones ───────────────────────────────────
 
@@ -109,9 +108,9 @@ const assertAvailable = (rows, ids, userId, liquidationId = null) => {
 
 /**
  * Totales y rango de semanas de una liquidación, sumando en centavos.
- * Sin comisiones, las semanas son las actuales.
+ * Sin comisiones (solo sueldo), el período es la semana del sueldo.
  */
-const summarize = (commissions, salaryAmount) => {
+const summarize = (commissions, salaryAmount, salaryWeekStart) => {
   const commissionsCents = commissions.reduce((sum, r) => sum + toCents(r.amount), 0);
   const totalCents = commissionsCents + toCents(salaryAmount);
   if (totalCents <= 0)
@@ -119,15 +118,14 @@ const summarize = (commissions, salaryAmount) => {
       'NOTHING_TO_LIQUIDATE',
       `El total neto es $${fromCents(totalCents).toFixed(2)}. No hay monto positivo a liquidar.`,
     );
-  const bounds = getWeekBounds();
   const starts = commissions.map((r) => r.week_start).sort();
   const ends = commissions.map((r) => r.week_end).sort();
   return {
     commissionsTotal: fromCents(commissionsCents),
     salaryAmount,
     totalPaid: fromCents(totalCents),
-    weekStart: starts[0] ?? bounds.week_start,
-    weekEnd: ends[ends.length - 1] ?? bounds.week_end,
+    weekStart: starts[0] ?? salaryWeekStart,
+    weekEnd: ends[ends.length - 1] ?? getSalaryWeekEnd(salaryWeekStart),
   };
 };
 
@@ -175,7 +173,7 @@ const payLiquidation = async (
   client,
   { liquidation, user, commissions, salaryAmount, salaryWeekStart, payment, adminId },
 ) => {
-  const totals = summarize(commissions, salaryAmount);
+  const totals = summarize(commissions, salaryAmount, salaryWeekStart);
   const { expected_total, payment_method, transfer_reference } = payment;
   if (expected_total !== undefined && toCents(expected_total) !== toCents(totals.totalPaid))
     throw conflict(
@@ -202,6 +200,10 @@ const payLiquidation = async (
     });
   });
 
+  // En solo sueldo el período ya es la semana del sueldo.
+  const salaryNote =
+    salaryWeekStart && commissions.length ? `, sueldo semana ${formatDate(salaryWeekStart)}` : '';
+
   // La regla de saldo no negativo puede rechazar el egreso; en ese caso revierte
   // toda la transacción y nada queda pagado.
   await cashAccountsService.insertMovementWithBalance(client, {
@@ -211,7 +213,7 @@ const payLiquidation = async (
     amount: totals.totalPaid,
     // El medio declarado en la liquidación define de qué saldo sale (#93).
     ...cashAccountsService.splitByMethod(payment_method, totals.totalPaid),
-    description: `Liquidación ${user.full_name} (${totals.weekStart}..${totals.weekEnd})`,
+    description: `Liquidación ${user.full_name} (${totals.weekStart}..${totals.weekEnd})${salaryNote}`,
     beneficiaryName: user.full_name,
     referenceType: 'COMMISSION_LIQUIDATION',
     referenceId: paid.id,
@@ -226,7 +228,7 @@ const insertDraft = async (
   client,
   { userId, commissions, salaryAmount, salaryWeekStart, adminId },
 ) => {
-  const totals = summarize(commissions, salaryAmount);
+  const totals = summarize(commissions, salaryAmount, salaryWeekStart);
   const liquidation = await takingSalaryWeek(client, { userId, week: salaryWeekStart }, () =>
     queries.createLiquidation(client, {
       ...totals,
@@ -278,12 +280,12 @@ const updateLiquidation = async (id, data) =>
     const rows = await queries.lockCommissions(client, ids, liquidation.id);
     const commissions = assertAvailable(rows, ids, user.id, liquidation.id);
     const salaryAmount = await resolveSalary(client, user, data.include_salary);
-    const totals = summarize(commissions, salaryAmount);
     const salaryWeekStart = resolveSalaryWeek(
       salaryAmount,
       data.salary_week_start,
       liquidation.salary_week_start,
     );
+    const totals = summarize(commissions, salaryAmount, salaryWeekStart);
     await queries.releaseCommissions(client, liquidation.id);
     await queries.assignCommissions(client, liquidation.id, ids);
     const week = { userId: user.id, week: salaryWeekStart, excludeId: liquidation.id };

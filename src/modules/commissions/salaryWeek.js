@@ -3,6 +3,9 @@
 
 const TIME_ZONE = 'America/Argentina/Buenos_Aires';
 
+// Límite inferior elegible: evita fechas absurdas o que Postgres no admite.
+const MIN_SALARY_WEEK = '2000-01-01';
+
 const toYmd = (date) => date.toISOString().slice(0, 10);
 
 /**
@@ -17,8 +20,20 @@ const getSalaryWeekStart = (date = new Date()) => {
 };
 
 /**
+ * Sábado de la semana del sueldo: el período se guarda lunes a sábado, igual
+ * que las semanas de las comisiones.
+ * @param {string} weekStart - lunes 'YYYY-MM-DD'
+ * @returns {string}
+ */
+const getSalaryWeekEnd = (weekStart) => {
+  const day = new Date(`${weekStart}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() + 5);
+  return toYmd(day);
+};
+
+/**
  * true si el valor es una semana elegible: un lunes real no posterior a la
- * semana actual.
+ * semana actual, desde MIN_SALARY_WEEK.
  * @param {*} value - 'YYYY-MM-DD'
  * @param {Date} [now]
  * @returns {boolean}
@@ -27,7 +42,7 @@ const isValidSalaryWeek = (value, now = new Date()) => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const day = new Date(`${value}T00:00:00Z`);
   if (Number.isNaN(day.getTime()) || toYmd(day) !== value) return false;
-  return day.getUTCDay() === 1 && value <= getSalaryWeekStart(now);
+  return day.getUTCDay() === 1 && value >= MIN_SALARY_WEEK && value <= getSalaryWeekStart(now);
 };
 
-module.exports = { getSalaryWeekStart, isValidSalaryWeek };
+module.exports = { getSalaryWeekStart, getSalaryWeekEnd, isValidSalaryWeek };
