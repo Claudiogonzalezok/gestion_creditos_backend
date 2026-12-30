@@ -1,7 +1,13 @@
 const pool = require('../../config/db');
 const { IS_OVERDUE_DERIVED } = require('../../utils/installmentSql');
 
-const findAll = async ({ status, search, collector_id, include_summary = false, grace_days = 0 } = {}) => {
+const findAll = async ({
+  status,
+  search,
+  collector_id,
+  include_summary = false,
+  grace_days = 0,
+} = {}) => {
   const params = [];
   let graceDaysIdx = null;
 
@@ -95,7 +101,7 @@ const findById = async (id) => {
      FROM customers c
      LEFT JOIN users u ON u.id = c.assigned_collector_id
      WHERE c.id = $1`,
-    [id]
+    [id],
   );
   return result.rows[0] || null;
 };
@@ -143,7 +149,7 @@ const findWizardSummaryById = async (id, graceDays = 0) => {
          GROUP BY customer_id
        ) active ON active.customer_id = c.id
        WHERE c.id = $1`,
-      [id]
+      [id],
     ),
     pool.query(
       `SELECT
@@ -164,7 +170,7 @@ const findWizardSummaryById = async (id, graceDays = 0) => {
          AND c.status IN ('ACTIVE', 'SETTLED')
        ORDER BY COALESCE(c.approved_at, c.created_at) DESC
        LIMIT 3`,
-      [id]
+      [id],
     ),
     pool.query(
       `SELECT
@@ -175,7 +181,7 @@ const findWizardSummaryById = async (id, graceDays = 0) => {
        INNER JOIN credits c ON c.id = i.credit_id
        WHERE c.customer_id = $1
          AND c.status IN ('ACTIVE', 'SETTLED')`,
-      [id, graceDays]
+      [id, graceDays],
     ),
   ]);
 
@@ -197,9 +203,7 @@ const findWizardSummaryById = async (id, graceDays = 0) => {
 };
 
 const findByDni = async (dni) => {
-  const result = await pool.query(
-    `SELECT id FROM customers WHERE dni = $1`, [dni]
-  );
+  const result = await pool.query(`SELECT id FROM customers WHERE dni = $1`, [dni]);
   return result.rows[0] || null;
 };
 
@@ -209,7 +213,7 @@ const findByDni = async (dni) => {
 const findCollectorById = async (id) => {
   const result = await pool.query(
     `SELECT id FROM users WHERE id = $1 AND role IN ('COLLECTOR','SELLER_COLLECTOR') AND status = 'ACTIVE'`,
-    [id]
+    [id],
   );
   return result.rows[0] || null;
 };
@@ -222,7 +226,7 @@ const hasActiveOrPendingCredits = async (id) => {
     `SELECT id FROM credits
      WHERE customer_id = $1 AND status IN ('ACTIVE', 'PENDING_APPROVAL')
      LIMIT 1`,
-    [id]
+    [id],
   );
   return result.rows.length > 0;
 };
@@ -234,7 +238,7 @@ const create = async ({ full_name, dni, address, phone, email, assigned_collecto
      VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING id, full_name, dni, address, phone, email, status,
                portal_enabled, created_at`,
-    [full_name, dni, address || null, phone || null, email || null, assigned_collector_id || null]
+    [full_name, dni, address || null, phone || null, email || null, assigned_collector_id || null],
   );
   return result.rows[0];
 };
@@ -265,25 +269,28 @@ const update = async (id, { full_name, dni, address, phone, email, assigned_coll
      RETURNING id, full_name, dni, address, phone, email,
                status, assigned_collector_id, updated_at`,
     [
-      full_name, dni,
-      ...optionalField(address), ...optionalField(phone), ...optionalField(email),
+      full_name,
+      dni,
+      ...optionalField(address),
+      ...optionalField(phone),
+      ...optionalField(email),
       ...optionalField(assigned_collector_id),
       id,
-    ]
+    ],
   );
   return result.rows[0] || null;
 };
 
 const deactivate = async (id) => {
-  await pool.query(
-    `UPDATE customers SET status = 'INACTIVE', updated_at = NOW() WHERE id = $1`, [id]
-  );
+  await pool.query(`UPDATE customers SET status = 'INACTIVE', updated_at = NOW() WHERE id = $1`, [
+    id,
+  ]);
 };
 
 const activate = async (id) => {
-  await pool.query(
-    `UPDATE customers SET status = 'ACTIVE', updated_at = NOW() WHERE id = $1`, [id]
-  );
+  await pool.query(`UPDATE customers SET status = 'ACTIVE', updated_at = NOW() WHERE id = $1`, [
+    id,
+  ]);
 };
 
 // ── Portal público ────────────────────────────────────────────
@@ -298,7 +305,7 @@ const enablePortal = async (id, password_hash) => {
          portal_locked_at        = NULL,
          updated_at              = NOW()
      WHERE id = $2`,
-    [password_hash, id]
+    [password_hash, id],
   );
 };
 
@@ -307,7 +314,7 @@ const disablePortal = async (id) => {
     `UPDATE customers
      SET portal_enabled = FALSE, updated_at = NOW()
      WHERE id = $1`,
-    [id]
+    [id],
   );
 };
 
@@ -320,7 +327,7 @@ const resetPortalPassword = async (id, password_hash) => {
          portal_locked_at        = NULL,
          updated_at              = NOW()
      WHERE id = $2`,
-    [password_hash, id]
+    [password_hash, id],
   );
 };
 
@@ -331,12 +338,23 @@ const unlockPortal = async (id) => {
          portal_failed_attempts = 0,
          updated_at             = NOW()
      WHERE id = $1`,
-    [id]
+    [id],
   );
 };
 
 module.exports = {
-  findAll, findById, findWizardSummaryById, findByDni, findCollectorById, hasActiveOrPendingCredits,
-  create, update, deactivate, activate,
-  enablePortal, disablePortal, resetPortalPassword, unlockPortal,
+  findAll,
+  findById,
+  findWizardSummaryById,
+  findByDni,
+  findCollectorById,
+  hasActiveOrPendingCredits,
+  create,
+  update,
+  deactivate,
+  activate,
+  enablePortal,
+  disablePortal,
+  resetPortalPassword,
+  unlockPortal,
 };
