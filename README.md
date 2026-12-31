@@ -118,9 +118,9 @@ Cache con TTL sin dependencias externas (no requiere Redis). Vive en el proceso 
 | Rol                | Descripción                                                                  |
 | ------------------ | ---------------------------------------------------------------------------- |
 | `ADMIN`            | Acceso total. Aprueba operaciones, cierra caja, liquida comisiones.          |
-| `SELLER`           | Crea clientes y pre-operaciones. Ve sus propios créditos y comisiones.       |
+| `SELLER`           | Crea y edita clientes y pre-operaciones. Ve sus propios créditos y comisiones. |
 | `COLLECTOR`        | Registra cobros. Ve sus planillas y clientes asignados (sin ver domicilios). |
-| `SELLER_COLLECTOR` | Puede vender Y cobrar. Tiene sueldo fijo + comisiones.                       |
+| `SELLER_COLLECTOR` | Puede vender Y cobrar (ve y edita domicilios). Tiene sueldo fijo + comisiones. |
 | `CASHIER`          | Administra cajas operativas (Caja V4). Sin acceso a aprobaciones.            |
 | `CLIENT`           | Acceso al portal público (cronograma de cuotas, deuda).                      |
 
@@ -161,6 +161,7 @@ Cache con TTL sin dependencias externas (no requiere Redis). Vive en el proceso 
 | 27  | `cron_execution_log`       | Log de ejecuciones de cron jobs                             |
 | 28  | `notifications`            | Notificaciones in-app por usuario                           |
 | 29  | `notification_preferences` | Preferencias globales de notificación por tipo              |
+| 30  | `customer_portal_events`   | Quién gestionó el portal de cada cliente y cuándo           |
 
 ### Tablas Caja V4
 
@@ -448,11 +449,12 @@ PATCH  /api/users/me/change-password
 GET    /api/customers
 GET    /api/customers/:id            → COLLECTOR: solo clientes asignados (404 si no)
 POST   /api/customers
-PUT    /api/customers/:id            # campo omitido no cambia; null o "" en phone/email/address/assigned_collector_id lo deja en NULL
+PUT    /api/customers/:id            → ADMIN, SELLER, SELLER_COLLECTOR (assigned_collector_id: solo ADMIN, 403 si no)
+                                     # campo omitido no cambia; null o "" en phone/email/address/assigned_collector_id lo deja en NULL
 PATCH  /api/customers/:id/deactivate | activate
-PATCH  /api/customers/:id/enable-portal | disable-portal
-PATCH  /api/customers/:id/reset-portal-password
-PATCH  /api/customers/:id/unlock-portal
+PATCH  /api/customers/:id/enable-portal | disable-portal   # ADMIN, SELLER, COLLECTOR, SELLER_COLLECTOR
+PATCH  /api/customers/:id/reset-portal-password            # COLLECTOR: solo clientes asignados (404 si no)
+PATCH  /api/customers/:id/unlock-portal                    # mismos roles y misma regla
 ```
 
 ### Productos

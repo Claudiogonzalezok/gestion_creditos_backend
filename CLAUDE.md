@@ -51,13 +51,17 @@ src/
 ## Roles del sistema
 | Rol | Descripción |
 |---|---|
-| `ADMIN` | Control total. Único que aprueba operaciones y resetea contraseñas. |
+| `ADMIN` | Control total. Único que aprueba operaciones y resetea contraseñas de usuarios del sistema. |
 | `SELLER` | Registra pre-ventas y pre-préstamos. |
 | `COLLECTOR` | Registra pre-cargas de cobro. |
 | `SELLER_COLLECTOR` | Ambos roles combinados. |
 | `CLIENT` | Solo portal público (JWT separado, audience `portal-cliente`). |
 
 ## Reglas de negocio críticas
+
+### Clientes
+- Editan clientes (`PUT /customers/:id`): `ADMIN`, `SELLER` y `SELLER_COLLECTOR`. El cobrador asignado (`assigned_collector_id`) solo lo cambia el Admin.
+- En `/customers`, el domicilio lo ven todos menos el `COLLECTOR` puro. Los campos ocultos por rol se definen una sola vez (`HIDDEN_FIELDS_BY_ROLE` en `customers.service`): no se devuelven ni se pueden escribir.
 
 ### Créditos
 - Todo crédito nace en `PENDING_APPROVAL`. Solo el Admin aprueba.
@@ -113,7 +117,7 @@ src/
 ## Entidades principales
 **Núcleo:** `users`, `customers`, `credits`, `products`, `product_variants`, `product_units`,
 `credit_products`, `installments`, `payments`, `credit_down_payments`,
-`collection_sheets`, `collection_sheet_details`,
+`collection_sheets`, `collection_sheet_details`, `customer_portal_events`,
 `commissions`, `commission_liquidations`, `salaries`,
 `interest_rates`, `product_rates`, `system_config`, `token_blacklist`.
 
@@ -130,7 +134,7 @@ src/
 ## Lo que NO hacer
 - No mezclar lógica de negocio en rutas o controladores.
 - No aprobar pagos sin el flujo de doble validación.
-- No permitir que roles distintos de Admin accedan a aprobaciones o recuperación de contraseñas.
+- No permitir que roles distintos de Admin accedan a aprobaciones o recuperación de contraseñas de usuarios del sistema. El portal del cliente (habilitar, deshabilitar, resetear contraseña, desbloquear) lo gestionan `ADMIN`, `SELLER`, `COLLECTOR` y `SELLER_COLLECTOR`; un `COLLECTOR` puro solo con sus clientes asignados (404 si no). Cada una de esas acciones queda en `customer_portal_events` con el usuario y la fecha (#227).
 - No exponer datos sensibles innecesariamente en respuestas de API.
 - No eliminar registros físicamente (siempre baja lógica: `status = 'INACTIVE'`/`'REJECTED'`; gastos: `status = 'CANCELLED'` con motivo, #172).
 - **No leer el proyecto completo al iniciar. Leer solo lo necesario.**

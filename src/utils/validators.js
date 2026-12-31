@@ -218,6 +218,22 @@ const users = {
 };
 
 // ── CUSTOMERS ─────────────────────────────────────────────────
+/**
+ * Texto opcional de la edición de clientes: omitido o null no cambia nada; si
+ * viene, debe ser texto (o número, salvo `numbers: false`). isString/isDni dejan pasar '' y false, que
+ * pisarían el valor guardado, y arrays u objetos.
+ * @returns {import('express-validator').ValidationChain}
+ */
+const presentText = (field, label, { numbers = true } = {}) =>
+  body(field)
+    .customSanitizer((v) =>
+      typeof v === 'string' || (numbers && Number.isFinite(v)) ? String(v).trim() : v,
+    )
+    .optional({ nullable: true })
+    .custom((v) => typeof v === 'string')
+    .withMessage(`${label} debe ser texto.`)
+    .bail();
+
 const customers = {
   create: [
     isString('full_name', 'El nombre completo', { min: 3, max: 150 }),
@@ -233,19 +249,20 @@ const customers = {
   ],
   update: [
     isUUIDParam('id', 'El ID de cliente'),
-    isString('full_name', 'El nombre completo', {
-      min: 3,
-      max: 150,
-      required: false,
-    }),
-    // El DNI es editable solo por Admin (la ruta PUT ya es ADMIN-only). Opcional:
-    // si no viene, no se modifica.
-    isDni('dni', false),
+    presentText('full_name', 'El nombre completo')
+      .isLength({ min: 3, max: 150 })
+      .withMessage('El nombre completo debe tener entre 3 y 150 caracteres.'),
+    // Opcional: si no viene, no se modifica. La unicidad y los permisos por rol
+    // se validan en el servicio.
+    presentText('dni', 'El DNI')
+      .isLength({ min: 7, max: 9 })
+      .withMessage('El DNI debe tener entre 7 y 9 caracteres.')
+      .matches(/^\d+$/)
+      .withMessage('El DNI solo puede contener números.'),
     isPhone(false),
     isEmail(false),
-    body('address')
-      .optional({ nullable: true, checkFalsy: true })
-      .trim()
+    // null o '' lo vacían.
+    presentText('address', 'La dirección', { numbers: false })
       .isLength({ max: 255 })
       .withMessage('La dirección no puede superar los 255 caracteres.'),
     isUUID('assigned_collector_id', 'El cobrador asignado', false),
