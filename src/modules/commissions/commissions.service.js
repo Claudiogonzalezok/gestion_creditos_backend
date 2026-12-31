@@ -38,13 +38,6 @@ const setSalary = async (userId, weeklyAmount) => {
   return queries.createSalary(userId, weeklyAmount);
 };
 
-// ── Resumen semanal ───────────────────────────────────────────
-
-const getWeeklySummary = async () => {
-  const rows = await queries.getWeeklySummary();
-  return { employees: rows };
-};
-
 // ── Liquidación ───────────────────────────────────────────────
 
 /** Roles que cobran sueldo semanal (además de comisiones). */
@@ -63,7 +56,6 @@ const isSalaryEligible = (user) => user.status === 'ACTIVE' && SALARY_ROLES.incl
 // Caja General (insertMovementWithBalance).
 
 const SALARY_INDEX = 'uq_comm_liq_salary_week';
-const ALREADY_LIQUIDATED = 'Este empleado ya fue liquidado para el período correspondiente.';
 
 const arsAmount = new Intl.NumberFormat('es-AR', { minimumFractionDigits: 2 });
 
@@ -166,7 +158,7 @@ const takingSalaryWeek = async (client, { userId, week, excludeId }, write) => {
 };
 
 /**
- * Único camino de pago (crear y pagar, /pay y /liquidate). La liquidación y sus
+ * Único camino de pago (crear con payment y /pay). La liquidación y sus
  * comisiones ya tienen que estar bloqueadas por la transacción.
  */
 const payLiquidation = async (
@@ -333,50 +325,6 @@ const cancelLiquidation = async (id, reason, adminId) =>
     return queries.cancelLiquidation(client, liquidation.id, { cancelledBy: adminId, reason });
   });
 
-/**
- * Liquidación en un paso (transición, hasta que el front use /liquidations):
- * todas las comisiones disponibles más el sueldo de la semana actual si está
- * libre (ni pagado ni reservado).
- */
-const liquidate = async (data, adminId) => {
-  const { user_id, payment_method, transfer_reference } = data;
-  try {
-    return await withTransaction(async (client) => {
-      const user = await findUser(client, user_id);
-      const commissions = await queries.lockAvailableCommissions(client, user.id);
-
-      // #189: las comisiones se liquidan aunque el usuario esté inactivo o haya
-      // cambiado de rol. El sueldo, solo a vendedores y cobradores activos.
-      const salaryEligible = isSalaryEligible(user);
-      const record = salaryEligible ? await queries.findSalary(user.id, client) : null;
-      const currentWeek = getSalaryWeekStart();
-      const holder = record
-        ? await queries.findSalaryWeekHolder(client, user.id, currentWeek)
-        : null;
-      const salaryAmount = record && !holder ? record.weekly_amount : 0;
-
-      if (holder && !commissions.length) throw salaryWeekConflict(holder, currentWeek);
-      const commissionsCents = commissions.reduce((sum, r) => sum + toCents(r.amount), 0);
-      if (!salaryEligible && commissionsCents <= 0)
-        throw conflict(
-          'NOTHING_TO_LIQUIDATE',
-          'El usuario no tiene comisiones pendientes. El sueldo solo se liquida a vendedores y cobradores activos.',
-        );
-
-      const salaryWeekStart = salaryAmount > 0 ? currentWeek : null;
-      const draft = { commissions, salaryAmount, salaryWeekStart, adminId };
-      const liquidation = await insertDraft(client, { ...draft, userId: user.id });
-      const payment = { payment_method, transfer_reference };
-      return payLiquidation(client, { ...draft, liquidation, user, payment });
-    });
-  } catch (err) {
-    // Se conserva el mensaje del contrato anterior.
-    if (err.code === 'SALARY_ALREADY_PAID')
-      throw conflict('SALARY_ALREADY_PAID', ALREADY_LIQUIDATED);
-    throw err;
-  }
-};
-
 /** Agrega a cada liquidación sus comisiones, con una sola consulta. */
 const withCommissions = async (liquidations) => {
   const commissions = await queries.findCommissions({
@@ -421,8 +369,6 @@ module.exports = {
   getCommissions,
   getSalary,
   setSalary,
-  getWeeklySummary,
-  liquidate,
   getLiquidations,
   getLiquidation,
   createLiquidation,

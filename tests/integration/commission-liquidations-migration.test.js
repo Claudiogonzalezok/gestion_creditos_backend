@@ -1,4 +1,4 @@
-// Integración — #228: la migración 063 sobre datos previos.
+// Integración — #228: las migraciones 063 y 066 sobre datos previos.
 //
 // Se arma una base descartable con 001-062, se cargan liquidaciones como las
 // dejaba el código anterior y recién ahí se aplica la 063.
@@ -37,8 +37,8 @@ const migrationFiles = fs
 const target = migrationFiles.find((f) => f.startsWith('063_'));
 const readMigration = (file) => fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
 
-/** Base descartable con 001-062 aplicadas (y registradas) y un usuario. */
-const buildOldDatabase = async (server, name) => {
+/** Base descartable con las anteriores a `until` aplicadas (y registradas) y un usuario. */
+const buildOldDatabase = async (server, name, until = target) => {
   assertTestDatabase({ ...process.env, DB_NAME: name });
   await dropDatabase(server, name);
   await server.query(`CREATE DATABASE "${name}"`);
@@ -46,7 +46,7 @@ const buildOldDatabase = async (server, name) => {
   await db.query(
     'CREATE TABLE _migrations (filename VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW())',
   );
-  for (const file of migrationFiles.filter((f) => f < target)) {
+  for (const file of migrationFiles.filter((f) => f < until)) {
     await db.query(readMigration(file));
     await db.query('INSERT INTO _migrations (filename) VALUES ($1)', [file]);
   }
@@ -254,5 +254,34 @@ describe('migración 063 sobre datos previos', () => {
       );
     await egress();
     await expect(egress()).rejects.toMatchObject({ constraint: 'uq_cam_commission_liquidation' });
+  });
+});
+
+describe('migración 066 sobre datos previos', () => {
+  const name = `p228_drop_trigger_${process.pid}_test`;
+  const drop = migrationFiles.find((f) => f.startsWith('066_'));
+  let server;
+  let db;
+  let userId;
+
+  beforeAll(async () => {
+    server = connect('postgres');
+    ({ db, userId } = await buildOldDatabase(server, name, drop));
+    // El trigger de la 063 todavía está: completa la semana del sueldo.
+    await oldInsert(db, { userId, weekStart: '2026-06-01', salary: 1000 });
+    await oldInsert(db, { userId, weekStart: '2026-06-08' });
+  }, 60000);
+
+  afterAll(() => removeDatabase(server, db, name));
+
+  it('no toca las liquidaciones existentes', async () => {
+    const data = async () =>
+      (await db.query('SELECT * FROM commission_liquidations ORDER BY id')).rows;
+    const before = await data();
+
+    await db.query(readMigration(drop));
+
+    expect(before).toHaveLength(2);
+    expect(await data()).toEqual(before);
   });
 });

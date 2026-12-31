@@ -122,8 +122,6 @@ GET    /api/commissions/liquidations        (user_id?, status?, date_from?, date
 POST   /api/commissions/liquidations        (user_id, commission_ids, include_salary, payment?)
 POST   /api/commissions/liquidations/:id/pay (payment_method, expected_total, include_salary?)
 PATCH  /api/commissions/liquidations/:id/cancel (reason)
-POST   /api/commissions/liquidate   (user_id, payment_method; transición)
-GET    /api/commissions/weekly-summary
 
 GET    /api/expenses
 POST   /api/expenses

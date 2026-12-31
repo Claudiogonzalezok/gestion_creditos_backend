@@ -1,10 +1,10 @@
 // Integración — #189: las comisiones PENDING de un usuario inactivo o que
 // cambió de rol se pueden liquidar.
 //
-// El resumen semanal las muestra (41e02b2, #141) y el listado también, así que
-// liquidarlas no puede fallar: la venta generó la comisión y se paga. El sueldo
-// sigue siendo solo para vendedores y cobradores activos: a un inactivo o a
-// otro rol se le liquidan solo las comisiones, y el resumen muestra lo mismo.
+// El listado las muestra como disponibles (41e02b2, #141), así que liquidarlas
+// no puede fallar: la venta generó la comisión y se paga. El sueldo sigue siendo
+// solo para vendedores y cobradores activos: a un inactivo o a otro rol se le
+// liquidan solo las comisiones.
 
 const { pool, setupTestSuite } = require('./helpers/db');
 const { createUserFixture, createCreditFixture } = require('./helpers/fixtures');
@@ -12,6 +12,7 @@ const cashAccountsService = require('../../src/modules/cashAccounts/cashAccounts
 const cashAccountsQueries = require('../../src/modules/cashAccounts/cashAccounts.queries');
 const commissionsService = require('../../src/modules/commissions/commissions.service');
 const commissionsQueries = require('../../src/modules/commissions/commissions.queries');
+const { payAvailableCommissions } = require('./helpers/liquidations');
 
 setupTestSuite();
 
@@ -59,16 +60,24 @@ const pendingCount = async (userId) =>
     )
   ).rows[0].n;
 
+/** Arma una liquidación pidiendo también el sueldo. */
+const withSalary = (userId, adminId) =>
+  commissionsService.createLiquidation(
+    { user_id: userId, commission_ids: [], include_salary: true },
+    adminId,
+  );
+
 describe('#189 — liquidar comisiones de usuarios inactivos o con otro rol', () => {
   it('un vendedor inactivo cobra sus comisiones pendientes, sin sueldo', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
     await fundGeneralCash(admin);
     const seller = await employee({ commissions: [300, 200], salary: 30000, status: 'INACTIVE' });
 
-    const liq = await commissionsService.liquidate(
-      { user_id: seller.id, payment_method: 'CASH' },
-      admin.id,
-    );
+    await expect(withSalary(seller.id, admin.id)).rejects.toMatchObject({
+      status: 409,
+      code: 'SALARY_NOT_AVAILABLE',
+    });
+    const liq = await payAvailableCommissions(seller.id, admin.id);
 
     expect(liq).toMatchObject({ commissions_total: 500, salary_amount: 0, total_paid: 500 });
     expect(await pendingCount(seller.id)).toBe(0);
@@ -79,10 +88,7 @@ describe('#189 — liquidar comisiones de usuarios inactivos o con otro rol', ()
     await fundGeneralCash(admin);
     const former = await employee({ commissions: [400], newRole: 'ADMIN' });
 
-    const liq = await commissionsService.liquidate(
-      { user_id: former.id, payment_method: 'CASH' },
-      admin.id,
-    );
+    const liq = await payAvailableCommissions(former.id, admin.id);
 
     expect(liq).toMatchObject({ commissions_total: 400, total_paid: 400 });
     expect(await pendingCount(former.id)).toBe(0);
@@ -93,33 +99,35 @@ describe('#189 — liquidar comisiones de usuarios inactivos o con otro rol', ()
     await fundGeneralCash(admin);
     const seller = await employee({ salary: 30000, status: 'INACTIVE' });
 
-    await expect(
-      commissionsService.liquidate({ user_id: seller.id, payment_method: 'CASH' }, admin.id),
-    ).rejects.toMatchObject({ status: 409 });
+    await expect(payAvailableCommissions(seller.id, admin.id)).rejects.toMatchObject({
+      status: 409,
+      code: 'NOTHING_TO_LIQUIDATE',
+    });
+    await expect(withSalary(seller.id, admin.id)).rejects.toMatchObject({
+      status: 409,
+      code: 'SALARY_NOT_AVAILABLE',
+    });
   });
 
   it('un usuario inexistente sigue dando 404', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
     await expect(
-      commissionsService.liquidate(
-        { user_id: '00000000-0000-0000-0000-000000000000', payment_method: 'CASH' },
-        admin.id,
-      ),
+      payAvailableCommissions('00000000-0000-0000-0000-000000000000', admin.id),
     ).rejects.toMatchObject({ status: 404 });
   });
 
-  it('el resumen semanal muestra para un inactivo lo mismo que se le liquida (sin sueldo)', async () => {
+  it('a un inactivo se le paga lo mismo que figura como disponible (sin sueldo)', async () => {
     const admin = await createUserFixture({ role: 'ADMIN' });
     await fundGeneralCash(admin);
     const seller = await employee({ commissions: [500], salary: 30000, status: 'INACTIVE' });
 
-    const row = (await commissionsQueries.getWeeklySummary()).find((r) => r.user_id === seller.id);
-    expect(row).toMatchObject({ commissions_total: 500, salary_amount: 0, total_net: 500 });
+    const listed = await commissionsQueries.findCommissions({
+      userId: seller.id,
+      available: true,
+    });
+    expect(listed.map((c) => c.amount)).toEqual([500]);
 
-    const liq = await commissionsService.liquidate(
-      { user_id: seller.id, payment_method: 'CASH' },
-      admin.id,
-    );
-    expect(liq.total_paid).toBe(row.total_net);
+    const liq = await payAvailableCommissions(seller.id, admin.id);
+    expect(liq.total_paid).toBe(500);
   });
 });

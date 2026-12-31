@@ -1333,18 +1333,6 @@ const commissions = {
   listFilters: ['user_id', 'status', 'week_start', 'available'].map((field) =>
     ofType(field, 'string', { location: query }),
   ),
-  liquidate: [
-    ofType('user_id', 'string'),
-    ofType('payment_method', 'string'),
-    ofType('transfer_reference', 'string', { nullable: true }),
-    isUUID('user_id', 'El usuario a liquidar'),
-    isEnum('payment_method', 'El método de pago', ['CASH', 'TRANSFER']),
-    body('transfer_reference')
-      .optional({ nullable: true, checkFalsy: true })
-      .trim()
-      .isLength({ max: 100 })
-      .withMessage('La referencia no puede superar los 100 caracteres.'),
-  ],
   listLiquidations: [
     ofType('user_id', 'string', { location: query }),
     ofType('status', 'string', { location: query }),

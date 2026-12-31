@@ -3,14 +3,14 @@
 // Cubre los flujos cross-module que materializan movimientos automáticos en
 // cash_account_movements:
 //   · cashSessions.addDrop  → DROP_IN auto en la cuenta destino.
-//   · commissions.liquidate → SALARY_PAYMENT en Caja General (sin caja del admin).
+//   · pago de una liquidación → SALARY_PAYMENT en Caja General (sin caja del admin).
 
 const { pool, setupTestSuite } = require('./helpers/db');
 const { createUserFixture } = require('./helpers/fixtures');
 const cashAccountsService = require('../../src/modules/cashAccounts/cashAccounts.service');
 const cashAccountsQueries = require('../../src/modules/cashAccounts/cashAccounts.queries');
 const cashSessionsService = require('../../src/modules/cashSessions/cashSessions.service');
-const commissionsService = require('../../src/modules/commissions/commissions.service');
+const { payAvailableCommissions } = require('./helpers/liquidations');
 
 setupTestSuite();
 
@@ -336,8 +336,8 @@ describe('P — Integración Caja General (drops + commissions)', () => {
     });
   });
 
-  // ── commissions.liquidate → SALARY_PAYMENT en Caja General ──────────────
-  describe('commissions.liquidate imputa SALARY_PAYMENT a Caja General', () => {
+  // ── Pago de una liquidación → SALARY_PAYMENT en Caja General ────────────
+  describe('el pago de una liquidación imputa SALARY_PAYMENT a Caja General', () => {
     it('happy path: liquidación crea SALARY_PAYMENT con beneficiary y reference correctos', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
@@ -359,13 +359,7 @@ describe('P — Integración Caja General (drops + commissions)', () => {
 
       await seedPendingCommission(collector.id, 800);
 
-      const liq = await commissionsService.liquidate(
-        {
-          user_id: collector.id,
-          payment_method: 'CASH',
-        },
-        admin.id,
-      );
+      const liq = await payAvailableCommissions(collector.id, admin.id);
 
       expect(liq.total_paid).toBe(800);
       expect(liq.cash_session_id).toBeNull(); // ya no se imputa a caja del admin
@@ -402,10 +396,7 @@ describe('P — Integración Caja General (drops + commissions)', () => {
       await seedPendingCommission(collector.id, 800);
 
       await expect(
-        commissionsService.liquidate(
-          { user_id: collector.id, payment_method: 'TRANSFER' },
-          admin.id,
-        ),
+        payAvailableCommissions(collector.id, admin.id, 'TRANSFER'),
       ).rejects.toMatchObject({ status: 409, code: 'INSUFFICIENT_METHOD_BALANCE' });
 
       const bal = await cashAccountsService.getBalance(acc.id);
@@ -435,13 +426,7 @@ describe('P — Integración Caja General (drops + commissions)', () => {
       );
       expect(adminOpens.rows[0].n).toBe(0);
 
-      const liq = await commissionsService.liquidate(
-        {
-          user_id: collector.id,
-          payment_method: 'CASH',
-        },
-        admin.id,
-      );
+      const liq = await payAvailableCommissions(collector.id, admin.id);
       expect(liq).toBeDefined();
     });
 
@@ -451,15 +436,7 @@ describe('P — Integración Caja General (drops + commissions)', () => {
 
       const commId = await seedPendingCommission(collector.id, 800);
 
-      await expect(
-        commissionsService.liquidate(
-          {
-            user_id: collector.id,
-            payment_method: 'CASH',
-          },
-          admin.id,
-        ),
-      ).rejects.toMatchObject({
+      await expect(payAvailableCommissions(collector.id, admin.id)).rejects.toMatchObject({
         status: 409,
         code: 'INSUFFICIENT_BALANCE',
       });
@@ -497,13 +474,7 @@ describe('P — Integración Caja General (drops + commissions)', () => {
         asUser(admin),
       );
       await seedPendingCommission(collector.id, 500);
-      await commissionsService.liquidate(
-        {
-          user_id: collector.id,
-          payment_method: 'CASH',
-        },
-        admin.id,
-      );
+      await payAvailableCommissions(collector.id, admin.id);
 
       // El snapshot de la caja del admin NO debe contar la liquidación como egreso.
       const snap = await cashSessionsService.snapshot(adminSession.id);

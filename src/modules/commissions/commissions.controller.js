@@ -28,23 +28,6 @@ const getCommissions = async (req, res) => {
   }
 };
 
-const getWeeklySummary = async (req, res) => {
-  try {
-    return response.success(res, await service.getWeeklySummary());
-  } catch (err) {
-    return response.serverError(res, err);
-  }
-};
-
-const liquidate = async (req, res) => {
-  try {
-    const result = await service.liquidate(req.body, req.user.id);
-    return response.created(res, result, 'Liquidación ejecutada correctamente.');
-  } catch (err) {
-    return handleError(res, err);
-  }
-};
-
 const getLiquidations = async (req, res) => {
   try {
     const { user_id, status, date_from, date_to, include_commissions } = req.query;
@@ -128,8 +111,6 @@ const setSalary = async (req, res) => {
 
 module.exports = {
   getCommissions,
-  getWeeklySummary,
-  liquidate,
   getLiquidations,
   getLiquidation,
   createLiquidation,

@@ -153,7 +153,7 @@ Cache con TTL sin dependencias externas (no requiere Redis). Vive en el proceso 
 | 19  | `token_blacklist`          | Tokens JWT revocados                                        |
 | 20  | `salaries`                 | Sueldos fijos semanales                                     |
 | 21  | `commissions`              | Comisiones por ventas SALE                                  |
-| 22  | `commission_liquidations`  | Liquidaciones semanales                                     |
+| 22  | `commission_liquidations`  | Liquidaciones de comisiones y sueldo                        |
 | 23  | `expenses`                 | Gastos operativos del negocio                               |
 | 24  | `expense_categories`       | Categorías de gastos                                        |
 | 25  | `system_config`            | Parámetros configurables                                    |
@@ -681,14 +681,12 @@ PATCH  /api/collection-attempts/:id/void → Solo quien lo creó (created_by) o 
 
 ```
 GET    /api/commissions
-GET    /api/commissions/weekly-summary
 GET    /api/commissions/liquidations          → ?user_id=&status= (sin status: solo PAID)
 POST   /api/commissions/liquidations          → ADMIN. Arma (PENDING); con payment además paga
 GET    /api/commissions/liquidations/:id      → ADMIN. Detalle con sus comisiones
 PUT    /api/commissions/liquidations/:id      → ADMIN. Solo PENDING
 POST   /api/commissions/liquidations/:id/pay  → ADMIN. Egreso de Caja General
 PATCH  /api/commissions/liquidations/:id/cancel → ADMIN. Anula con motivo
-POST   /api/commissions/liquidate             → Un paso (transición)
 GET    /api/commissions/salary/:userId
 PUT    /api/commissions/salary/:userId
 ```
