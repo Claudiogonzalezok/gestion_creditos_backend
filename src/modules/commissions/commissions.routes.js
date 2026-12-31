@@ -33,9 +33,6 @@ router.get(
   controller.getCommissions,
 );
 
-// Resumen semanal para liquidación — solo Admin
-router.get('/weekly-summary', authorize('ADMIN'), controller.getWeeklySummary);
-
 // Liquidaciones
 router.get(
   '/liquidations',
@@ -79,14 +76,6 @@ router.patch(
   validate,
   controller.cancelLiquidation,
 );
-router.post(
-  '/liquidate',
-  authorize('ADMIN'),
-  v.commissions.liquidate,
-  validate,
-  controller.liquidate,
-);
-
 // Sueldo fijo de cobrador — solo Admin
 router.get(
   '/salary/:userId',

@@ -137,7 +137,7 @@ describe('O — Caja General (cash_accounts)', () => {
     };
 
     // SALARY_PAYMENT no aparece acá porque IMP-6 lo sacó del endpoint público.
-    // Su bloqueo por saldo se prueba indirectamente vía commissions.liquidate
+    // Su bloqueo por saldo se prueba indirectamente vía el pago de una liquidación
     // (suite cash-accounts-integration).
     it.each([['SUPPLIER_PAYMENT'], ['EXPENSE']])(
       '%s con saldo insuficiente lanza 409 INSUFFICIENT_BALANCE y no toca el balance',
@@ -287,7 +287,7 @@ describe('O — Caja General (cash_accounts)', () => {
       });
     });
 
-    it('IMP-6: SALARY_PAYMENT no se acepta desde el endpoint público (única vía: commissions.liquidate)', async () => {
+    it('IMP-6: SALARY_PAYMENT no se acepta desde el endpoint público (única vía: el pago de una liquidación)', async () => {
       const acc = await getGeneralCashAccount();
       const admin = await createUserFixture({ role: 'ADMIN' });
       await expect(

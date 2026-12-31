@@ -1,11 +1,13 @@
-// Conciliación de comisiones (#133): el resumen de lo pendiente de liquidar
-// tiene que sumar lo mismo que el listado de comisiones PENDING. Antes el
-// resumen excluía a usuarios inactivos, que igual aparecen en el listado y
-// se pueden liquidar.
+// Conciliación de comisiones (#133): lo que se liquida tiene que sumar lo mismo
+// que el listado de comisiones PENDING, incluidos los usuarios inactivos.
 
 const { pool, setupTestSuite } = require('./helpers/db');
 const { createUserFixture, createCreditFixture } = require('./helpers/fixtures');
+const cashAccountsService = require('../../src/modules/cashAccounts/cashAccounts.service');
+const cashAccountsQueries = require('../../src/modules/cashAccounts/cashAccounts.queries');
+const commissionsService = require('../../src/modules/commissions/commissions.service');
 const commissionsQueries = require('../../src/modules/commissions/commissions.queries');
+const { payAvailableCommissions } = require('./helpers/liquidations');
 
 setupTestSuite();
 
@@ -20,7 +22,14 @@ const pendingCommission = async (userId, amount) => {
 };
 
 describe('Conciliación de comisiones', () => {
-  it('el resumen semanal suma lo mismo que el listado de pendientes', async () => {
+  it('lo liquidado suma lo mismo que el listado de pendientes', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
+    const account = await cashAccountsQueries.findGeneralCashAccount();
+    await cashAccountsService.registerMovement(
+      account.id,
+      { movementType: 'ADJUSTMENT', direction: 'IN', amount: 10000 },
+      { id: admin.id, role: admin.role },
+    );
     const active = await createUserFixture({ role: 'SELLER' });
     const inactive = await createUserFixture({ role: 'COLLECTOR' });
     await pendingCommission(active.id, 1200);
@@ -28,18 +37,22 @@ describe('Conciliación de comisiones', () => {
     await pendingCommission(inactive.id, 500);
     await pool.query(`UPDATE users SET status = 'INACTIVE' WHERE id = $1`, [inactive.id]);
 
-    const summary = await commissionsQueries.getWeeklySummary();
-    const summaryTotal = summary.reduce((acc, r) => acc + r.commissions_total, 0);
-
     const listed = await commissionsQueries.findCommissions({ status: 'PENDING' });
-    const items = listed.items ?? listed.rows ?? listed;
-    const listedTotal = items.reduce((acc, c) => acc + c.amount, 0);
+    const listedTotal = listed.reduce((acc, c) => acc + c.amount, 0);
+    const paid = [
+      await payAvailableCommissions(active.id, admin.id),
+      await payAvailableCommissions(inactive.id, admin.id),
+    ];
 
     expect(listedTotal).toBeCloseTo(2500, 2);
-    expect(summaryTotal).toBeCloseTo(listedTotal, 2);
+    expect(paid.reduce((acc, l) => acc + l.total_paid, 0)).toBeCloseTo(listedTotal, 2);
+    expect(await commissionsQueries.findCommissions({ status: 'PENDING' })).toEqual([]);
+    const after = await cashAccountsQueries.findGeneralCashAccount();
+    expect(after.current_balance).toBe(7500);
   });
 
-  it('la fila de solo sueldo sigue limitada a usuarios activos', async () => {
+  it('el sueldo solo, sin comisiones, sigue limitado a usuarios activos', async () => {
+    const admin = await createUserFixture({ role: 'ADMIN' });
     const active = await createUserFixture({ role: 'SELLER' });
     const inactive = await createUserFixture({ role: 'SELLER' });
     await pool.query(
@@ -47,10 +60,16 @@ describe('Conciliación de comisiones', () => {
       [active.id, inactive.id],
     );
     await pool.query(`UPDATE users SET status = 'INACTIVE' WHERE id = $1`, [inactive.id]);
+    const salaryOnly = (user) =>
+      commissionsService.createLiquidation(
+        { user_id: user.id, commission_ids: [], include_salary: true },
+        admin.id,
+      );
 
-    const ids = (await commissionsQueries.getWeeklySummary()).map((r) => r.user_id);
-
-    expect(ids).toContain(active.id);
-    expect(ids).not.toContain(inactive.id);
+    expect(await salaryOnly(active)).toMatchObject({ salary_amount: 30000, total_paid: 30000 });
+    await expect(salaryOnly(inactive)).rejects.toMatchObject({
+      status: 409,
+      code: 'SALARY_NOT_AVAILABLE',
+    });
   });
 });

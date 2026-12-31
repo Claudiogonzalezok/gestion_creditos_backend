@@ -1,7 +1,5 @@
 const pool = require('../../config/db');
 const { runListQuery } = require('../../utils/pagination');
-const { addMoney } = require('../../utils/money');
-const { getSalaryWeekStart } = require('./salaryWeek');
 
 // ── Comisiones ────────────────────────────────────────────────
 
@@ -72,21 +70,8 @@ const findCommissions = async (
   return runListQuery(q, params, pagination, db);
 };
 
-// Comisiones que se pueden liquidar (PENDING y sin liquidación). FOR UPDATE en
-// orden de id, el mismo en todos los caminos, para evitar deadlocks.
-const lockAvailableCommissions = async (client, userId) => {
-  const r = await client.query(
-    `SELECT id, user_id, status, liquidation_id, amount::float8, week_start, week_end
-       FROM commissions
-      WHERE user_id = $1 AND status = 'PENDING' AND liquidation_id IS NULL
-      ORDER BY id
-      FOR UPDATE`,
-    [userId],
-  );
-  return r.rows;
-};
-
 // Bloquea las comisiones pedidas y, si se indica, las que ya tiene la liquidación.
+// FOR UPDATE en orden de id, el mismo en todos los caminos, para evitar deadlocks.
 const lockCommissions = async (client, ids, liquidationId = null) => {
   const r = await client.query(
     `SELECT id, user_id, status, liquidation_id, amount::float8, week_start, week_end
@@ -310,53 +295,8 @@ const getPendingLiquidationsTotal = async (userId) => {
   return r.rows[0].total;
 };
 
-// Resumen de lo pendiente de liquidar: todo usuario con comisiones disponibles
-// (PENDING y sin liquidación) y los usuarios activos con sueldo libre en la
-// semana (ni pagado ni reservado por una pendiente). El sueldo solo se suma a
-// vendedores y cobradores activos, igual que al
-// liquidar (#189): un inactivo con comisiones muestra solo lo que se le paga.
-// Muestra todas las comisiones disponibles (puede abarcar varios ciclos).
-const getWeeklySummary = async (salaryWeekStart = getSalaryWeekStart()) => {
-  const r = await pool.query(
-    `WITH employees AS (
-       SELECT u.id, u.full_name, u.role,
-              CASE WHEN u.status = 'ACTIVE' AND u.role IN ('SELLER','COLLECTOR','SELLER_COLLECTOR')
-                    AND NOT EXISTS (
-                      SELECT 1 FROM commission_liquidations cl
-                       WHERE cl.user_id = u.id AND cl.salary_week_start = $1
-                         AND cl.status <> 'CANCELLED' AND cl.salary_amount > 0)
-                   THEN s.weekly_amount
-              END AS salary
-         FROM users u
-         LEFT JOIN salaries s ON s.user_id = u.id AND s.active = true
-     )
-     SELECT
-       e.id AS user_id,
-       e.full_name,
-       e.role,
-       COALESCE(SUM(cm.amount), 0)::float8 AS commissions_total,
-       MIN(cm.week_start)                  AS earliest_week,
-       MAX(cm.week_end)                    AS latest_week,
-       COALESCE(e.salary, 0)::float8       AS salary_amount
-     FROM employees e
-     -- Comisiones disponibles: se muestran siempre, aunque el usuario esté
-     -- inactivo o haya cambiado de rol.
-     LEFT JOIN commissions cm
-       ON cm.user_id = e.id AND cm.status = 'PENDING' AND cm.liquidation_id IS NULL
-     WHERE cm.id IS NOT NULL OR e.salary IS NOT NULL
-     GROUP BY e.id, e.full_name, e.role, e.salary
-     ORDER BY e.full_name`,
-    [salaryWeekStart],
-  );
-  return r.rows.map((row) => ({
-    ...row,
-    total_net: addMoney(row.commissions_total, row.salary_amount),
-  }));
-};
-
 module.exports = {
   findCommissions,
-  lockAvailableCommissions,
   lockCommissions,
   assignCommissions,
   releaseCommissions,
@@ -372,5 +312,4 @@ module.exports = {
   findSalaryWeekHolder,
   findLiquidations,
   getPendingLiquidationsTotal,
-  getWeeklySummary,
 };

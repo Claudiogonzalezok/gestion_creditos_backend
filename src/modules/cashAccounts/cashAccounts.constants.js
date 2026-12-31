@@ -2,8 +2,9 @@
 // validador de rutas y el service.
 
 // IMP-6: SALARY_PAYMENT NO se acepta desde el endpoint público — debe pasar
-// por commissions.liquidate, que es la única fuente con trazabilidad de
-// período liquidado y mata el riesgo de doble pago (manual + liquidación).
+// por el pago de una liquidación (payLiquidation en commissions.service), que es
+// la única fuente con trazabilidad de período liquidado y mata el riesgo de
+// doble pago (manual + liquidación).
 const PUBLIC_MOVEMENT_TYPES = ['SUPPLIER_PAYMENT', 'EXPENSE', 'ADJUSTMENT', 'MANUAL_INCOME'];
 
 // Todos los tipos existentes (aceptados como filtro de listado).

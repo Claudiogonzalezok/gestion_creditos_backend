@@ -2198,15 +2198,6 @@ const swaggerSpec = {
       },
     },
 
-    '/commissions/weekly-summary': {
-      get: {
-        tags: ['Commissions'],
-        summary: 'Resumen semanal para liquidación (Admin)',
-        security: [{ internalAuth: [] }],
-        responses: { 200: { description: 'Resumen por empleado' } },
-      },
-    },
-
     '/commissions/liquidations': {
       get: {
         tags: ['Commissions'],
@@ -2434,33 +2425,6 @@ const swaggerSpec = {
           200: { description: 'Liquidación anulada' },
           409: { description: 'LIQUIDATION_NOT_PENDING' },
         },
-      },
-    },
-
-    '/commissions/liquidate': {
-      post: {
-        tags: ['Commissions'],
-        summary: 'Liquidar en un paso (transición)',
-        description:
-          'Paga las comisiones disponibles y el sueldo de la semana actual si no está pagado ni reservado. Se reemplaza por /commissions/liquidations.',
-        security: [{ internalAuth: [] }],
-        requestBody: {
-          required: true,
-          content: {
-            'application/json': {
-              schema: {
-                type: 'object',
-                required: ['user_id', 'payment_method'],
-                properties: {
-                  user_id: { $ref: '#/components/schemas/UUID' },
-                  payment_method: { $ref: '#/components/schemas/PaymentMethod' },
-                  transfer_reference: { type: 'string', maxLength: 100 },
-                },
-              },
-            },
-          },
-        },
-        responses: { 201: { description: 'Liquidación ejecutada' } },
       },
     },
 

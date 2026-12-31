@@ -14,7 +14,6 @@ const {
   createCreditFixture,
   createInstallmentFixture,
 } = require('./helpers/fixtures');
-const { today } = require('./helpers/dates');
 const { generateInternalToken } = require('../../src/utils/jwt');
 const cashAccountsService = require('../../src/modules/cashAccounts/cashAccounts.service');
 const cashAccountsQueries = require('../../src/modules/cashAccounts/cashAccounts.queries');
@@ -754,73 +753,6 @@ describe('consultas', () => {
   });
 });
 
-describe('transición: /liquidate y weekly-summary', () => {
-  const liquidate = (user) => post('/liquidate', { user_id: user.id, payment_method: 'CASH' });
-  const summaryOf = async (user) =>
-    (await get('/weekly-summary')).body.data.employees.find((e) => e.user_id === user.id);
-
-  it('guarda liquidation_id y no toma comisiones de una pendiente', async () => {
-    await fund();
-    const user = await seller();
-    const taken = await commission(user.id, 100);
-    const free = await commission(user.id, 200);
-    await draft(user, [taken]);
-    expect(await summaryOf(user)).toMatchObject({ commissions_total: 200, total_net: 200 });
-
-    const res = await liquidate(user);
-
-    expect(res.status).toBe(201);
-    expect(res.body.data).toMatchObject({ status: 'PAID', total_paid: 200 });
-    const rows = await commissionRows([taken, free]);
-    expect(rows.find((r) => r.id === free)).toMatchObject({
-      status: 'PAID',
-      liquidation_id: res.body.data.id,
-    });
-    expect(rows.find((r) => r.id === taken).status).toBe('PENDING');
-    expect(await cash()).toEqual(spent(200));
-    expect(await summaryOf(user)).toBeUndefined();
-  });
-
-  it('no repite el sueldo de la semana: paga solo comisiones o responde 409', async () => {
-    await fund();
-    const user = await seller({ weekly: 1000 });
-    await commission(user.id, 100);
-    expect((await liquidate(user)).body.data.total_paid).toBe(1100);
-    expect(await summaryOf(user)).toBeUndefined();
-
-    await commission(user.id, 50);
-    expect(await summaryOf(user)).toMatchObject({ salary_amount: 0, total_net: 50 });
-    const again = await liquidate(user);
-    expect(again.body.data).toMatchObject({ salary_amount: 0, total_paid: 50 });
-
-    const nothing = await liquidate(user);
-    expect([nothing.status, nothing.body.message]).toEqual([
-      409,
-      'Este empleado ya fue liquidado para el período correspondiente.',
-    ]);
-    expect(await cash()).toEqual(spent(1150, 2));
-  });
-
-  it('dos /liquidate a la vez pagan una sola vez', async () => {
-    await fund();
-    const user = await seller({ weekly: 1000 });
-    await commission(user.id, 100);
-
-    const [ok, rejected] = await race(liquidate(user), liquidate(user));
-
-    expect([ok.status, rejected.status]).toEqual([201, 409]);
-    expect(await cash()).toEqual(spent(1100));
-  });
-
-  it('la semana del sueldo es la de pago', async () => {
-    await fund();
-    const user = await seller({ weekly: 1000 });
-    const res = await liquidate(user);
-    const { salary_week_start: monday } = res.body.data;
-    expect(today() >= monday && today() <= addDays(monday, 6)).toBe(true);
-  });
-});
-
 describe('herramientas que dependen del esquema', () => {
   it('el reset E2E suelta las comisiones antes de borrar las liquidaciones', async () => {
     const user = await seller();
@@ -850,31 +782,6 @@ describe('herramientas que dependen del esquema', () => {
   });
 });
 
-describe('sueldo pagado por el código anterior (despliegue o rollback)', () => {
-  it('cuenta como sueldo de la semana', async () => {
-    await fund();
-    const user = await seller({ weekly: 1000 });
-    await pool.query(
-      `INSERT INTO commission_liquidations
-         (user_id, week_start, week_end, commissions_total, salary_amount,
-          total_paid, payment_method, paid_by, paid_at)
-       VALUES ($1, '2020-01-06', '2020-01-11', 0, 1000, 1000, 'CASH', $2, NOW())`,
-      [user.id, admin.id],
-    );
-    await commission(user.id, 100);
-
-    const [row] = await liquidationRows();
-    const { rows } = await pool.query(
-      'SELECT salary_week_start FROM commission_liquidations WHERE id = $1',
-      [row.id],
-    );
-    expect(rows[0].salary_week_start).toBe(getSalaryWeekStart());
-    const res = await post('/liquidate', { user_id: user.id, payment_method: 'CASH' });
-    expect(res.body.data).toMatchObject({ salary_amount: 0, total_paid: 100 });
-    expect(await cash()).toEqual(spent(100));
-  });
-});
-
 describe('entradas con tipo inválido', () => {
   it('responden 400 sin cambiar filas ni saldo', async () => {
     await fund();
@@ -892,7 +799,6 @@ describe('entradas con tipo inválido', () => {
     const newBody = { user_id: user.id, commission_ids: [b], include_salary: false };
     const payment = { payment_method: 'CASH', expected_total: 200 };
     const payBody = { payment_method: 'CASH', expected_total: 100 };
-    const oneStep = { user_id: user.id, payment_method: 'CASH' };
     const editBody = { commission_ids: [b], include_salary: false };
     const send = {
       create: (patch_) => post('/liquidations', { ...newBody, ...patch_ }),
@@ -900,7 +806,6 @@ describe('entradas con tipo inválido', () => {
         post('/liquidations', { ...newBody, payment: { ...payment, ...patch_ } }),
       edit: (patch_) => put(`/liquidations/${liq.id}`, { ...editBody, ...patch_ }),
       pay: (patch_) => post(`/liquidations/${liq.id}/pay`, { ...payBody, ...patch_ }),
-      liquidate: (patch_) => post('/liquidate', { ...oneStep, ...patch_ }),
       cancel: (patch_) => patch(`/liquidations/${liq.id}/cancel`, { reason: 'x', ...patch_ }),
     };
 
@@ -912,9 +817,7 @@ describe('entradas con tipo inválido', () => {
       ['edit', { commission_ids: [[]] }],
       ['create', { user_id: [] }],
       ['create', { user_id: [user.id] }],
-      ['liquidate', { user_id: [] }],
-      ['liquidate', { user_id: [user.id] }],
-      ...['pay', 'createPaying', 'liquidate'].flatMap((target) => [
+      ...['pay', 'createPaying'].flatMap((target) => [
         [target, { payment_method: ['CASH'] }],
         [target, { payment_method: [] }],
         [target, { transfer_reference: ['x'] }],
@@ -986,7 +889,7 @@ describe('entradas con tipo inválido', () => {
 });
 
 describe('vendedor activo que pasó a ADMIN con sueldo cargado', () => {
-  it('no cobra sueldo: 409 al pedirlo y /liquidate paga solo comisiones', async () => {
+  it('no cobra sueldo: 409 al pedirlo y se le pagan solo las comisiones', async () => {
     await fund();
     const user = await seller({ weekly: 1000 });
     const a = await commission(user.id, 100);
@@ -995,7 +898,9 @@ describe('vendedor activo que pasó a ADMIN con sueldo cargado', () => {
     const res = await create(user, [a], { include_salary: true });
     expect([res.status, res.body.code]).toEqual([409, 'SALARY_NOT_AVAILABLE']);
 
-    const paid = await post('/liquidate', { user_id: user.id, payment_method: 'CASH' });
+    const paid = await create(user, [a], {
+      payment: { payment_method: 'CASH', expected_total: 100 },
+    });
     expect(paid.body.data).toMatchObject({ salary_amount: 0, total_paid: 100 });
     expect(await cash()).toEqual(spent(100));
   });
@@ -1144,26 +1049,21 @@ describe('el Admin elige la semana del sueldo', () => {
     expect(res.body.data).toMatchObject({ status: 'PAID', salary_week_start: late() });
   });
 
-  it('/liquidate con la semana reservada por un borrador paga solo comisiones', async () => {
+  it('con la semana reservada por un borrador las comisiones se pagan sin sueldo', async () => {
     await fund();
     const user = await salaried();
     await withSalary(user);
-    await commission(user.id, 100);
-    const liquidate = () => post('/liquidate', { user_id: user.id, payment_method: 'CASH' });
-    const summary = await get('/weekly-summary');
-    expect(summary.body.data.employees.find((e) => e.user_id === user.id)).toMatchObject({
-      salary_amount: 0,
-      total_net: 100,
-    });
+    const a = await commission(user.id, 100);
+    const payment = { payment_method: 'CASH', expected_total: 100 };
 
-    const res = await liquidate();
+    const res = await create(user, [a], { payment });
 
     expect(res.body.data).toMatchObject({
       salary_amount: 0,
       total_paid: 100,
       salary_week_start: null,
     });
-    const nothing = await liquidate();
+    const nothing = await withSalary(user, { payment: { ...payment, expected_total: 1000 } });
     expect([nothing.status, nothing.body.code]).toEqual([409, 'SALARY_WEEK_TAKEN']);
     expect(await cash()).toEqual(spent(100));
   });
