@@ -122,6 +122,7 @@ describe('customers.service — visibilidad y portal por rol', () => {
 
       expect(queries[name]).toHaveBeenCalledTimes(1);
       expect(queries[name].mock.calls[0][0]).toBe('c1');
+      expect(queries[name].mock.calls[0].at(-1)).toBe(me);
       if (returnsPassword) {
         expect(result.tempPassword).toEqual(expect.any(String));
         const hash = queries[name].mock.calls[0][1];

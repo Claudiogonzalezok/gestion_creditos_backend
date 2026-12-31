@@ -227,7 +227,7 @@ const enablePortal = async (id, requestingUser) => {
 
   const tempPassword = generateTempPassword();
   const password_hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-  const enabled = await queries.enablePortal(id, password_hash);
+  const enabled = await queries.enablePortal(id, password_hash, requestingUser.id);
   if (!enabled) throw portalAlreadyEnabled();
 
   return { tempPassword };
@@ -246,7 +246,7 @@ const disablePortal = async (id, requestingUser) => {
       status: 409,
       message: 'El portal ya está deshabilitado para este cliente.',
     };
-  await queries.disablePortal(id);
+  await queries.disablePortal(id, requestingUser.id);
 };
 
 /**
@@ -266,7 +266,7 @@ const resetPortalPassword = async (id, requestingUser) => {
 
   const tempPassword = generateTempPassword();
   const password_hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-  await queries.resetPortalPassword(id, password_hash);
+  await queries.resetPortalPassword(id, password_hash, requestingUser.id);
 
   return { tempPassword };
 };
@@ -280,7 +280,7 @@ const unlockPortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
   assertVisible(customer, requestingUser);
   if (!customer.portal_locked_at) throw { status: 409, message: 'El cliente no está bloqueado.' };
-  await queries.unlockPortal(id);
+  await queries.unlockPortal(id, requestingUser.id);
 };
 
 module.exports = {

@@ -161,6 +161,7 @@ Cache con TTL sin dependencias externas (no requiere Redis). Vive en el proceso 
 | 27  | `cron_execution_log`       | Log de ejecuciones de cron jobs                             |
 | 28  | `notifications`            | Notificaciones in-app por usuario                           |
 | 29  | `notification_preferences` | Preferencias globales de notificación por tipo              |
+| 30  | `customer_portal_events`   | Quién gestionó el portal de cada cliente y cuándo           |
 
 ### Tablas Caja V4
 

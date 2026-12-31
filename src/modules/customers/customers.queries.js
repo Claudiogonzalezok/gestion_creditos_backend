@@ -295,56 +295,79 @@ const activate = async (id) => {
 
 // ── Portal público ────────────────────────────────────────────
 
+// Cada acción escribe el cambio y su evento en la misma sentencia: no hay
+// cambio sin registro ni registro sin cambio.
+
 /**
  * Habilita el portal solo si no estaba habilitado. La condición va en el UPDATE
  * para que, entre llamadas concurrentes, una sola guarde su contraseña temporal.
  * @returns {Promise<boolean>} false si el portal ya estaba habilitado
  */
-const enablePortal = async (id, password_hash) => {
+const enablePortal = async (id, password_hash, userId) => {
   const result = await pool.query(
-    `UPDATE customers
-     SET portal_enabled          = TRUE,
-         portal_password_hash    = $1,
-         portal_is_temp_password = TRUE,
-         portal_failed_attempts  = 0,
-         portal_locked_at        = NULL,
-         updated_at              = NOW()
-     WHERE id = $2 AND portal_enabled IS NOT TRUE`,
-    [password_hash, id],
+    `WITH updated AS (
+       UPDATE customers
+       SET portal_enabled          = TRUE,
+           portal_password_hash    = $1,
+           portal_is_temp_password = TRUE,
+           portal_failed_attempts  = 0,
+           portal_locked_at        = NULL,
+           updated_at              = NOW()
+       WHERE id = $2::uuid AND portal_enabled IS NOT TRUE
+       RETURNING id
+     )
+     INSERT INTO customer_portal_events (customer_id, action, performed_by)
+     SELECT id, 'ENABLED', $3::uuid FROM updated`,
+    [password_hash, id, userId],
   );
   return result.rowCount > 0;
 };
 
-const disablePortal = async (id) => {
+const disablePortal = async (id, userId) => {
   await pool.query(
-    `UPDATE customers
-     SET portal_enabled = FALSE, updated_at = NOW()
-     WHERE id = $1`,
-    [id],
+    `WITH updated AS (
+       UPDATE customers
+       SET portal_enabled = FALSE, updated_at = NOW()
+       WHERE id = $1::uuid
+       RETURNING id
+     )
+     INSERT INTO customer_portal_events (customer_id, action, performed_by)
+     SELECT id, 'DISABLED', $2::uuid FROM updated`,
+    [id, userId],
   );
 };
 
-const resetPortalPassword = async (id, password_hash) => {
+const resetPortalPassword = async (id, password_hash, userId) => {
   await pool.query(
-    `UPDATE customers
-     SET portal_password_hash    = $1,
-         portal_is_temp_password = TRUE,
-         portal_failed_attempts  = 0,
-         portal_locked_at        = NULL,
-         updated_at              = NOW()
-     WHERE id = $2`,
-    [password_hash, id],
+    `WITH updated AS (
+       UPDATE customers
+       SET portal_password_hash    = $1,
+           portal_is_temp_password = TRUE,
+           portal_failed_attempts  = 0,
+           portal_locked_at        = NULL,
+           updated_at              = NOW()
+       WHERE id = $2::uuid
+       RETURNING id
+     )
+     INSERT INTO customer_portal_events (customer_id, action, performed_by)
+     SELECT id, 'PASSWORD_RESET', $3::uuid FROM updated`,
+    [password_hash, id, userId],
   );
 };
 
-const unlockPortal = async (id) => {
+const unlockPortal = async (id, userId) => {
   await pool.query(
-    `UPDATE customers
-     SET portal_locked_at       = NULL,
-         portal_failed_attempts = 0,
-         updated_at             = NOW()
-     WHERE id = $1`,
-    [id],
+    `WITH updated AS (
+       UPDATE customers
+       SET portal_locked_at       = NULL,
+           portal_failed_attempts = 0,
+           updated_at             = NOW()
+       WHERE id = $1::uuid
+       RETURNING id
+     )
+     INSERT INTO customer_portal_events (customer_id, action, performed_by)
+     SELECT id, 'UNLOCKED', $2::uuid FROM updated`,
+    [id, userId],
   );
 };
 

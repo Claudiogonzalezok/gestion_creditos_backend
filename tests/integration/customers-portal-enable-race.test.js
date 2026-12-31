@@ -37,5 +37,12 @@ describe('#227 — carrera al habilitar el portal', () => {
     await expect(
       bcrypt.compare(fulfilled[0].value.tempPassword, stored.portal_password_hash),
     ).resolves.toBe(true);
+
+    const { rows: events } = await pool.query(
+      'SELECT action, performed_by FROM customer_portal_events WHERE customer_id = $1',
+      [customer.id],
+    );
+    const winner = results.findIndex((r) => r.status === 'fulfilled');
+    expect(events).toEqual([{ action: 'ENABLED', performed_by: users[winner % users.length].id }]);
   });
 });
