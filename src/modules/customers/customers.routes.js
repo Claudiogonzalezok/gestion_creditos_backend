@@ -46,8 +46,14 @@ router.post(
   controller.create,
 );
 
-// Edición — solo Admin
-router.put('/:id', authorize('ADMIN'), v.customers.update, validate, controller.update);
+// Edición — Admin, Vendedor y Vendedor-Cobrador (cobrador asignado: solo Admin)
+router.put(
+  '/:id',
+  authorize('ADMIN', 'SELLER', 'SELLER_COLLECTOR'),
+  v.customers.update,
+  validate,
+  controller.update,
+);
 
 // Activación / desactivación — solo Admin
 router.patch(

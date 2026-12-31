@@ -61,16 +61,14 @@ const create = async (req, res) => {
 const update = async (req, res) => {
   try {
     const { full_name, dni, address, phone, email, assigned_collector_id } = req.body;
-    const customer = await service.update(req.params.id, {
-      full_name,
-      dni,
-      address,
-      phone,
-      email,
-      assigned_collector_id,
-    });
+    const customer = await service.update(
+      req.params.id,
+      { full_name, dni, address, phone, email, assigned_collector_id },
+      req.user,
+    );
     return response.success(res, customer, 'Cliente actualizado correctamente.');
   } catch (err) {
+    if (err.status === 403) return response.forbidden(res, err.message);
     if (err.status === 404) return response.notFound(res, err.message);
     if (err.status === 409) return response.conflict(res, err.message);
     return response.serverError(res, err);

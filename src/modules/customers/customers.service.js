@@ -30,17 +30,25 @@ const _notifyNewCustomer = async (customer) => {
 const SALT_ROUNDS = parseInt(process.env.BCRYPT_SALT_ROUNDS || '10');
 
 /**
- * Elimina el campo address del objeto si el rol solicitante es COLLECTOR (CU06).
+ * Campos que cada rol no puede ver (CU06). Única definición: se usa para
+ * recortar las respuestas y para rechazar escrituras sobre esos campos.
  */
-const IS_COLLECTOR = (role) => ['COLLECTOR', 'SELLER_COLLECTOR'].includes(role);
+const HIDDEN_FIELDS_BY_ROLE = {
+  COLLECTOR: ['address'],
+};
 
+const hiddenFields = (role) => HIDDEN_FIELDS_BY_ROLE[role] || [];
+
+/**
+ * Devuelve el cliente sin los campos que el rol solicitante no puede ver.
+ * @param {object} customer
+ * @param {{ role: string }} requestingUser
+ * @returns {object}
+ */
 const stripFieldsByRole = (customer, requestingUser) => {
-  // COLLECTOR y SELLER_COLLECTOR no ven el domicilio completo (CU06)
-  if (IS_COLLECTOR(requestingUser.role)) {
-    const { address: _address, ...rest } = customer; // eslint-disable-line no-unused-vars
-    return rest;
-  }
-  return customer;
+  const visible = { ...customer };
+  for (const field of hiddenFields(requestingUser.role)) delete visible[field];
+  return visible;
 };
 
 /**
@@ -149,13 +157,39 @@ const create = async (data) => {
   return customer;
 };
 
-const update = async (id, data) => {
+/**
+ * Actualiza un cliente visible para el usuario. No permite escribir campos
+ * ocultos para su rol, y el cobrador asignado solo lo cambia un ADMIN.
+ * @param {string} id
+ * @param {object} data - campo en undefined = no enviado.
+ * @param {{ role: string, id: string }} requestingUser
+ * @returns {Promise<object>} cliente actualizado, recortado según el rol.
+ */
+const update = async (id, data, requestingUser) => {
   const existing = await queries.findById(id);
-  if (!existing) throw { status: 404, message: 'Cliente no encontrado.' };
+  assertVisible(existing, requestingUser);
 
-  // DNI editable solo por Admin (la ruta PUT ya es ADMIN-only). Si cambia, debe
-  // seguir siendo único entre clientes. OJO: el DNI es el usuario de acceso al
-  // portal; el front avisa al Admin cuando el cliente tiene portal habilitado.
+  if (hiddenFields(requestingUser.role).some((field) => data[field] !== undefined))
+    throw {
+      status: 403,
+      message: 'No tenés permisos para modificar esos datos del cliente.',
+    };
+
+  let changes = data;
+  if (requestingUser.role !== 'ADMIN') {
+    // null y '' significan "sin cobrador". Aun con el mismo valor no se
+    // escribe, para no pisar una reasignación hecha en paralelo por el Admin.
+    const { assigned_collector_id: collectorId, ...rest } = data;
+    if (collectorId !== undefined && (collectorId || null) !== (existing.collector_id || null))
+      throw {
+        status: 403,
+        message: 'Solo el Admin puede cambiar el cobrador asignado.',
+      };
+    changes = rest;
+  }
+
+  // El DNI, si cambia, debe seguir siendo único entre clientes. OJO: es el
+  // usuario de acceso al portal; el front avisa cuando el portal está habilitado.
   if (data.dni && data.dni !== existing.dni) {
     const other = await queries.findByDni(data.dni);
     if (other && other.id !== id)
@@ -166,8 +200,8 @@ const update = async (id, data) => {
   }
 
   // Validar que el nuevo cobrador asignado tenga rol COLLECTOR
-  if (data.assigned_collector_id && data.assigned_collector_id !== existing.collector_id) {
-    const collector = await queries.findCollectorById(data.assigned_collector_id);
+  if (changes.assigned_collector_id && changes.assigned_collector_id !== existing.collector_id) {
+    const collector = await queries.findCollectorById(changes.assigned_collector_id);
     if (!collector)
       throw {
         status: 404,
@@ -175,7 +209,8 @@ const update = async (id, data) => {
       };
   }
 
-  return queries.update(id, data);
+  const updated = await queries.update(id, changes);
+  return stripFieldsByRole(updated, requestingUser);
 };
 
 const deactivate = async (id) => {

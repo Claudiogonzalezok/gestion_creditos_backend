@@ -59,6 +59,10 @@ src/
 
 ## Reglas de negocio críticas
 
+### Clientes
+- Editan clientes (`PUT /customers/:id`): `ADMIN`, `SELLER` y `SELLER_COLLECTOR`. El cobrador asignado (`assigned_collector_id`) solo lo cambia el Admin.
+- En `/customers`, el domicilio lo ven todos menos el `COLLECTOR` puro. Los campos ocultos por rol se definen una sola vez (`HIDDEN_FIELDS_BY_ROLE` en `customers.service`): no se devuelven ni se pueden escribir.
+
 ### Créditos
 - Todo crédito nace en `PENDING_APPROVAL`. Solo el Admin aprueba.
 - Tipos: `SALE` (venta producto) y `LOAN` (efectivo). Solo SALE genera comisión.
