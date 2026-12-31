@@ -8,8 +8,9 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Pool, types } = require('pg');
+const { types } = require('pg');
 const { loadTestEnv, assertTestDatabase } = require('./helpers/testDbGuard');
+const { connect, closePool, dropDatabase } = require('./helpers/disposableDb');
 
 loadTestEnv();
 types.setTypeParser(1082, (val) => val);
@@ -54,16 +55,6 @@ SELECT COUNT(*) FILTER (WHERE matches)::int AS se_vincularian,
 ROLLBACK;
 `;
 
-const connect = (database) =>
-  new Pool({
-    host: process.env.DB_HOST,
-    port: parseInt(process.env.DB_PORT, 10),
-    database,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    options: '-c TimeZone=America/Argentina/Buenos_Aires',
-  });
-
 let server;
 const opened = [];
 
@@ -72,18 +63,30 @@ beforeAll(() => {
 });
 
 afterAll(async () => {
-  for (const { db, name } of opened) {
-    await db.end();
-    await server.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+  // El fallo de una base no corta el cierre de las demás: se informan todos al final.
+  const failures = [];
+  try {
+    for (const { db, name } of opened) {
+      try {
+        await closePool(db);
+        await dropDatabase(server, name);
+      } catch (error) {
+        failures.push(`${name}: ${error.message}`);
+      }
+    }
+    if (failures.length) {
+      throw new Error(`No se pudieron borrar bases descartables: ${failures.join('; ')}`);
+    }
+  } finally {
+    await closePool(server);
   }
-  await server.end();
-});
+}, 60000);
 
 /** Base descartable con 001-062 aplicadas y registradas. */
 const buildOldDatabase = async (suffix) => {
   const name = `p228_link_${suffix}_${process.pid}_test`;
   assertTestDatabase({ ...process.env, DB_NAME: name });
-  await server.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+  await dropDatabase(server, name);
   await server.query(`CREATE DATABASE "${name}"`);
   const db = connect(name);
   opened.push({ db, name });
