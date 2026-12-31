@@ -65,31 +65,32 @@ router.patch(
 );
 router.patch('/:id/activate', authorize('ADMIN'), v.customers.id, validate, controller.activate);
 
-// Portal público — solo Admin
+// Portal público — todos los roles internos que ven clientes (un COLLECTOR puro
+// solo gestiona sus clientes asignados)
 router.patch(
   '/:id/enable-portal',
-  authorize('ADMIN'),
+  authorize('ADMIN', 'SELLER', 'COLLECTOR', 'SELLER_COLLECTOR'),
   v.customers.id,
   validate,
   controller.enablePortal,
 );
 router.patch(
   '/:id/disable-portal',
-  authorize('ADMIN'),
+  authorize('ADMIN', 'SELLER', 'COLLECTOR', 'SELLER_COLLECTOR'),
   v.customers.id,
   validate,
   controller.disablePortal,
 );
 router.patch(
   '/:id/reset-portal-password',
-  authorize('ADMIN'),
+  authorize('ADMIN', 'SELLER', 'COLLECTOR', 'SELLER_COLLECTOR'),
   v.customers.id,
   validate,
   controller.resetPortalPassword,
 );
 router.patch(
   '/:id/unlock-portal',
-  authorize('ADMIN'),
+  authorize('ADMIN', 'SELLER', 'COLLECTOR', 'SELLER_COLLECTOR'),
   v.customers.id,
   validate,
   controller.unlockPortal,

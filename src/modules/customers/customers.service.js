@@ -235,41 +235,64 @@ const activate = async (id) => {
 
 // ── Portal público ────────────────────────────────────────────
 
-const enablePortal = async (id) => {
+/**
+ * Error 409 compartido por el chequeo previo y el UPDATE condicional.
+ * @returns {{ status: number, message: string }}
+ */
+const portalAlreadyEnabled = () => ({
+  status: 409,
+  message: 'El portal ya está habilitado para este cliente.',
+});
+
+/**
+ * Habilita el acceso al portal y genera una contraseña temporal.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ * @returns {Promise<{ tempPassword: string }>}
+ */
+const enablePortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  assertVisible(customer, requestingUser);
   if (customer.status !== 'ACTIVE')
     throw {
       status: 409,
       message: 'No se puede habilitar el portal de un cliente inactivo.',
     };
-  if (customer.portal_enabled)
-    throw {
-      status: 409,
-      message: 'El portal ya está habilitado para este cliente.',
-    };
+  if (customer.portal_enabled) throw portalAlreadyEnabled();
 
   const tempPassword = generateTempPassword();
   const password_hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-  await queries.enablePortal(id, password_hash);
+  const enabled = await queries.enablePortal(id, password_hash, requestingUser.id);
+  if (!enabled) throw portalAlreadyEnabled();
 
   return { tempPassword };
 };
 
-const disablePortal = async (id) => {
+/**
+ * Deshabilita el acceso del cliente al portal.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ */
+const disablePortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  assertVisible(customer, requestingUser);
   if (!customer.portal_enabled)
     throw {
       status: 409,
       message: 'El portal ya está deshabilitado para este cliente.',
     };
-  await queries.disablePortal(id);
+  await queries.disablePortal(id, requestingUser.id);
 };
 
-const resetPortalPassword = async (id) => {
+/**
+ * Reemplaza la contraseña del portal por una temporal nueva.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ * @returns {Promise<{ tempPassword: string }>}
+ */
+const resetPortalPassword = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  assertVisible(customer, requestingUser);
   if (!customer.portal_enabled)
     throw {
       status: 409,
@@ -278,16 +301,21 @@ const resetPortalPassword = async (id) => {
 
   const tempPassword = generateTempPassword();
   const password_hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-  await queries.resetPortalPassword(id, password_hash);
+  await queries.resetPortalPassword(id, password_hash, requestingUser.id);
 
   return { tempPassword };
 };
 
-const unlockPortal = async (id) => {
+/**
+ * Desbloquea la cuenta del portal bloqueada por seguridad.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ */
+const unlockPortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  assertVisible(customer, requestingUser);
   if (!customer.portal_locked_at) throw { status: 409, message: 'El cliente no está bloqueado.' };
-  await queries.unlockPortal(id);
+  await queries.unlockPortal(id, requestingUser.id);
 };
 
 module.exports = {
