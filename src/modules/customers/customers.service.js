@@ -209,7 +209,8 @@ const update = async (id, data, requestingUser) => {
       };
   }
 
-  const updated = await queries.update(id, changes);
+  // Un cambio de DNI queda registrado con quién lo hizo (#235).
+  const updated = await queries.update(id, changes, requestingUser.id);
   return stripFieldsByRole(updated, requestingUser);
 };
 

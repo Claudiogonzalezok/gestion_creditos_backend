@@ -117,7 +117,7 @@ src/
 ## Entidades principales
 **Núcleo:** `users`, `customers`, `credits`, `products`, `product_variants`, `product_units`,
 `credit_products`, `installments`, `payments`, `credit_down_payments`,
-`collection_sheets`, `collection_sheet_details`, `customer_portal_events`,
+`collection_sheets`, `collection_sheet_details`, `customer_portal_events`, `customer_dni_changes`,
 `commissions`, `commission_liquidations`, `salaries`,
 `interest_rates`, `product_rates`, `system_config`, `token_blacklist`.
 
