@@ -5,6 +5,7 @@ const response = require('../../utils/response');
 /** Traduce los errores de negocio de las liquidaciones a la respuesta HTTP. */
 const handleError = (res, err) => {
   if (err.status === 400) return response.badRequest(res, err.message);
+  if (err.status === 403) return response.forbidden(res, err.message);
   if (err.status === 404) return response.notFound(res, err.message);
   if (err.status === 409)
     return response.conflict(res, err.message, err.data ?? null, err.code ?? null);
@@ -46,12 +47,19 @@ const liquidate = async (req, res) => {
 
 const getLiquidations = async (req, res) => {
   try {
-    const { user_id, status } = req.query;
-    const { items, summary } = await service.getLiquidations({ userId: user_id, status }, req.user);
+    const { user_id, status, date_from, date_to, include_commissions } = req.query;
+    const filters = {
+      userId: user_id,
+      status,
+      dateFrom: date_from,
+      dateTo: date_to,
+      includeCommissions: include_commissions === 'true',
+    };
+    const { items, summary } = await service.getLiquidations(filters, req.user);
     // summary solo viene para el Admin; data sigue siendo un array.
     return res.status(200).json({ ok: true, message: 'OK', data: items, summary });
   } catch (err) {
-    return response.serverError(res, err);
+    return handleError(res, err);
   }
 };
 

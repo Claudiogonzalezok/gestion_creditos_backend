@@ -1,9 +1,9 @@
 require('dotenv').config();
 const { Pool } = require('pg');
-const fs   = require('fs');
+const fs = require('fs');
 const path = require('path');
 
-const DB_NAME        = process.env.DB_NAME || 'gestion_creditos';
+const DB_NAME = process.env.DB_NAME || 'gestion_creditos';
 const MIGRATIONS_DIR = path.join(__dirname, '../config/migrations');
 
 // Clave arbitraria y fija del advisory lock de migraciones.
@@ -38,17 +38,17 @@ const run = async () => {
 
   // ── Paso 1: crear la base si no existe (sin tocar datos existentes) ───────
   const adminPool = new Pool({
-    host:     process.env.DB_HOST     || 'localhost',
-    port:     parseInt(process.env.DB_PORT || '5432'),
+    host: process.env.DB_HOST || 'localhost',
+    port: parseInt(process.env.DB_PORT || '5432'),
     database: 'postgres',
-    user:     process.env.DB_USER     || 'postgres',
+    user: process.env.DB_USER || 'postgres',
     password: process.env.DB_PASSWORD || '',
   });
 
   try {
-    const { rows } = await adminPool.query(
-      `SELECT 1 FROM pg_database WHERE datname = $1`, [DB_NAME]
-    );
+    const { rows } = await adminPool.query(`SELECT 1 FROM pg_database WHERE datname = $1`, [
+      DB_NAME,
+    ]);
 
     if (rows.length === 0) {
       console.log(`  ▶️   Creando base de datos "${DB_NAME}"...`);
@@ -68,15 +68,16 @@ const run = async () => {
 
   // ── Paso 2: conectar a la base y aplicar solo las migraciones pendientes ──
   const pool = new Pool({
-    host:     process.env.DB_HOST     || 'localhost',
-    port:     parseInt(process.env.DB_PORT || '5432'),
+    host: process.env.DB_HOST || 'localhost',
+    port: parseInt(process.env.DB_PORT || '5432'),
     database: DB_NAME,
-    user:     process.env.DB_USER     || 'postgres',
+    user: process.env.DB_USER || 'postgres',
     password: process.env.DB_PASSWORD || '',
   });
 
-  const files = fs.readdirSync(MIGRATIONS_DIR)
-    .filter(f => f.endsWith('.sql'))
+  const files = fs
+    .readdirSync(MIGRATIONS_DIR)
+    .filter((f) => f.endsWith('.sql'))
     .sort();
 
   if (!files.length) {
@@ -90,7 +91,9 @@ const run = async () => {
   // _migrations: no se renumeran. Cualquier prefijo repetido nuevo aborta.
   const duplicated = findNewDuplicatePrefixes(files);
   if (duplicated.length) {
-    console.error(`  ❌  Prefijos de migración repetidos: ${duplicated.join(', ')}. Usar el próximo número libre.`);
+    console.error(
+      `  ❌  Prefijos de migración repetidos: ${duplicated.join(', ')}. Usar el próximo número libre.`,
+    );
     await pool.end();
     process.exit(1);
   }
@@ -107,7 +110,7 @@ const run = async () => {
   `);
 
   const applied = new Set(
-    (await pool.query('SELECT filename FROM _migrations')).rows.map(r => r.filename)
+    (await pool.query('SELECT filename FROM _migrations')).rows.map((r) => r.filename),
   );
 
   let ran = 0;
@@ -123,6 +126,9 @@ const run = async () => {
     const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
 
     const client = await pool.connect();
+    // node-pg descarta los RAISE NOTICE/WARNING si nadie los escucha.
+    const printNotice = (notice) => console.log(`  ℹ️   ${notice.message}`);
+    client.on('notice', printNotice);
     try {
       await client.query('BEGIN');
       await client.query(sql);
@@ -136,6 +142,7 @@ const run = async () => {
       failed = true;
     } finally {
       // Liberar antes de pool.end(): end() espera a que vuelvan todos los clientes.
+      client.removeListener('notice', printNotice);
       client.release();
     }
     if (failed) break;

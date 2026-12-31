@@ -2212,7 +2212,7 @@ const swaggerSpec = {
         tags: ['Commissions'],
         summary: 'Listar liquidaciones',
         description:
-          'Sin status devuelve solo PAID. El Admin recibe además summary.total_to_pay (suma de PENDING). Los demás roles ven solo las propias pagadas.',
+          'Sin status devuelve solo PAID. El Admin recibe además summary.total_to_pay (suma de PENDING, sin aplicar las fechas). Los demás roles ven solo las propias pagadas.',
         security: [{ internalAuth: [] }],
         parameters: [
           { name: 'user_id', in: 'query', schema: { $ref: '#/components/schemas/UUID' } },
@@ -2221,8 +2221,35 @@ const swaggerSpec = {
             in: 'query',
             schema: { type: 'string', enum: ['PENDING', 'PAID', 'CANCELLED'] },
           },
+          {
+            name: 'date_from',
+            in: 'query',
+            description:
+              'Fecha de pago desde (incluida), en hora de Argentina. Las que no tienen pago no coinciden.',
+            schema: { type: 'string', format: 'date' },
+          },
+          {
+            name: 'date_to',
+            in: 'query',
+            description:
+              'Fecha de pago hasta (incluida), en hora de Argentina. No puede ser anterior a date_from.',
+            schema: { type: 'string', format: 'date' },
+          },
+          {
+            name: 'include_commissions',
+            in: 'query',
+            description:
+              'true agrega commissions a cada liquidación, con la misma forma que el detalle. Solo Admin y con user_id.',
+            schema: { type: 'string', enum: ['true', 'false'] },
+          },
         ],
-        responses: { 200: { description: 'Lista de liquidaciones' } },
+        responses: {
+          200: { description: 'Lista de liquidaciones' },
+          400: {
+            description: 'Parámetros inválidos, o include_commissions=true sin user_id',
+          },
+          403: { description: 'include_commissions=true sin ser Admin' },
+        },
       },
       post: {
         tags: ['Commissions'],
