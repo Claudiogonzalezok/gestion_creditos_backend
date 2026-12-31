@@ -1,9 +1,14 @@
 const pool = require('../../config/db');
 const { runListQuery } = require('../../utils/pagination');
+const { addMoney } = require('../../utils/money');
+const { getSalaryWeekStart } = require('./salaryWeek');
 
 // ── Comisiones ────────────────────────────────────────────────
 
-const findCommissions = async ({ userId, status, weekStart, pagination } = {}) => {
+const findCommissions = async (
+  { userId, status, weekStart, available, liquidationId, pagination } = {},
+  db = pool,
+) => {
   let q = `
     SELECT cm.id, cm.user_id, cm.credit_id, cm.amount::float8, cm.status,
            cm.week_start, cm.week_end, cm.created_at,
@@ -12,6 +17,13 @@ const findCommissions = async ({ userId, status, weekStart, pagination } = {}) =
            -- Base de la comisión (#206): total de la venta fijado al aprobar.
            cm.sale_amount::float8 AS sale_amount,
            cu.full_name AS customer_name,
+           cm.liquidation_id,
+           -- Avance del crédito: sin cuotas anuladas ni castigadas (#228).
+           (SELECT COUNT(*)::int FROM installments i
+             WHERE i.credit_id = c.id AND i.status = 'PAID') AS installments_paid,
+           (SELECT COUNT(*)::int FROM installments i
+             WHERE i.credit_id = c.id
+               AND i.status NOT IN ('PLAN_CHANGE_CANCELLED','WRITTEN_OFF')) AS installments_total,
            -- Qué se vendió (#206): un elemento por variante con su cantidad.
            COALESCE((
              SELECT json_agg(json_build_object(
@@ -45,31 +57,56 @@ const findCommissions = async ({ userId, status, weekStart, pagination } = {}) =
     params.push(weekStart);
     q += ` AND cm.week_start = $${params.length}`;
   }
+  if (available) {
+    q += ` AND cm.status = 'PENDING' AND cm.liquidation_id IS NULL`;
+  }
+  if (liquidationId) {
+    params.push(liquidationId);
+    q += ` AND cm.liquidation_id = $${params.length}`;
+  }
   q += ` ORDER BY cm.created_at DESC, cm.id DESC`;
-  return runListQuery(q, params, pagination);
+  return runListQuery(q, params, pagination, db);
 };
 
-// Suma neto de todas las comisiones pendientes de un usuario (sin filtro de semana)
-const getPendingTotal = async (userId) => {
-  const r = await pool.query(
-    `SELECT COALESCE(SUM(amount), 0)::float8 AS total
-     FROM commissions
-     WHERE user_id = $1 AND status = 'PENDING'`,
-    [userId],
-  );
-  return r.rows[0].total;
-};
-
-// IDs, montos y rango de semanas de todas las comisiones pendientes de un usuario.
-// FOR UPDATE bloquea las filas para evitar doble liquidación en requests concurrentes.
-const getPendingIds = async (client, userId) => {
+// Comisiones que se pueden liquidar (PENDING y sin liquidación). FOR UPDATE en
+// orden de id, el mismo en todos los caminos, para evitar deadlocks.
+const lockAvailableCommissions = async (client, userId) => {
   const r = await client.query(
-    `SELECT id, amount::float8, week_start, week_end FROM commissions
-     WHERE user_id = $1 AND status = 'PENDING'
-     FOR UPDATE`,
+    `SELECT id, user_id, status, liquidation_id, amount::float8, week_start, week_end
+       FROM commissions
+      WHERE user_id = $1 AND status = 'PENDING' AND liquidation_id IS NULL
+      ORDER BY id
+      FOR UPDATE`,
     [userId],
   );
   return r.rows;
+};
+
+// Bloquea las comisiones pedidas y, si se indica, las que ya tiene la liquidación.
+const lockCommissions = async (client, ids, liquidationId = null) => {
+  const r = await client.query(
+    `SELECT id, user_id, status, liquidation_id, amount::float8, week_start, week_end
+       FROM commissions
+      WHERE id = ANY($1::uuid[]) OR liquidation_id = $2::uuid
+      ORDER BY id
+      FOR UPDATE`,
+    [ids, liquidationId],
+  );
+  return r.rows;
+};
+
+const assignCommissions = async (client, liquidationId, ids) => {
+  if (!ids.length) return;
+  await client.query(`UPDATE commissions SET liquidation_id = $1 WHERE id = ANY($2::uuid[])`, [
+    liquidationId,
+    ids,
+  ]);
+};
+
+const releaseCommissions = async (client, liquidationId) => {
+  await client.query(`UPDATE commissions SET liquidation_id = NULL WHERE liquidation_id = $1`, [
+    liquidationId,
+  ]);
 };
 
 const markCommissionsPaid = async (client, ids) => {
@@ -78,8 +115,8 @@ const markCommissionsPaid = async (client, ids) => {
 };
 
 // Sueldo fijo activo del usuario
-const findSalary = async (userId) => {
-  const r = await pool.query(
+const findSalary = async (userId, db = pool) => {
+  const r = await db.query(
     `SELECT id, user_id, weekly_amount::float8 FROM salaries WHERE user_id = $1 AND active = true`,
     [userId],
   );
@@ -107,6 +144,13 @@ const updateSalary = async (id, weeklyAmount) => {
 
 // ── Liquidaciones ─────────────────────────────────────────────
 
+const LIQUIDATION_COLUMNS = `
+  id, user_id, week_start, week_end,
+  commissions_total::float8, salary_amount::float8, total_paid::float8,
+  status, salary_week_start, payment_method, transfer_reference, paid_by, paid_at,
+  cash_session_id, created_by, created_at, cancelled_by, cancelled_at, cancel_reason`;
+
+// Se crea siempre PENDING; el pago la pasa a PAID (markLiquidationPaid).
 const createLiquidation = async (
   client,
   {
@@ -116,20 +160,16 @@ const createLiquidation = async (
     commissionsTotal,
     salaryAmount,
     totalPaid,
-    paymentMethod,
-    transferReference,
-    paidBy,
-    cashSessionId,
+    salaryWeekStart,
+    createdBy,
   },
 ) => {
   const r = await client.query(
     `INSERT INTO commission_liquidations
        (user_id, week_start, week_end, commissions_total, salary_amount,
-        total_paid, payment_method, transfer_reference, paid_by, paid_at, cash_session_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW(),$10)
-     RETURNING id, user_id, week_start, week_end,
-               commissions_total::float8, salary_amount::float8, total_paid::float8,
-               payment_method, transfer_reference, paid_by, paid_at, cash_session_id`,
+        total_paid, status, created_by, salary_week_start)
+     VALUES ($1,$2,$3,$4,$5,$6,'PENDING',$7,$8)
+     RETURNING ${LIQUIDATION_COLUMNS}`,
     [
       userId,
       weekStart,
@@ -137,87 +177,186 @@ const createLiquidation = async (
       commissionsTotal,
       salaryAmount,
       totalPaid,
-      paymentMethod,
-      transferReference || null,
-      paidBy,
-      cashSessionId || null,
+      createdBy,
+      salaryWeekStart,
     ],
   );
   return r.rows[0];
 };
 
-const findLiquidations = async ({ userId } = {}) => {
+const lockLiquidation = async (client, id) => {
+  const r = await client.query(
+    `SELECT ${LIQUIDATION_COLUMNS} FROM commission_liquidations WHERE id = $1 FOR UPDATE`,
+    [id],
+  );
+  return r.rows[0] || null;
+};
+
+const updatePendingLiquidation = async (
+  client,
+  id,
+  { weekStart, weekEnd, commissionsTotal, salaryAmount, totalPaid, salaryWeekStart },
+) => {
+  const r = await client.query(
+    `UPDATE commission_liquidations
+        SET week_start = $2, week_end = $3, commissions_total = $4,
+            salary_amount = $5, total_paid = $6, salary_week_start = $7
+      WHERE id = $1
+      RETURNING ${LIQUIDATION_COLUMNS}`,
+    [id, weekStart, weekEnd, commissionsTotal, salaryAmount, totalPaid, salaryWeekStart],
+  );
+  return r.rows[0];
+};
+
+const markLiquidationPaid = async (client, id, data) => {
+  const r = await client.query(
+    `UPDATE commission_liquidations
+        SET status = 'PAID', week_start = $2, week_end = $3, commissions_total = $4,
+            salary_amount = $5, total_paid = $6, salary_week_start = $7,
+            payment_method = $8, transfer_reference = $9, paid_by = $10, paid_at = NOW()
+      WHERE id = $1
+      RETURNING ${LIQUIDATION_COLUMNS}`,
+    [
+      id,
+      data.weekStart,
+      data.weekEnd,
+      data.commissionsTotal,
+      data.salaryAmount,
+      data.totalPaid,
+      data.salaryWeekStart,
+      data.paymentMethod,
+      data.transferReference || null,
+      data.paidBy,
+    ],
+  );
+  return r.rows[0];
+};
+
+const cancelLiquidation = async (client, id, { cancelledBy, reason }) => {
+  const r = await client.query(
+    `UPDATE commission_liquidations
+        SET status = 'CANCELLED', cancelled_by = $2, cancelled_at = NOW(), cancel_reason = $3
+      WHERE id = $1
+      RETURNING ${LIQUIDATION_COLUMNS}`,
+    [id, cancelledBy, reason],
+  );
+  return r.rows[0];
+};
+
+// Estado de la liquidación (no anulada) que ya tiene el sueldo de esa semana.
+const findSalaryWeekHolder = async (client, userId, salaryWeekStart, excludeId = null) => {
+  const r = await client.query(
+    `SELECT status FROM commission_liquidations
+      WHERE user_id = $1 AND salary_week_start = $2 AND salary_amount > 0
+        AND status <> 'CANCELLED' AND ($3::uuid IS NULL OR id <> $3)`,
+    [userId, salaryWeekStart, excludeId],
+  );
+  return r.rows[0]?.status ?? null;
+};
+
+const findLiquidations = async ({ id, userId, status } = {}) => {
   let q = `
     SELECT cl.id, cl.user_id, cl.week_start, cl.week_end,
            cl.commissions_total::float8, cl.salary_amount::float8, cl.total_paid::float8,
            cl.payment_method, cl.transfer_reference, cl.paid_by, cl.paid_at,
-           u.full_name AS user_name, adm.full_name AS paid_by_name
+           cl.status, cl.salary_week_start, cl.created_by, cl.created_at,
+           cl.cancelled_by, cl.cancelled_at, cl.cancel_reason,
+           (SELECT COUNT(*)::int FROM commissions cm
+             WHERE cm.liquidation_id = cl.id) AS commissions_count,
+           u.full_name AS user_name, u.role AS user_role, adm.full_name AS paid_by_name
     FROM commission_liquidations cl
-    JOIN users u   ON u.id  = cl.user_id
-    JOIN users adm ON adm.id = cl.paid_by
+    JOIN users u ON u.id = cl.user_id
+    LEFT JOIN users adm ON adm.id = cl.paid_by
     WHERE 1=1`;
   const params = [];
+  if (id) {
+    params.push(id);
+    q += ` AND cl.id = $${params.length}`;
+  }
   if (userId) {
     params.push(userId);
     q += ` AND cl.user_id = $${params.length}`;
   }
-  q += ` ORDER BY cl.paid_at DESC`;
+  if (status) {
+    params.push(status);
+    q += ` AND cl.status = $${params.length}`;
+  }
+  q += ` ORDER BY COALESCE(cl.paid_at, cl.created_at) DESC, cl.id DESC`;
   return (await pool.query(q, params)).rows;
 };
 
-// Resumen de lo pendiente de liquidar: todo usuario con comisiones PENDING y
-// los usuarios activos con sueldo sin liquidar en la semana. El sueldo solo se
-// suma a vendedores y cobradores activos, igual que en service.liquidate (#189):
-// un inactivo con comisiones muestra solo lo que se le va a pagar.
-// Muestra todas las comisiones PENDING (puede abarcar varios ciclos si no se liquidó el lunes anterior).
-const getWeeklySummary = async () => {
+// Total de las liquidaciones PENDING (de un empleado o de todos).
+const getPendingLiquidationsTotal = async (userId) => {
   const r = await pool.query(
-    `SELECT
-       u.id AS user_id,
-       u.full_name,
-       u.role,
-       COALESCE(SUM(cm.amount), 0)::float8          AS commissions_total,
-       MIN(cm.week_start)                            AS earliest_week,
-       MAX(cm.week_end)                              AS latest_week,
-       CASE WHEN u.status = 'ACTIVE' AND u.role IN ('SELLER','COLLECTOR','SELLER_COLLECTOR')
-            THEN COALESCE(s.weekly_amount, 0) ELSE 0 END::float8 AS salary_amount
-     FROM users u
-     LEFT JOIN commissions cm ON cm.user_id = u.id AND cm.status = 'PENDING'
-     LEFT JOIN salaries s     ON s.user_id  = u.id AND s.active = true
-     -- Comisiones PENDING: se muestran siempre (igual que en findCommissions),
-     -- aunque el usuario esté inactivo o haya cambiado de rol. La fila de solo
-     -- sueldo sigue limitada a usuarios activos con rol de venta/cobranza.
-     WHERE (
-         cm.id IS NOT NULL
-         OR (
-           u.status = 'ACTIVE'
-           AND u.role IN ('SELLER','COLLECTOR','SELLER_COLLECTOR')
-           AND s.id IS NOT NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM commission_liquidations cl
-             WHERE cl.user_id = u.id
-               AND CURRENT_DATE BETWEEN cl.week_start AND cl.week_end
-           )
-         )
-       )
-     GROUP BY u.id, u.full_name, u.role, u.status, s.weekly_amount
-     ORDER BY u.full_name`,
+    `SELECT COALESCE(SUM(total_paid), 0)::float8 AS total
+       FROM commission_liquidations
+      WHERE status = 'PENDING' AND ($1::uuid IS NULL OR user_id = $1)`,
+    [userId || null],
+  );
+  return r.rows[0].total;
+};
+
+// Resumen de lo pendiente de liquidar: todo usuario con comisiones disponibles
+// (PENDING y sin liquidación) y los usuarios activos con sueldo libre en la
+// semana (ni pagado ni reservado por una pendiente). El sueldo solo se suma a
+// vendedores y cobradores activos, igual que al
+// liquidar (#189): un inactivo con comisiones muestra solo lo que se le paga.
+// Muestra todas las comisiones disponibles (puede abarcar varios ciclos).
+const getWeeklySummary = async (salaryWeekStart = getSalaryWeekStart()) => {
+  const r = await pool.query(
+    `WITH employees AS (
+       SELECT u.id, u.full_name, u.role,
+              CASE WHEN u.status = 'ACTIVE' AND u.role IN ('SELLER','COLLECTOR','SELLER_COLLECTOR')
+                    AND NOT EXISTS (
+                      SELECT 1 FROM commission_liquidations cl
+                       WHERE cl.user_id = u.id AND cl.salary_week_start = $1
+                         AND cl.status <> 'CANCELLED' AND cl.salary_amount > 0)
+                   THEN s.weekly_amount
+              END AS salary
+         FROM users u
+         LEFT JOIN salaries s ON s.user_id = u.id AND s.active = true
+     )
+     SELECT
+       e.id AS user_id,
+       e.full_name,
+       e.role,
+       COALESCE(SUM(cm.amount), 0)::float8 AS commissions_total,
+       MIN(cm.week_start)                  AS earliest_week,
+       MAX(cm.week_end)                    AS latest_week,
+       COALESCE(e.salary, 0)::float8       AS salary_amount
+     FROM employees e
+     -- Comisiones disponibles: se muestran siempre, aunque el usuario esté
+     -- inactivo o haya cambiado de rol.
+     LEFT JOIN commissions cm
+       ON cm.user_id = e.id AND cm.status = 'PENDING' AND cm.liquidation_id IS NULL
+     WHERE cm.id IS NOT NULL OR e.salary IS NOT NULL
+     GROUP BY e.id, e.full_name, e.role, e.salary
+     ORDER BY e.full_name`,
+    [salaryWeekStart],
   );
   return r.rows.map((row) => ({
     ...row,
-    total_net: row.commissions_total + row.salary_amount,
+    total_net: addMoney(row.commissions_total, row.salary_amount),
   }));
 };
 
 module.exports = {
   findCommissions,
-  getPendingTotal,
-  getPendingIds,
+  lockAvailableCommissions,
+  lockCommissions,
+  assignCommissions,
+  releaseCommissions,
   markCommissionsPaid,
   findSalary,
   createSalary,
   updateSalary,
   createLiquidation,
+  lockLiquidation,
+  updatePendingLiquidation,
+  markLiquidationPaid,
+  cancelLiquidation,
+  findSalaryWeekHolder,
   findLiquidations,
+  getPendingLiquidationsTotal,
   getWeeklySummary,
 };

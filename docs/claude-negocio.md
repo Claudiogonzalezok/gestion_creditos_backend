@@ -138,7 +138,9 @@ Diferencia      = declared_cash - cash_amount (efectivo)
 - Monto: total de la venta × `commission_rate` (configurable en `system_config`, default 8%). Total = enganche + suma de las cuotas generadas al aprobar; en contado, el precio (#206). Se guarda en `commissions.sale_amount`.
 - Se acumulan en la tabla `commissions` con estado PENDING.
 - Ciclo semanal: lunes a sábado. Cron job cierra el ciclo los sábados a las 23:59.
-- Liquidación: los lunes, el Admin paga a cada empleado su total neto (comisiones + sueldo fijo si tiene).
+- Liquidación: el Admin la arma con las comisiones que elija, cuando lo decida, con sueldo fijo opcional.
+- Una liquidación se arma (PENDING), se paga (PAID) o se anula (CANCELLED), y guarda qué comisiones incluye (#228). Sale de Caja General.
+- Sueldo: uno por empleado y semana (lunes a domingo). El Admin elige la semana al armar, editar o pagar (`salary_week_start`, un lunes no futuro; por defecto la actual). Una liquidación pendiente la reserva y anularla la libera. No depende de las semanas de las comisiones.
 - Nunca se eliminan registros de comisión; las reversiones son registros negativos.
 
 ## Mora
