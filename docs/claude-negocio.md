@@ -161,9 +161,10 @@ Diferencia      = declared_cash - cash_amount (efectivo)
 
 ## Reglas de seguridad de acceso
 
-- Admin es el único que puede resetear contraseñas y desbloquear cuentas.
+- Admin es el único que puede resetear contraseñas y desbloquear cuentas de usuarios del sistema.
+- El portal del cliente (habilitar, deshabilitar, resetear contraseña, desbloquear) lo gestionan `ADMIN`, `SELLER`, `COLLECTOR` y `SELLER_COLLECTOR`; un `COLLECTOR` puro solo con sus clientes asignados (404 si no). Cada una de esas acciones queda en `customer_portal_events` con el usuario y la fecha (#227).
 - Bloqueo tras 3 intentos fallidos (configurable en `system_config`).
-- No existe recuperación automática por email — todo pasa por el Admin.
+- No existe recuperación automática por email — los usuarios del sistema pasan por el Admin y los clientes del portal, por el personal interno.
 - El Admin no puede desactivarse si es el único Admin activo.
 - Un Cobrador con clientes asignados no puede cambiar de rol.
 

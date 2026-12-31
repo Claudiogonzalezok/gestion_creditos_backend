@@ -655,7 +655,7 @@ const swaggerSpec = {
         tags: ['Customers'],
         summary: 'Actualizar cliente',
         description:
-          'Campo omitido: no cambia. En phone, email, address y assigned_collector_id, null o "" lo deja en NULL (assigned_collector_id: null desasigna el cobrador).',
+          'Roles: ADMIN, SELLER y SELLER_COLLECTOR. assigned_collector_id solo lo cambia ADMIN (un no-Admin solo puede reenviar el valor actual). Campo omitido: no cambia. En phone, email, address y assigned_collector_id, null o "" lo deja en NULL (assigned_collector_id: null desasigna el cobrador).',
         security: [{ internalAuth: [] }],
         parameters: [
           { name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } },
@@ -667,10 +667,12 @@ const swaggerSpec = {
                 type: 'object',
                 properties: {
                   full_name: { type: 'string', minLength: 3, maxLength: 150 },
+                  dni: { type: 'string', pattern: '^\\d{7,9}$' },
                   phone: { type: 'string', nullable: true },
                   email: { type: 'string', format: 'email', nullable: true },
                   address: { type: 'string', maxLength: 255, nullable: true },
                   assigned_collector_id: {
+                    description: 'Solo ADMIN puede cambiarlo.',
                     allOf: [{ $ref: '#/components/schemas/UUID' }],
                     nullable: true,
                   },
@@ -679,7 +681,12 @@ const swaggerSpec = {
             },
           },
         },
-        responses: { 200: { description: 'Cliente actualizado' } },
+        responses: {
+          200: { description: 'Cliente actualizado' },
+          403: {
+            description: 'Rol sin permiso, o un no-Admin intenta cambiar el cobrador asignado',
+          },
+        },
       },
     },
 
