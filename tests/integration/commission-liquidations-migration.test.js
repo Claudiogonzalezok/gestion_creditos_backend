@@ -7,24 +7,15 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Pool, types } = require('pg');
+const { types } = require('pg');
 const { loadTestEnv, assertTestDatabase } = require('./helpers/testDbGuard');
+const { connect, closePool, dropDatabase } = require('./helpers/disposableDb');
 
 loadTestEnv();
 types.setTypeParser(1082, (val) => val);
 
 const MIGRATIONS_DIR = path.join(__dirname, '../../src/config/migrations');
 const DB_NAME = `p228_migration_${process.pid}_test`;
-
-const connect = (database) =>
-  new Pool({
-    host: process.env.DB_HOST,
-    port: parseInt(process.env.DB_PORT, 10),
-    database,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    options: '-c TimeZone=America/Argentina/Buenos_Aires',
-  });
 
 /** Inserta una liquidación con las columnas que usaba el código anterior. */
 const oldInsert = async (db, { userId, weekStart, salary = 0, paidAt }) => {
@@ -49,7 +40,7 @@ const readMigration = (file) => fs.readFileSync(path.join(MIGRATIONS_DIR, file),
 /** Base descartable con 001-062 aplicadas (y registradas) y un usuario. */
 const buildOldDatabase = async (server, name) => {
   assertTestDatabase({ ...process.env, DB_NAME: name });
-  await server.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+  await dropDatabase(server, name);
   await server.query(`CREATE DATABASE "${name}"`);
   const db = connect(name);
   await db.query(
@@ -68,10 +59,15 @@ const buildOldDatabase = async (server, name) => {
   return { db, userId };
 };
 
-const dropDatabase = async (server, db, name) => {
-  if (db) await db.end();
-  await server.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-  await server.end();
+/** Cierra la base descartable, la borra y cierra el pool del servidor. */
+const removeDatabase = async (server, db, name) => {
+  try {
+    // db queda sin definir si beforeAll falló a mitad: si quedó algo abierto, el DROP lo avisa.
+    if (db) await closePool(db);
+    await dropDatabase(server, name);
+  } finally {
+    await closePool(server);
+  }
 };
 
 describe('migración 063 con sueldos repetidos', () => {
@@ -93,7 +89,7 @@ describe('migración 063 con sueldos repetidos', () => {
     ];
   }, 60000);
 
-  afterAll(() => dropDatabase(server, db, name));
+  afterAll(() => removeDatabase(server, db, name));
 
   it('el migrador termina con error, informa los ids y no aplica nada', async () => {
     const schema = async () =>
@@ -159,7 +155,7 @@ describe('migración 063 sobre datos previos', () => {
     await db.query(readMigration(target));
   }, 60000);
 
-  afterAll(() => dropDatabase(server, db, DB_NAME));
+  afterAll(() => removeDatabase(server, db, DB_NAME));
 
   const row = async (id) =>
     (await db.query(`SELECT * FROM commission_liquidations WHERE id = $1`, [id])).rows[0];
