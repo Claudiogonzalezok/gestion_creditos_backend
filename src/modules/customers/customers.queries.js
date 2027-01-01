@@ -254,20 +254,51 @@ const optionalField = (value) => [value !== undefined, value === '' ? null : (va
  * Actualiza un cliente. Obligatorios (full_name, dni): null/omitido no cambia.
  * Opcionales (address, phone, email, assigned_collector_id): omitido no cambia;
  * null o '' los deja en NULL — así se desasigna el cobrador (issue #65).
+ *
+ * Si el DNI cambia, guarda el cambio en customer_dni_changes en la misma
+ * sentencia (#235). `previous` bloquea la fila antes de leerla: con dos
+ * ediciones simultáneas, la segunda espera y registra el DNI que dejó la
+ * primera, no el que leyó al empezar.
+ * @param {string} id
+ * @param {object} changes - campo en undefined = no enviado.
+ * @param {string} userId - quién edita; queda en el registro del DNI.
+ * @returns {Promise<object | null>} cliente actualizado, o null si no existe.
  */
-const update = async (id, { full_name, dni, address, phone, email, assigned_collector_id }) => {
+const update = async (
+  id,
+  { full_name, dni, address, phone, email, assigned_collector_id },
+  userId,
+) => {
   const result = await pool.query(
-    `UPDATE customers
-     SET full_name             = COALESCE($1, full_name),
-         dni                   = COALESCE($2, dni),
-         address               = CASE WHEN $3::boolean THEN $4::varchar ELSE address END,
-         phone                 = CASE WHEN $5::boolean THEN $6::varchar ELSE phone END,
-         email                 = CASE WHEN $7::boolean THEN $8::varchar ELSE email END,
-         assigned_collector_id = CASE WHEN $9::boolean THEN $10::uuid ELSE assigned_collector_id END,
-         updated_at            = NOW()
-     WHERE id = $11
-     RETURNING id, full_name, dni, address, phone, email,
-               status, assigned_collector_id, updated_at`,
+    `WITH previous AS (
+       SELECT id AS customer_id, dni AS previous_dni
+       FROM customers
+       WHERE id = $11::uuid
+       FOR UPDATE
+     ),
+     updated AS (
+       UPDATE customers c
+       SET full_name             = COALESCE($1, c.full_name),
+           dni                   = COALESCE($2, c.dni),
+           address               = CASE WHEN $3::boolean THEN $4::varchar ELSE c.address END,
+           phone                 = CASE WHEN $5::boolean THEN $6::varchar ELSE c.phone END,
+           email                 = CASE WHEN $7::boolean THEN $8::varchar ELSE c.email END,
+           assigned_collector_id = CASE WHEN $9::boolean THEN $10::uuid ELSE c.assigned_collector_id END,
+           updated_at            = NOW()
+       FROM previous
+       WHERE c.id = previous.customer_id
+       RETURNING c.id, c.full_name, c.dni, c.address, c.phone, c.email,
+                 c.status, c.assigned_collector_id, c.updated_at, previous.previous_dni
+     ),
+     dni_change AS (
+       INSERT INTO customer_dni_changes (customer_id, old_dni, new_dni, performed_by)
+       SELECT id, previous_dni, dni, $12::uuid
+       FROM updated
+       WHERE dni <> previous_dni
+     )
+     SELECT id, full_name, dni, address, phone, email,
+            status, assigned_collector_id, updated_at
+     FROM updated`,
     [
       full_name,
       dni,
@@ -276,6 +307,7 @@ const update = async (id, { full_name, dni, address, phone, email, assigned_coll
       ...optionalField(email),
       ...optionalField(assigned_collector_id),
       id,
+      userId,
     ],
   );
   return result.rows[0] || null;

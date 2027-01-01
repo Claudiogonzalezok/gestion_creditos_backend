@@ -162,6 +162,7 @@ Cache con TTL sin dependencias externas (no requiere Redis). Vive en el proceso 
 | 28  | `notifications`            | Notificaciones in-app por usuario                           |
 | 29  | `notification_preferences` | Preferencias globales de notificación por tipo              |
 | 30  | `customer_portal_events`   | Quién gestionó el portal de cada cliente y cuándo           |
+| 31  | `customer_dni_changes`     | Cambios de DNI: anterior, nuevo, quién y cuándo             |
 
 ### Tablas Caja V4
 

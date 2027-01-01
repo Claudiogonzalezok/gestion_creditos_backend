@@ -56,7 +56,12 @@ describe('customers.service update — edición de DNI', () => {
     await service.update('c1', { dni: '22222222' }, admin);
 
     expect(queries.findByDni).toHaveBeenCalledWith('22222222');
-    expect(queries.update).toHaveBeenCalledWith('c1', expect.objectContaining({ dni: '22222222' }));
+    // El tercer argumento es quién edita: queda en el registro del DNI (#235).
+    expect(queries.update).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({ dni: '22222222' }),
+      admin.id,
+    );
   });
 
   it('no valida unicidad si el DNI no cambió', async () => {
@@ -132,6 +137,7 @@ describe('customers.service — visibilidad y campos ocultos por rol (#237)', ()
     expect(queries.update).toHaveBeenCalledWith(
       'c1',
       expect.objectContaining({ address: 'Otra 1' }),
+      mixed.id,
     );
   });
 
@@ -158,6 +164,20 @@ describe('customers.queries update — campos omitidos (#237)', () => {
     // $9 = "se envió el cobrador"; false conserva el valor guardado.
     expect(params[8]).toBe(false);
     expect(params[9]).toBeNull();
+  });
+
+  it('manda quién edita como $12, para el registro del DNI (#235)', async () => {
+    const pool = require('../../config/db');
+    pool.query.mockClear();
+    pool.query.mockResolvedValue({ rows: [{ id: 'c1' }] });
+    const realQueries = jest.requireActual('./customers.queries');
+
+    await realQueries.update('c1', { dni: '22222222' }, 'admin-1');
+
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toContain('INSERT INTO customer_dni_changes');
+    expect(params[1]).toBe('22222222');
+    expect(params[11]).toBe('admin-1');
   });
 });
 

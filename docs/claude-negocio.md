@@ -163,6 +163,7 @@ Diferencia      = declared_cash - cash_amount (efectivo)
 
 - Admin es el único que puede resetear contraseñas y desbloquear cuentas de usuarios del sistema.
 - El portal del cliente (habilitar, deshabilitar, resetear contraseña, desbloquear) lo gestionan `ADMIN`, `SELLER`, `COLLECTOR` y `SELLER_COLLECTOR`; un `COLLECTOR` puro solo con sus clientes asignados (404 si no). Cada una de esas acciones queda en `customer_portal_events` con el usuario y la fecha (#227).
+- El DNI del cliente es su usuario del portal. Lo cambian `ADMIN`, `SELLER` y `SELLER_COLLECTOR` desde la edición del cliente (#229), y cada cambio real queda en `customer_dni_changes` con el DNI anterior, el nuevo, el usuario y la fecha, en la misma sentencia que el cambio (#235). Por ahora solo en la base, sin endpoint ni pantalla.
 - Bloqueo tras 3 intentos fallidos (configurable en `system_config`).
 - No existe recuperación automática por email — los usuarios del sistema pasan por el Admin y los clientes del portal, por el personal interno.
 - El Admin no puede desactivarse si es el único Admin activo.

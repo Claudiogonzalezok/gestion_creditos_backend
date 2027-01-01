@@ -54,6 +54,7 @@ describe('PUT /customers/:id — permisos por rol (#237)', () => {
       expect(queries.update).toHaveBeenCalledWith(
         ID,
         expect.objectContaining({ phone: '3810000000' }),
+        'user-1',
       );
       expect(queries.update.mock.calls[0][1].assigned_collector_id).toBeUndefined();
     },
@@ -103,6 +104,7 @@ describe('PUT /customers/:id — permisos por rol (#237)', () => {
     expect(queries.update).toHaveBeenCalledWith(
       ID,
       expect.objectContaining({ assigned_collector_id: value }),
+      'user-1',
     );
   });
 
