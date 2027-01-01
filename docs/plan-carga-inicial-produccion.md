@@ -169,7 +169,7 @@ Jornadas, cajas, tesorería, comisiones, planillas, gastos: **nada**. El negocio
 - **Secuencia propuesta: desde `99.000.001`** (fuera del rango de DNIs argentinos reales, incluidos los de extranjeros ~92–95M) → nunca colisiona con un DNI verdadero cargado a futuro.
 - Únicos (los exige la BD y el login del portal de clientes usa DNI).
 - El mapeo `cliente → DNI asignado` sale en `dni_asignados.csv` para entregarle al cliente.
-- Cuando consigan el DNI real de cada cliente, se corrige con la función existente **editar DNI (solo Admin)** — ya en producción.
+- Cuando consigan el DNI real de cada cliente, se corrige con la función existente **editar DNI** (Admin, Vendedor o Vendedor-Cobrador) — ya en producción.
 
 ---
 

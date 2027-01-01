@@ -1,7 +1,13 @@
 const pool = require('../../config/db');
 const { IS_OVERDUE_DERIVED } = require('../../utils/installmentSql');
 
-const findAll = async ({ status, search, collector_id, include_summary = false, grace_days = 0 } = {}) => {
+const findAll = async ({
+  status,
+  search,
+  collector_id,
+  include_summary = false,
+  grace_days = 0,
+} = {}) => {
   const params = [];
   let graceDaysIdx = null;
 
@@ -95,7 +101,7 @@ const findById = async (id) => {
      FROM customers c
      LEFT JOIN users u ON u.id = c.assigned_collector_id
      WHERE c.id = $1`,
-    [id]
+    [id],
   );
   return result.rows[0] || null;
 };
@@ -143,7 +149,7 @@ const findWizardSummaryById = async (id, graceDays = 0) => {
          GROUP BY customer_id
        ) active ON active.customer_id = c.id
        WHERE c.id = $1`,
-      [id]
+      [id],
     ),
     pool.query(
       `SELECT
@@ -164,7 +170,7 @@ const findWizardSummaryById = async (id, graceDays = 0) => {
          AND c.status IN ('ACTIVE', 'SETTLED')
        ORDER BY COALESCE(c.approved_at, c.created_at) DESC
        LIMIT 3`,
-      [id]
+      [id],
     ),
     pool.query(
       `SELECT
@@ -175,7 +181,7 @@ const findWizardSummaryById = async (id, graceDays = 0) => {
        INNER JOIN credits c ON c.id = i.credit_id
        WHERE c.customer_id = $1
          AND c.status IN ('ACTIVE', 'SETTLED')`,
-      [id, graceDays]
+      [id, graceDays],
     ),
   ]);
 
@@ -197,9 +203,7 @@ const findWizardSummaryById = async (id, graceDays = 0) => {
 };
 
 const findByDni = async (dni) => {
-  const result = await pool.query(
-    `SELECT id FROM customers WHERE dni = $1`, [dni]
-  );
+  const result = await pool.query(`SELECT id FROM customers WHERE dni = $1`, [dni]);
   return result.rows[0] || null;
 };
 
@@ -209,7 +213,7 @@ const findByDni = async (dni) => {
 const findCollectorById = async (id) => {
   const result = await pool.query(
     `SELECT id FROM users WHERE id = $1 AND role IN ('COLLECTOR','SELLER_COLLECTOR') AND status = 'ACTIVE'`,
-    [id]
+    [id],
   );
   return result.rows[0] || null;
 };
@@ -222,7 +226,7 @@ const hasActiveOrPendingCredits = async (id) => {
     `SELECT id FROM credits
      WHERE customer_id = $1 AND status IN ('ACTIVE', 'PENDING_APPROVAL')
      LIMIT 1`,
-    [id]
+    [id],
   );
   return result.rows.length > 0;
 };
@@ -234,7 +238,7 @@ const create = async ({ full_name, dni, address, phone, email, assigned_collecto
      VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING id, full_name, dni, address, phone, email, status,
                portal_enabled, created_at`,
-    [full_name, dni, address || null, phone || null, email || null, assigned_collector_id || null]
+    [full_name, dni, address || null, phone || null, email || null, assigned_collector_id || null],
   );
   return result.rows[0];
 };
@@ -250,93 +254,168 @@ const optionalField = (value) => [value !== undefined, value === '' ? null : (va
  * Actualiza un cliente. Obligatorios (full_name, dni): null/omitido no cambia.
  * Opcionales (address, phone, email, assigned_collector_id): omitido no cambia;
  * null o '' los deja en NULL — así se desasigna el cobrador (issue #65).
+ *
+ * Si el DNI cambia, guarda el cambio en customer_dni_changes en la misma
+ * sentencia (#235). `previous` bloquea la fila antes de leerla: con dos
+ * ediciones simultáneas, la segunda espera y registra el DNI que dejó la
+ * primera, no el que leyó al empezar.
+ * @param {string} id
+ * @param {object} changes - campo en undefined = no enviado.
+ * @param {string} userId - quién edita; queda en el registro del DNI.
+ * @returns {Promise<object | null>} cliente actualizado, o null si no existe.
  */
-const update = async (id, { full_name, dni, address, phone, email, assigned_collector_id }) => {
+const update = async (
+  id,
+  { full_name, dni, address, phone, email, assigned_collector_id },
+  userId,
+) => {
   const result = await pool.query(
-    `UPDATE customers
-     SET full_name             = COALESCE($1, full_name),
-         dni                   = COALESCE($2, dni),
-         address               = CASE WHEN $3::boolean THEN $4::varchar ELSE address END,
-         phone                 = CASE WHEN $5::boolean THEN $6::varchar ELSE phone END,
-         email                 = CASE WHEN $7::boolean THEN $8::varchar ELSE email END,
-         assigned_collector_id = CASE WHEN $9::boolean THEN $10::uuid ELSE assigned_collector_id END,
-         updated_at            = NOW()
-     WHERE id = $11
-     RETURNING id, full_name, dni, address, phone, email,
-               status, assigned_collector_id, updated_at`,
+    `WITH previous AS (
+       SELECT id AS customer_id, dni AS previous_dni
+       FROM customers
+       WHERE id = $11::uuid
+       FOR UPDATE
+     ),
+     updated AS (
+       UPDATE customers c
+       SET full_name             = COALESCE($1, c.full_name),
+           dni                   = COALESCE($2, c.dni),
+           address               = CASE WHEN $3::boolean THEN $4::varchar ELSE c.address END,
+           phone                 = CASE WHEN $5::boolean THEN $6::varchar ELSE c.phone END,
+           email                 = CASE WHEN $7::boolean THEN $8::varchar ELSE c.email END,
+           assigned_collector_id = CASE WHEN $9::boolean THEN $10::uuid ELSE c.assigned_collector_id END,
+           updated_at            = NOW()
+       FROM previous
+       WHERE c.id = previous.customer_id
+       RETURNING c.id, c.full_name, c.dni, c.address, c.phone, c.email,
+                 c.status, c.assigned_collector_id, c.updated_at, previous.previous_dni
+     ),
+     dni_change AS (
+       INSERT INTO customer_dni_changes (customer_id, old_dni, new_dni, performed_by)
+       SELECT id, previous_dni, dni, $12::uuid
+       FROM updated
+       WHERE dni <> previous_dni
+     )
+     SELECT id, full_name, dni, address, phone, email,
+            status, assigned_collector_id, updated_at
+     FROM updated`,
     [
-      full_name, dni,
-      ...optionalField(address), ...optionalField(phone), ...optionalField(email),
+      full_name,
+      dni,
+      ...optionalField(address),
+      ...optionalField(phone),
+      ...optionalField(email),
       ...optionalField(assigned_collector_id),
       id,
-    ]
+      userId,
+    ],
   );
   return result.rows[0] || null;
 };
 
 const deactivate = async (id) => {
-  await pool.query(
-    `UPDATE customers SET status = 'INACTIVE', updated_at = NOW() WHERE id = $1`, [id]
-  );
+  await pool.query(`UPDATE customers SET status = 'INACTIVE', updated_at = NOW() WHERE id = $1`, [
+    id,
+  ]);
 };
 
 const activate = async (id) => {
-  await pool.query(
-    `UPDATE customers SET status = 'ACTIVE', updated_at = NOW() WHERE id = $1`, [id]
-  );
+  await pool.query(`UPDATE customers SET status = 'ACTIVE', updated_at = NOW() WHERE id = $1`, [
+    id,
+  ]);
 };
 
 // ── Portal público ────────────────────────────────────────────
 
-const enablePortal = async (id, password_hash) => {
+// Cada acción escribe el cambio y su evento en la misma sentencia: no hay
+// cambio sin registro ni registro sin cambio.
+
+/**
+ * Habilita el portal solo si no estaba habilitado. La condición va en el UPDATE
+ * para que, entre llamadas concurrentes, una sola guarde su contraseña temporal.
+ * @returns {Promise<boolean>} false si el portal ya estaba habilitado
+ */
+const enablePortal = async (id, password_hash, userId) => {
+  const result = await pool.query(
+    `WITH updated AS (
+       UPDATE customers
+       SET portal_enabled          = TRUE,
+           portal_password_hash    = $1,
+           portal_is_temp_password = TRUE,
+           portal_failed_attempts  = 0,
+           portal_locked_at        = NULL,
+           updated_at              = NOW()
+       WHERE id = $2::uuid AND portal_enabled IS NOT TRUE
+       RETURNING id
+     )
+     INSERT INTO customer_portal_events (customer_id, action, performed_by)
+     SELECT id, 'ENABLED', $3::uuid FROM updated`,
+    [password_hash, id, userId],
+  );
+  return result.rowCount > 0;
+};
+
+const disablePortal = async (id, userId) => {
   await pool.query(
-    `UPDATE customers
-     SET portal_enabled          = TRUE,
-         portal_password_hash    = $1,
-         portal_is_temp_password = TRUE,
-         portal_failed_attempts  = 0,
-         portal_locked_at        = NULL,
-         updated_at              = NOW()
-     WHERE id = $2`,
-    [password_hash, id]
+    `WITH updated AS (
+       UPDATE customers
+       SET portal_enabled = FALSE, updated_at = NOW()
+       WHERE id = $1::uuid
+       RETURNING id
+     )
+     INSERT INTO customer_portal_events (customer_id, action, performed_by)
+     SELECT id, 'DISABLED', $2::uuid FROM updated`,
+    [id, userId],
   );
 };
 
-const disablePortal = async (id) => {
+const resetPortalPassword = async (id, password_hash, userId) => {
   await pool.query(
-    `UPDATE customers
-     SET portal_enabled = FALSE, updated_at = NOW()
-     WHERE id = $1`,
-    [id]
+    `WITH updated AS (
+       UPDATE customers
+       SET portal_password_hash    = $1,
+           portal_is_temp_password = TRUE,
+           portal_failed_attempts  = 0,
+           portal_locked_at        = NULL,
+           updated_at              = NOW()
+       WHERE id = $2::uuid
+       RETURNING id
+     )
+     INSERT INTO customer_portal_events (customer_id, action, performed_by)
+     SELECT id, 'PASSWORD_RESET', $3::uuid FROM updated`,
+    [password_hash, id, userId],
   );
 };
 
-const resetPortalPassword = async (id, password_hash) => {
+const unlockPortal = async (id, userId) => {
   await pool.query(
-    `UPDATE customers
-     SET portal_password_hash    = $1,
-         portal_is_temp_password = TRUE,
-         portal_failed_attempts  = 0,
-         portal_locked_at        = NULL,
-         updated_at              = NOW()
-     WHERE id = $2`,
-    [password_hash, id]
-  );
-};
-
-const unlockPortal = async (id) => {
-  await pool.query(
-    `UPDATE customers
-     SET portal_locked_at       = NULL,
-         portal_failed_attempts = 0,
-         updated_at             = NOW()
-     WHERE id = $1`,
-    [id]
+    `WITH updated AS (
+       UPDATE customers
+       SET portal_locked_at       = NULL,
+           portal_failed_attempts = 0,
+           updated_at             = NOW()
+       WHERE id = $1::uuid
+       RETURNING id
+     )
+     INSERT INTO customer_portal_events (customer_id, action, performed_by)
+     SELECT id, 'UNLOCKED', $2::uuid FROM updated`,
+    [id, userId],
   );
 };
 
 module.exports = {
-  findAll, findById, findWizardSummaryById, findByDni, findCollectorById, hasActiveOrPendingCredits,
-  create, update, deactivate, activate,
-  enablePortal, disablePortal, resetPortalPassword, unlockPortal,
+  findAll,
+  findById,
+  findWizardSummaryById,
+  findByDni,
+  findCollectorById,
+  hasActiveOrPendingCredits,
+  create,
+  update,
+  deactivate,
+  activate,
+  enablePortal,
+  disablePortal,
+  resetPortalPassword,
+  unlockPortal,
 };

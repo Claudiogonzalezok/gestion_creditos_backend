@@ -1,9 +1,9 @@
-const bcrypt = require("bcryptjs");
-const queries = require("./customers.queries");
-const { getGraceDays } = require("../systemConfig/graceDays");
-const { generateTempPassword } = require("../../utils/tempPassword");
-const notificationsService = require("../notifications/notifications.service");
-const notificationsQueries = require("../notifications/notifications.queries");
+const bcrypt = require('bcryptjs');
+const queries = require('./customers.queries');
+const { getGraceDays } = require('../systemConfig/graceDays');
+const { generateTempPassword } = require('../../utils/tempPassword');
+const notificationsService = require('../notifications/notifications.service');
+const notificationsQueries = require('../notifications/notifications.queries');
 
 /**
  * Hook: notifica a los admins activos que se registró un nuevo cliente.
@@ -14,44 +14,67 @@ const _notifyNewCustomer = async (customer) => {
   try {
     const adminIds = await notificationsQueries.getActiveAdminUserIds();
     await notificationsService.notify({
-      type: "NEW_CUSTOMER",
-      title: "Nuevo cliente registrado",
+      type: 'NEW_CUSTOMER',
+      title: 'Nuevo cliente registrado',
       message: `Se registró el cliente "${customer.full_name}" (DNI ${customer.dni}).`,
       targetUserIds: adminIds,
-      channels: ["push"],
-      entityType: "customer",
+      channels: ['push'],
+      entityType: 'customer',
       entityId: customer.id,
     });
   } catch (err) {
-    console.error("🔴  [notifications] Falló el hook de NEW_CUSTOMER:", err);
+    console.error('🔴  [notifications] Falló el hook de NEW_CUSTOMER:', err);
   }
 };
 
-const SALT_ROUNDS = parseInt(process.env.BCRYPT_SALT_ROUNDS || "10");
+const SALT_ROUNDS = parseInt(process.env.BCRYPT_SALT_ROUNDS || '10');
 
 /**
- * Elimina el campo address del objeto si el rol solicitante es COLLECTOR (CU06).
+ * Campos que cada rol no puede ver (CU06). Única definición: se usa para
+ * recortar las respuestas y para rechazar escrituras sobre esos campos.
  */
-const IS_COLLECTOR = (role) => ["COLLECTOR", "SELLER_COLLECTOR"].includes(role);
+const HIDDEN_FIELDS_BY_ROLE = {
+  COLLECTOR: ['address'],
+};
 
+const hiddenFields = (role) => HIDDEN_FIELDS_BY_ROLE[role] || [];
+
+/**
+ * Devuelve el cliente sin los campos que el rol solicitante no puede ver.
+ * @param {object} customer
+ * @param {{ role: string }} requestingUser
+ * @returns {object}
+ */
 const stripFieldsByRole = (customer, requestingUser) => {
-  // COLLECTOR y SELLER_COLLECTOR no ven el domicilio completo (CU06)
-  if (IS_COLLECTOR(requestingUser.role)) {
-    const { address: _address, ...rest } = customer; // eslint-disable-line no-unused-vars
-    return rest;
+  const visible = { ...customer };
+  for (const field of hiddenFields(requestingUser.role)) delete visible[field];
+  return visible;
+};
+
+/**
+ * Lanza 404 si el cliente no existe o el usuario no puede verlo: un COLLECTOR
+ * puro solo ve sus clientes asignados (misma regla que getAll).
+ * @param {object | null} customer
+ * @param {{ role: string, id: string }} requestingUser
+ */
+const assertVisible = (customer, requestingUser) => {
+  if (
+    !customer ||
+    (requestingUser.role === 'COLLECTOR' && customer.collector_id !== requestingUser.id)
+  ) {
+    throw { status: 404, message: 'Cliente no encontrado.' };
   }
-  return customer;
 };
 
 const getAll = async (filters, requestingUser) => {
   const normalizedFilters = {
     ...filters,
-    include_summary: filters?.include_summary === "true",
+    include_summary: filters?.include_summary === 'true',
   };
 
   // COLLECTOR puro solo ve sus propios clientes asignados
   // SELLER_COLLECTOR ve todos (tiene rol vendedor también)
-  if (requestingUser.role === "COLLECTOR") {
+  if (requestingUser.role === 'COLLECTOR') {
     normalizedFilters.collector_id = requestingUser.id;
   }
   if (normalizedFilters.include_summary) {
@@ -62,20 +85,13 @@ const getAll = async (filters, requestingUser) => {
 };
 
 /**
- * Devuelve el detalle de un cliente. Un COLLECTOR puro solo ve sus clientes
- * asignados (misma regla que getAll); si no le corresponde → 404.
+ * Devuelve el detalle de un cliente; si el usuario no puede verlo → 404.
  * @param {string} id
  * @param {{ role: string, id: string }} requestingUser
  */
 const getById = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: "Cliente no encontrado." };
-  if (
-    requestingUser.role === "COLLECTOR" &&
-    customer.collector_id !== requestingUser.id
-  ) {
-    throw { status: 404, message: "Cliente no encontrado." };
-  }
+  assertVisible(customer, requestingUser);
   return stripFieldsByRole(customer, requestingUser);
 };
 
@@ -87,14 +103,7 @@ const getById = async (id, requestingUser) => {
  */
 const getWizardSummary = async (id, requestingUser) => {
   const summary = await queries.findWizardSummaryById(id, await getGraceDays());
-  if (!summary) throw { status: 404, message: "Cliente no encontrado." };
-
-  if (
-    requestingUser.role === "COLLECTOR" &&
-    summary.collector_id !== requestingUser.id
-  ) {
-    throw { status: 404, message: "Cliente no encontrado." };
-  }
+  assertVisible(summary, requestingUser);
 
   const baseCustomer = stripFieldsByRole(
     {
@@ -115,7 +124,7 @@ const getWizardSummary = async (id, requestingUser) => {
 
   return {
     ...baseCustomer,
-    delinquency: summary.overdue_installments > 0 ? "con mora" : "sin mora",
+    delinquency: summary.overdue_installments > 0 ? 'con mora' : 'sin mora',
     payment_capacity: summary.payment_capacity,
     active_credits: summary.active_credits,
     paid_installments: summary.paid_installments,
@@ -130,19 +139,16 @@ const create = async (data) => {
   if (await queries.findByDni(data.dni))
     throw {
       status: 409,
-      message: "Ya existe un cliente registrado con ese DNI.",
+      message: 'Ya existe un cliente registrado con ese DNI.',
     };
 
   // Validar que el cobrador asignado exista y tenga rol COLLECTOR
   if (data.assigned_collector_id) {
-    const collector = await queries.findCollectorById(
-      data.assigned_collector_id,
-    );
+    const collector = await queries.findCollectorById(data.assigned_collector_id);
     if (!collector)
       throw {
         status: 404,
-        message:
-          "El cobrador asignado no existe o no tiene el rol de Cobrador.",
+        message: 'El cobrador asignado no existe o no tiene el rol de Cobrador.',
       };
   }
 
@@ -151,119 +157,166 @@ const create = async (data) => {
   return customer;
 };
 
-const update = async (id, data) => {
+/**
+ * Actualiza un cliente visible para el usuario. No permite escribir campos
+ * ocultos para su rol, y el cobrador asignado solo lo cambia un ADMIN.
+ * @param {string} id
+ * @param {object} data - campo en undefined = no enviado.
+ * @param {{ role: string, id: string }} requestingUser
+ * @returns {Promise<object>} cliente actualizado, recortado según el rol.
+ */
+const update = async (id, data, requestingUser) => {
   const existing = await queries.findById(id);
-  if (!existing) throw { status: 404, message: "Cliente no encontrado." };
+  assertVisible(existing, requestingUser);
 
-  // DNI editable solo por Admin (la ruta PUT ya es ADMIN-only). Si cambia, debe
-  // seguir siendo único entre clientes. OJO: el DNI es el usuario de acceso al
-  // portal; el front avisa al Admin cuando el cliente tiene portal habilitado.
+  if (hiddenFields(requestingUser.role).some((field) => data[field] !== undefined))
+    throw {
+      status: 403,
+      message: 'No tenés permisos para modificar esos datos del cliente.',
+    };
+
+  let changes = data;
+  if (requestingUser.role !== 'ADMIN') {
+    // null y '' significan "sin cobrador". Aun con el mismo valor no se
+    // escribe, para no pisar una reasignación hecha en paralelo por el Admin.
+    const { assigned_collector_id: collectorId, ...rest } = data;
+    if (collectorId !== undefined && (collectorId || null) !== (existing.collector_id || null))
+      throw {
+        status: 403,
+        message: 'Solo el Admin puede cambiar el cobrador asignado.',
+      };
+    changes = rest;
+  }
+
+  // El DNI, si cambia, debe seguir siendo único entre clientes. OJO: es el
+  // usuario de acceso al portal; el front avisa cuando el portal está habilitado.
   if (data.dni && data.dni !== existing.dni) {
     const other = await queries.findByDni(data.dni);
     if (other && other.id !== id)
       throw {
         status: 409,
-        message: "Ya existe un cliente registrado con ese DNI.",
+        message: 'Ya existe un cliente registrado con ese DNI.',
       };
   }
 
   // Validar que el nuevo cobrador asignado tenga rol COLLECTOR
-  if (
-    data.assigned_collector_id &&
-    data.assigned_collector_id !== existing.collector_id
-  ) {
-    const collector = await queries.findCollectorById(
-      data.assigned_collector_id,
-    );
+  if (changes.assigned_collector_id && changes.assigned_collector_id !== existing.collector_id) {
+    const collector = await queries.findCollectorById(changes.assigned_collector_id);
     if (!collector)
       throw {
         status: 404,
-        message:
-          "El cobrador asignado no existe o no tiene el rol de Cobrador.",
+        message: 'El cobrador asignado no existe o no tiene el rol de Cobrador.',
       };
   }
 
-  return queries.update(id, data);
+  // Un cambio de DNI queda registrado con quién lo hizo (#235).
+  const updated = await queries.update(id, changes, requestingUser.id);
+  return stripFieldsByRole(updated, requestingUser);
 };
 
 const deactivate = async (id) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: "Cliente no encontrado." };
-  if (customer.status === "INACTIVE")
-    throw { status: 409, message: "El cliente ya está inactivo." };
+  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  if (customer.status === 'INACTIVE')
+    throw { status: 409, message: 'El cliente ya está inactivo.' };
   if (await queries.hasActiveOrPendingCredits(id))
     throw {
       status: 409,
-      message:
-        "No se puede desactivar un cliente con créditos activos o pendientes de aprobación.",
+      message: 'No se puede desactivar un cliente con créditos activos o pendientes de aprobación.',
     };
   await queries.deactivate(id);
 };
 
 const activate = async (id) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: "Cliente no encontrado." };
-  if (customer.status === "ACTIVE")
-    throw { status: 409, message: "El cliente ya está activo." };
+  if (!customer) throw { status: 404, message: 'Cliente no encontrado.' };
+  if (customer.status === 'ACTIVE') throw { status: 409, message: 'El cliente ya está activo.' };
   await queries.activate(id);
 };
 
 // ── Portal público ────────────────────────────────────────────
 
-const enablePortal = async (id) => {
+/**
+ * Error 409 compartido por el chequeo previo y el UPDATE condicional.
+ * @returns {{ status: number, message: string }}
+ */
+const portalAlreadyEnabled = () => ({
+  status: 409,
+  message: 'El portal ya está habilitado para este cliente.',
+});
+
+/**
+ * Habilita el acceso al portal y genera una contraseña temporal.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ * @returns {Promise<{ tempPassword: string }>}
+ */
+const enablePortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: "Cliente no encontrado." };
-  if (customer.status !== "ACTIVE")
+  assertVisible(customer, requestingUser);
+  if (customer.status !== 'ACTIVE')
     throw {
       status: 409,
-      message: "No se puede habilitar el portal de un cliente inactivo.",
+      message: 'No se puede habilitar el portal de un cliente inactivo.',
     };
-  if (customer.portal_enabled)
-    throw {
-      status: 409,
-      message: "El portal ya está habilitado para este cliente.",
-    };
+  if (customer.portal_enabled) throw portalAlreadyEnabled();
 
   const tempPassword = generateTempPassword();
   const password_hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-  await queries.enablePortal(id, password_hash);
+  const enabled = await queries.enablePortal(id, password_hash, requestingUser.id);
+  if (!enabled) throw portalAlreadyEnabled();
 
   return { tempPassword };
 };
 
-const disablePortal = async (id) => {
+/**
+ * Deshabilita el acceso del cliente al portal.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ */
+const disablePortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: "Cliente no encontrado." };
+  assertVisible(customer, requestingUser);
   if (!customer.portal_enabled)
     throw {
       status: 409,
-      message: "El portal ya está deshabilitado para este cliente.",
+      message: 'El portal ya está deshabilitado para este cliente.',
     };
-  await queries.disablePortal(id);
+  await queries.disablePortal(id, requestingUser.id);
 };
 
-const resetPortalPassword = async (id) => {
+/**
+ * Reemplaza la contraseña del portal por una temporal nueva.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ * @returns {Promise<{ tempPassword: string }>}
+ */
+const resetPortalPassword = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: "Cliente no encontrado." };
+  assertVisible(customer, requestingUser);
   if (!customer.portal_enabled)
     throw {
       status: 409,
-      message: "El cliente no tiene acceso al portal habilitado.",
+      message: 'El cliente no tiene acceso al portal habilitado.',
     };
 
   const tempPassword = generateTempPassword();
   const password_hash = await bcrypt.hash(tempPassword, SALT_ROUNDS);
-  await queries.resetPortalPassword(id, password_hash);
+  await queries.resetPortalPassword(id, password_hash, requestingUser.id);
 
   return { tempPassword };
 };
 
-const unlockPortal = async (id) => {
+/**
+ * Desbloquea la cuenta del portal bloqueada por seguridad.
+ * @param {string} id
+ * @param {{ role: string, id: string }} requestingUser
+ */
+const unlockPortal = async (id, requestingUser) => {
   const customer = await queries.findById(id);
-  if (!customer) throw { status: 404, message: "Cliente no encontrado." };
-  if (!customer.portal_locked_at)
-    throw { status: 409, message: "El cliente no está bloqueado." };
-  await queries.unlockPortal(id);
+  assertVisible(customer, requestingUser);
+  if (!customer.portal_locked_at) throw { status: 409, message: 'El cliente no está bloqueado.' };
+  await queries.unlockPortal(id, requestingUser.id);
 };
 
 module.exports = {

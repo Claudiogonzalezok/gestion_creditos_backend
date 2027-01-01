@@ -655,7 +655,7 @@ const swaggerSpec = {
         tags: ['Customers'],
         summary: 'Actualizar cliente',
         description:
-          'Campo omitido: no cambia. En phone, email, address y assigned_collector_id, null o "" lo deja en NULL (assigned_collector_id: null desasigna el cobrador).',
+          'Roles: ADMIN, SELLER y SELLER_COLLECTOR. assigned_collector_id solo lo cambia ADMIN (un no-Admin solo puede reenviar el valor actual). Campo omitido: no cambia. En phone, email, address y assigned_collector_id, null o "" lo deja en NULL (assigned_collector_id: null desasigna el cobrador).',
         security: [{ internalAuth: [] }],
         parameters: [
           { name: 'id', in: 'path', required: true, schema: { $ref: '#/components/schemas/UUID' } },
@@ -667,10 +667,12 @@ const swaggerSpec = {
                 type: 'object',
                 properties: {
                   full_name: { type: 'string', minLength: 3, maxLength: 150 },
+                  dni: { type: 'string', pattern: '^\\d{7,9}$' },
                   phone: { type: 'string', nullable: true },
                   email: { type: 'string', format: 'email', nullable: true },
                   address: { type: 'string', maxLength: 255, nullable: true },
                   assigned_collector_id: {
+                    description: 'Solo ADMIN puede cambiarlo.',
                     allOf: [{ $ref: '#/components/schemas/UUID' }],
                     nullable: true,
                   },
@@ -679,7 +681,12 @@ const swaggerSpec = {
             },
           },
         },
-        responses: { 200: { description: 'Cliente actualizado' } },
+        responses: {
+          200: { description: 'Cliente actualizado' },
+          403: {
+            description: 'Rol sin permiso, o un no-Admin intenta cambiar el cobrador asignado',
+          },
+        },
       },
     },
 
@@ -2175,8 +2182,19 @@ const swaggerSpec = {
           },
           { name: 'user_id', in: 'query', schema: { $ref: '#/components/schemas/UUID' } },
           { name: 'week_start', in: 'query', schema: { $ref: '#/components/schemas/Date' } },
+          {
+            name: 'available',
+            in: 'query',
+            description: 'true: solo PENDING que no están en ninguna liquidación',
+            schema: { type: 'boolean' },
+          },
         ],
-        responses: { 200: { description: 'Lista de comisiones' } },
+        responses: {
+          200: {
+            description:
+              'Lista de comisiones, con liquidation_id, installments_paid e installments_total',
+          },
+        },
       },
     },
 
@@ -2192,19 +2210,239 @@ const swaggerSpec = {
     '/commissions/liquidations': {
       get: {
         tags: ['Commissions'],
-        summary: 'Historial de liquidaciones',
+        summary: 'Listar liquidaciones',
+        description:
+          'Sin status devuelve solo PAID. El Admin recibe además summary.total_to_pay (suma de PENDING, sin aplicar las fechas). Los demás roles ven solo las propias pagadas.',
         security: [{ internalAuth: [] }],
         parameters: [
           { name: 'user_id', in: 'query', schema: { $ref: '#/components/schemas/UUID' } },
+          {
+            name: 'status',
+            in: 'query',
+            schema: { type: 'string', enum: ['PENDING', 'PAID', 'CANCELLED'] },
+          },
+          {
+            name: 'date_from',
+            in: 'query',
+            description:
+              'Fecha de pago desde (incluida), en hora de Argentina. Las que no tienen pago no coinciden.',
+            schema: { type: 'string', format: 'date' },
+          },
+          {
+            name: 'date_to',
+            in: 'query',
+            description:
+              'Fecha de pago hasta (incluida), en hora de Argentina. No puede ser anterior a date_from.',
+            schema: { type: 'string', format: 'date' },
+          },
+          {
+            name: 'include_commissions',
+            in: 'query',
+            description:
+              'true agrega commissions a cada liquidación, con la misma forma que el detalle. Solo Admin y con user_id.',
+            schema: { type: 'string', enum: ['true', 'false'] },
+          },
         ],
-        responses: { 200: { description: 'Lista de liquidaciones' } },
+        responses: {
+          200: { description: 'Lista de liquidaciones' },
+          400: {
+            description: 'Parámetros inválidos, o include_commissions=true sin user_id',
+          },
+          403: { description: 'include_commissions=true sin ser Admin' },
+        },
+      },
+      post: {
+        tags: ['Commissions'],
+        summary: 'Armar una liquidación (Admin); con payment además la paga',
+        security: [{ internalAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['user_id', 'commission_ids', 'include_salary'],
+                properties: {
+                  user_id: { $ref: '#/components/schemas/UUID' },
+                  commission_ids: { type: 'array', items: { $ref: '#/components/schemas/UUID' } },
+                  include_salary: { type: 'boolean' },
+                  salary_week_start: {
+                    type: 'string',
+                    format: 'date',
+                    description: 'Lunes no futuro; solo si incluye sueldo',
+                  },
+                  payment: {
+                    type: 'object',
+                    required: ['payment_method', 'expected_total'],
+                    properties: {
+                      payment_method: { $ref: '#/components/schemas/PaymentMethod' },
+                      transfer_reference: { type: 'string', maxLength: 100 },
+                      expected_total: {
+                        type: 'number',
+                        description: 'Total que se confirma pagar',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          201: { description: 'Liquidación creada' },
+          409: {
+            description:
+              'COMMISSION_NOT_AVAILABLE, NOTHING_TO_LIQUIDATE, SALARY_NOT_AVAILABLE y, con payment, TOTAL_CHANGED, SALARY_ALREADY_PAID, SALARY_WEEK_TAKEN o saldo insuficiente',
+          },
+        },
+      },
+    },
+
+    '/commissions/liquidations/{id}': {
+      get: {
+        tags: ['Commissions'],
+        summary: 'Detalle de una liquidación con sus comisiones (Admin)',
+        security: [{ internalAuth: [] }],
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { $ref: '#/components/schemas/UUID' },
+          },
+        ],
+        responses: { 200: { description: 'OK' }, 404: { description: 'No encontrada' } },
+      },
+      put: {
+        tags: ['Commissions'],
+        summary: 'Editar una liquidación PENDING (Admin)',
+        security: [{ internalAuth: [] }],
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { $ref: '#/components/schemas/UUID' },
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['commission_ids', 'include_salary'],
+                properties: {
+                  commission_ids: { type: 'array', items: { $ref: '#/components/schemas/UUID' } },
+                  include_salary: { type: 'boolean' },
+                  salary_week_start: {
+                    type: 'string',
+                    format: 'date',
+                    description: 'Lunes no futuro; solo si incluye sueldo',
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Liquidación actualizada' },
+          409: {
+            description:
+              'LIQUIDATION_NOT_PENDING, COMMISSION_NOT_AVAILABLE, NOTHING_TO_LIQUIDATE, SALARY_NOT_AVAILABLE, SALARY_ALREADY_PAID o SALARY_WEEK_TAKEN',
+          },
+        },
+      },
+    },
+
+    '/commissions/liquidations/{id}/pay': {
+      post: {
+        tags: ['Commissions'],
+        summary: 'Pagar una liquidación PENDING (Admin)',
+        description:
+          'Vuelve a leer el sueldo. Uno por empleado y semana (lunes a domingo). Sin salary_week_start se respeta la semana guardada, o la actual.',
+        security: [{ internalAuth: [] }],
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { $ref: '#/components/schemas/UUID' },
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['payment_method', 'expected_total'],
+                properties: {
+                  payment_method: { $ref: '#/components/schemas/PaymentMethod' },
+                  transfer_reference: { type: 'string', maxLength: 100 },
+                  expected_total: { type: 'number', description: 'Total que se confirma pagar' },
+                  include_salary: {
+                    type: 'boolean',
+                    description: 'Sin el campo se respeta lo armado',
+                  },
+                  salary_week_start: {
+                    type: 'string',
+                    format: 'date',
+                    description: 'Lunes no futuro; solo si incluye sueldo',
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Liquidación pagada' },
+          409: {
+            description:
+              'TOTAL_CHANGED (con data.total), SALARY_ALREADY_PAID, SALARY_WEEK_TAKEN, LIQUIDATION_NOT_PENDING, COMMISSION_NOT_AVAILABLE, INSUFFICIENT_BALANCE u otros de saldo',
+          },
+        },
+      },
+    },
+
+    '/commissions/liquidations/{id}/cancel': {
+      patch: {
+        tags: ['Commissions'],
+        summary: 'Anular una liquidación PENDING y liberar sus comisiones (Admin)',
+        security: [{ internalAuth: [] }],
+        parameters: [
+          {
+            name: 'id',
+            in: 'path',
+            required: true,
+            schema: { $ref: '#/components/schemas/UUID' },
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['reason'],
+                properties: { reason: { type: 'string', maxLength: 500 } },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Liquidación anulada' },
+          409: { description: 'LIQUIDATION_NOT_PENDING' },
+        },
       },
     },
 
     '/commissions/liquidate': {
       post: {
         tags: ['Commissions'],
-        summary: 'Ejecutar liquidación semanal',
+        summary: 'Liquidar en un paso (transición)',
+        description:
+          'Paga las comisiones disponibles y el sueldo de la semana actual si no está pagado ni reservado. Se reemplaza por /commissions/liquidations.',
         security: [{ internalAuth: [] }],
         requestBody: {
           required: true,

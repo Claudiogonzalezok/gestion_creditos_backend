@@ -30,8 +30,8 @@ alta de cliente → solicitud → aprobación → cuotas → cobranza → cierre
 
 **Flujo:** Login con DNI + contraseña → JWT según portal (interno: 8hs, cliente: 30min).
 **Primer acceso:** Contraseña temporal → cambio obligatorio antes de operar.
-**Bloqueo:** 3 intentos fallidos → Admin desbloquea manualmente.
-**No hay recuperación automática:** el Admin resetea y comunica la nueva contraseña.
+**Bloqueo:** 3 intentos fallidos → desbloqueo manual (usuarios del sistema: Admin; clientes del portal: ver CU11).
+**No hay recuperación automática:** el Admin resetea y comunica la nueva contraseña a los usuarios del sistema (clientes del portal: ver CU11).
 **JWT doble:** `sistema-interno` y `portal-cliente` son incompatibles entre sí.
 **Cambio de rol:** invalida inmediatamente todos los tokens del usuario (`force_relogin_at`).
 
@@ -50,7 +50,8 @@ alta de cliente → solicitud → aprobación → cuotas → cobranza → cierre
 
 ## CU03 — Gestionar clientes
 
-**Admin y Vendedor** pueden crear y consultar.
+**Admin, Vendedor y Vendedor-Cobrador** pueden crear, consultar y editar (nombre, DNI, teléfono, email, domicilio).
+**Solo Admin** cambia el cobrador asignado.
 **Solo Admin** puede desactivar.
 **Restricciones:**
 - No se puede desactivar un cliente con créditos ACTIVE o PENDING_APPROVAL.
@@ -84,7 +85,7 @@ alta de cliente → solicitud → aprobación → cuotas → cobranza → cierre
 ## CU06 — Ver estado de cuenta de clientes
 
 Solo lectura. Diferencia de vistas:
-- **Admin / Vendedor:** datos completos, historial de créditos, resumen financiero.
+- **Admin / Vendedor / Vendedor-Cobrador:** datos completos (incluido el domicilio), historial de créditos, resumen financiero.
 - **Cobrador:** créditos activos + cuotas pendientes/vencidas. Sin domicilio, sin historial completo.
 
 ---
@@ -143,7 +144,7 @@ No persiste ningún dato. Resultados orientativos.
 
 ## CU11 — Ver estado de cuenta propio (portal cliente)
 
-Cliente accede con DNI + contraseña. El Admin habilita el acceso previamente.
+Cliente accede con DNI + contraseña. El acceso se habilita previamente; el portal (habilitar, deshabilitar, resetear contraseña, desbloquear) lo gestionan `ADMIN`, `SELLER`, `COLLECTOR` y `SELLER_COLLECTOR`; un `COLLECTOR` puro solo con sus clientes asignados (404 si no).
 Solo lectura: deuda total, cuotas próximas a vencer, cronograma de créditos.
 Sesión de 30 minutos de inactividad. Bloqueo tras 3 intentos fallidos.
 
@@ -183,9 +184,11 @@ Cada cobrador solo ve su propia planilla.
 ## CU15 — Gestionar comisiones y liquidaciones
 
 **Generación automática:** al aprobar una venta SALE → (enganche + suma de las cuotas generadas) × `commission_rate` (en contado, precio × tasa; #206) → COMMISSION PENDING. La base queda en `commissions.sale_amount`.
-**Ciclo:** lunes a sábado. Cron cierra el ciclo los sábados 23:59.
-**Liquidación (lunes):** Admin paga a cada empleado (comisiones + sueldo fijo si tiene).
+**Ciclo:** las comisiones conservan su semana lunes a sábado. Cron cierra el ciclo los sábados 23:59.
+**Liquidación:** el Admin la arma con las comisiones que elija, cuando lo decida, con sueldo fijo opcional.
 Método: CASH o TRANSFER. Opera en transacción atómica.
+**Estados (#228):** se arma eligiendo comisiones (`PENDING`, se puede editar), se paga (`PAID`, egreso de Caja General) o se anula con motivo (`CANCELLED`, libera las comisiones). Armar y pagar puede ser un solo paso. Al pagar se vuelve a leer el sueldo y el Admin confirma el total.
+**Sueldo:** uno por empleado y semana (lunes a domingo). El Admin elige la semana al armar, editar o pagar (`salary_week_start`, un lunes no futuro; por defecto la actual). Una liquidación pendiente la reserva y anularla la libera.
 Los registros de comisión nunca se eliminan; reversiones son registros negativos.
 
 ---

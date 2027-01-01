@@ -1,10 +1,10 @@
 /** Tablas con movimientos de negocio que referencian `cash_session_id` pero NO deben borrarse físicamente. */
 const MOVEMENT_TABLES = [
-  "payments",
-  "credit_down_payments",
-  "expenses",
-  "cash_conversions",
-  "commission_liquidations",
+  'payments',
+  'credit_down_payments',
+  'expenses',
+  'cash_conversions',
+  'commission_liquidations',
 ];
 
 /**
@@ -14,10 +14,9 @@ const MOVEMENT_TABLES = [
  * @returns {Promise<string[]>} Ids de cajas asociadas a la jornada.
  */
 const findCashSessionIdsByBusinessDay = async (client, businessDayId) => {
-  const r = await client.query(
-    `SELECT id FROM cash_sessions WHERE business_day_id = $1`,
-    [businessDayId],
-  );
+  const r = await client.query(`SELECT id FROM cash_sessions WHERE business_day_id = $1`, [
+    businessDayId,
+  ]);
   return r.rows.map((row) => row.id);
 };
 
@@ -69,10 +68,9 @@ const deleteSessionChildren = async (client, sessionIds) => {
     `DELETE FROM cash_session_closure_details WHERE cash_session_id = ANY($1::uuid[])`,
     [sessionIds],
   );
-  await client.query(
-    `DELETE FROM cash_session_drops WHERE cash_session_id = ANY($1::uuid[])`,
-    [sessionIds],
-  );
+  await client.query(`DELETE FROM cash_session_drops WHERE cash_session_id = ANY($1::uuid[])`, [
+    sessionIds,
+  ]);
 };
 
 /**
@@ -81,9 +79,7 @@ const deleteSessionChildren = async (client, sessionIds) => {
  * @param {string} businessDayId Id de la jornada.
  */
 const deleteCashSessions = async (client, businessDayId) => {
-  await client.query(`DELETE FROM cash_sessions WHERE business_day_id = $1`, [
-    businessDayId,
-  ]);
+  await client.query(`DELETE FROM cash_sessions WHERE business_day_id = $1`, [businessDayId]);
 };
 
 /**
@@ -92,9 +88,7 @@ const deleteCashSessions = async (client, businessDayId) => {
  * @param {string} businessDayId Id de la jornada a borrar.
  */
 const deleteBusinessDay = async (client, businessDayId) => {
-  await client.query(`DELETE FROM business_days WHERE id = $1`, [
-    businessDayId,
-  ]);
+  await client.query(`DELETE FROM business_days WHERE id = $1`, [businessDayId]);
 };
 
 /**
@@ -126,10 +120,13 @@ const forceInstallmentDueDate = async (client, installmentId, dueDate) => {
  * @returns {Promise<number>} Cantidad de filas borradas.
  */
 const deleteCommissionLiquidations = async (client, userId) => {
-  const r = await client.query(
-    `DELETE FROM commission_liquidations WHERE user_id = $1`,
+  // Primero se sueltan las comisiones: tienen FK a la liquidación (#228).
+  await client.query(
+    `UPDATE commissions SET liquidation_id = NULL
+      WHERE liquidation_id IN (SELECT id FROM commission_liquidations WHERE user_id = $1)`,
     [userId],
   );
+  const r = await client.query(`DELETE FROM commission_liquidations WHERE user_id = $1`, [userId]);
   return r.rowCount;
 };
 

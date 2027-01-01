@@ -1,4 +1,5 @@
 const { body, param, query } = require('express-validator');
+const { isValidSalaryWeek } = require('../modules/commissions/salaryWeek');
 
 // ============================================================
 //  REGLAS REUTILIZABLES — bloques atómicos que se combinan
@@ -217,6 +218,22 @@ const users = {
 };
 
 // ── CUSTOMERS ─────────────────────────────────────────────────
+/**
+ * Texto opcional de la edición de clientes: omitido o null no cambia nada; si
+ * viene, debe ser texto (o número, salvo `numbers: false`). isString/isDni dejan pasar '' y false, que
+ * pisarían el valor guardado, y arrays u objetos.
+ * @returns {import('express-validator').ValidationChain}
+ */
+const presentText = (field, label, { numbers = true } = {}) =>
+  body(field)
+    .customSanitizer((v) =>
+      typeof v === 'string' || (numbers && Number.isFinite(v)) ? String(v).trim() : v,
+    )
+    .optional({ nullable: true })
+    .custom((v) => typeof v === 'string')
+    .withMessage(`${label} debe ser texto.`)
+    .bail();
+
 const customers = {
   create: [
     isString('full_name', 'El nombre completo', { min: 3, max: 150 }),
@@ -232,19 +249,20 @@ const customers = {
   ],
   update: [
     isUUIDParam('id', 'El ID de cliente'),
-    isString('full_name', 'El nombre completo', {
-      min: 3,
-      max: 150,
-      required: false,
-    }),
-    // El DNI es editable solo por Admin (la ruta PUT ya es ADMIN-only). Opcional:
-    // si no viene, no se modifica.
-    isDni('dni', false),
+    presentText('full_name', 'El nombre completo')
+      .isLength({ min: 3, max: 150 })
+      .withMessage('El nombre completo debe tener entre 3 y 150 caracteres.'),
+    // Opcional: si no viene, no se modifica. La unicidad y los permisos por rol
+    // se validan en el servicio.
+    presentText('dni', 'El DNI')
+      .isLength({ min: 7, max: 9 })
+      .withMessage('El DNI debe tener entre 7 y 9 caracteres.')
+      .matches(/^\d+$/)
+      .withMessage('El DNI solo puede contener números.'),
     isPhone(false),
     isEmail(false),
-    body('address')
-      .optional({ nullable: true, checkFalsy: true })
-      .trim()
+    // null o '' lo vacían.
+    presentText('address', 'La dirección', { numbers: false })
       .isLength({ max: 255 })
       .withMessage('La dirección no puede superar los 255 caracteres.'),
     isUUID('assigned_collector_id', 'El cobrador asignado', false),
@@ -1235,8 +1253,90 @@ const notifications = {
 };
 
 // ── COMMISSIONS ───────────────────────────────────────────────
+/**
+ * Exige el tipo JSON exacto. Los validadores comunes aceptan arrays (validan cada
+ * elemento), así que va antes de ellos y de cualquier sanitizador.
+ */
+const ofType = (field, type, { location = body, nullable = false, required = false } = {}) =>
+  location(field)
+    .custom((value) => {
+      if (value === undefined) return !required;
+      return (nullable && value === null) || typeof value === type;
+    })
+    .withMessage(`${field} tiene un formato inválido.`);
+
+/**
+ * Datos de pago de una liquidación.
+ * @param {string} [prefix] - 'payment.' cuando vienen anidados en un payment opcional
+ */
+const liquidationPaymentRules = (prefix = '') => {
+  const field = (name) => {
+    const rule = body(`${prefix}${name}`);
+    // La condición va primero: .if() solo afecta a lo declarado después.
+    return prefix ? rule.if(body('payment').exists({ values: 'null' })) : rule;
+  };
+  return [
+    ofType(`${prefix}payment_method`, 'string'),
+    ofType(`${prefix}transfer_reference`, 'string', { nullable: true }),
+    ofType(`${prefix}expected_total`, 'number'),
+    field('payment_method')
+      .isIn(['CASH', 'TRANSFER'])
+      .withMessage('El método de pago debe ser CASH o TRANSFER.'),
+    field('transfer_reference')
+      .optional({ nullable: true, checkFalsy: true })
+      .trim()
+      .isLength({ max: 100 })
+      .withMessage('La referencia no puede superar los 100 caracteres.'),
+    field('expected_total')
+      .isFloat({ gt: 0 })
+      .withMessage('El total esperado debe ser un número mayor a 0.'),
+  ];
+};
+
+const salaryWeekRule = body('salary_week_start')
+  .custom((value) => value === undefined || isValidSalaryWeek(value))
+  .withMessage(
+    'salary_week_start debe ser un lunes (YYYY-MM-DD) desde 2000 y no posterior a la semana actual.',
+  );
+
+const liquidationItemsRules = [
+  salaryWeekRule,
+  body('salary_week_start')
+    .custom((value, { req }) => value === undefined || req.body.include_salary === true)
+    .withMessage('salary_week_start solo se puede enviar si se incluye el sueldo.'),
+  ofType('commission_ids.*', 'string'),
+  ofType('include_salary', 'boolean', { required: true }),
+  body('commission_ids')
+    .isArray({ max: 1000 })
+    .withMessage('commission_ids debe ser una lista de hasta 1000 comisiones.')
+    .bail()
+    .custom((ids) => new Set(ids.map((id) => String(id).toLowerCase())).size === ids.length)
+    .withMessage('commission_ids no puede tener comisiones repetidas.'),
+  body('commission_ids.*').isUUID().withMessage('Cada comisión debe ser un UUID válido.'),
+];
+
+const liquidationId = [isUUIDParam('id', 'El ID de la liquidación')];
+
+/** true si es un string 'YYYY-MM-DD' de una fecha que existe (año 0000 no). */
+const isRealDay = (value) => {
+  if (typeof value !== 'string' || !/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const day = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(value);
+};
+
+const dayQuery = (field) =>
+  query(field)
+    .custom((value) => value === undefined || isRealDay(value))
+    .withMessage(`${field} debe ser una fecha válida en formato YYYY-MM-DD.`);
+
 const commissions = {
+  listFilters: ['user_id', 'status', 'week_start', 'available'].map((field) =>
+    ofType(field, 'string', { location: query }),
+  ),
   liquidate: [
+    ofType('user_id', 'string'),
+    ofType('payment_method', 'string'),
+    ofType('transfer_reference', 'string', { nullable: true }),
     isUUID('user_id', 'El usuario a liquidar'),
     isEnum('payment_method', 'El método de pago', ['CASH', 'TRANSFER']),
     body('transfer_reference')
@@ -1244,6 +1344,56 @@ const commissions = {
       .trim()
       .isLength({ max: 100 })
       .withMessage('La referencia no puede superar los 100 caracteres.'),
+  ],
+  listLiquidations: [
+    ofType('user_id', 'string', { location: query }),
+    ofType('status', 'string', { location: query }),
+    query('user_id').optional().isUUID().withMessage('user_id debe ser un UUID válido.'),
+    query('status')
+      .optional()
+      .isIn(['PENDING', 'PAID', 'CANCELLED'])
+      .withMessage('status debe ser PENDING, PAID o CANCELLED.'),
+    dayQuery('date_from'),
+    dayQuery('date_to'),
+    query('date_from')
+      .custom((from, { req }) => {
+        const to = req.query.date_to;
+        return !isRealDay(from) || !isRealDay(to) || from <= to;
+      })
+      .withMessage('date_from no puede ser posterior a date_to.'),
+    query('include_commissions')
+      .custom((value) => value === undefined || value === 'true' || value === 'false')
+      .withMessage('include_commissions debe ser true o false.'),
+    // A los demás roles se les responde 403 en el servicio.
+    query('include_commissions')
+      .custom(
+        (value, { req }) =>
+          value !== 'true' || req.user.role !== 'ADMIN' || Boolean(req.query.user_id),
+      )
+      .withMessage('include_commissions requiere user_id.'),
+  ],
+  liquidationId,
+  createLiquidation: [
+    ofType('user_id', 'string'),
+    isUUID('user_id', 'El usuario a liquidar'),
+    ...liquidationItemsRules,
+    body('payment')
+      .optional({ nullable: true })
+      .isObject()
+      .withMessage('payment debe ser un objeto.'),
+    ...liquidationPaymentRules('payment.'),
+  ],
+  updateLiquidation: [...liquidationId, ...liquidationItemsRules],
+  payLiquidation: [
+    ...liquidationId,
+    ...liquidationPaymentRules(),
+    ofType('include_salary', 'boolean'),
+    salaryWeekRule,
+  ],
+  cancelLiquidation: [
+    ...liquidationId,
+    ofType('reason', 'string'),
+    isString('reason', 'El motivo', { max: 500 }),
   ],
 };
 

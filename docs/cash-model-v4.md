@@ -80,7 +80,7 @@ La **Caja General** es la tesorería consolidada del negocio. No representa una 
 **Egresos:**
 - Pagos a proveedores (`SUPPLIER_PAYMENT`).
 - Pago de servicios y gastos corporativos (`EXPENSE`, vía `criteria: 'COMPANY'` — ver §1.6).
-- Liquidación de sueldos y comisiones (`SALARY_PAYMENT`, generado por `commissions.liquidate`).
+- Liquidación de sueldos y comisiones (`SALARY_PAYMENT`, generado al pagar una liquidación de comisiones).
 - Ajustes contables (`ADJUSTMENT OUT`).
 
 **Regla:** los gastos importantes **no** deben salir de cajas operativas. Las cajas operativas solo administran la operatoria diaria.
@@ -235,7 +235,7 @@ POST /api/cash-accounts/:id/movements
 ```
 
 - `movement_type` admitidos por endpoint público: `SUPPLIER_PAYMENT`, `EXPENSE`, `ADJUSTMENT`, `MANUAL_INCOME` (V4.9).
-- `SALARY_PAYMENT` **no** se acepta por endpoint público — se genera únicamente vía `commissions.liquidate` (trazabilidad de período).
+- `SALARY_PAYMENT` **no** se acepta por endpoint público — se genera únicamente al pagar una liquidación de comisiones (trazabilidad de período).
 - `DROP_IN` **no** se acepta por endpoint público — se genera únicamente vía `cashSessions.service.addDrop` (trazabilidad de origen).
 - `ADJUSTMENT` requiere `direction` explícito (IN / OUT). `MANUAL_INCOME` tiene dirección fija `IN`.
 - `amount_cash` / `amount_transfer` (split): permitido para todos los tipos públicos; en OUT cada medio se valida contra su saldo (#93). Acepta un solo lado (solo efectivo o solo transferencia) — el único requisito es que ambos sean `>= 0` y la suma sea `> 0`. **No** hace falta que "ambos sean mayores a 0" (esa restricción era un bug — ver §6 inv. #5).
@@ -245,7 +245,7 @@ POST /api/cash-accounts/:id/movements
 ### 5.3 Escrituras automáticas
 - `cashSessions.addDrop` → genera `DROP_IN` en la misma tx.
 - `cashSessions.reverseDrop` → genera `ADJUSTMENT OUT` compensatorio, por el mismo medio del drop.
-- `commissions.liquidate` → genera `SALARY_PAYMENT` con `beneficiary_name = empleado`, por el `payment_method` de la liquidación.
+- Pago de una liquidación (`commissions.service`, #228) → genera un único `SALARY_PAYMENT` por liquidación (índice único por `reference_id`) con `beneficiary_name = empleado`, por el `payment_method` del pago.
 - `expenses` COMPANY (alta, edición, baja) → `EXPENSE`/`ADJUSTMENT` por el `payment_method` del gasto.
 
 ### 5.4 Reporte — Movimientos de Caja General (V4.9)
@@ -275,7 +275,7 @@ Esto cierra un gap real que existía antes de V4.9: gasto y conversión `COMPANY
 | 8 | Snapshot del cierre es inmutable | `closure_snapshot` JSONB v1 frozen al close |
 | 9 | Drops generan DROP_IN automático en misma tx | `cashSessions.addDrop` (Fase 3.3) |
 | 10 | Reverso de drop puede fallar si Caja General sin fondos | `ADJUSTMENT OUT` pasa por regla universal; si rechazada, toda la tx revierte |
-| 11 | Liquidación de comisiones imputa a Caja General, no a caja operativa | `commissions.liquidate` (Fase 3.4) |
+| 11 | Liquidación de comisiones imputa a Caja General, no a caja operativa | `payLiquidation` en `commissions.service` (Fase 3.4, #228) |
 | 12 | Cobradores no pueden abrir/cerrar/arquear/aprobar | Routes con `authorize('ADMIN')` para operaciones de caja |
 
 ---

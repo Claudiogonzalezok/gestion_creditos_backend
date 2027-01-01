@@ -51,13 +51,17 @@ src/
 ## Roles del sistema
 | Rol | Descripción |
 |---|---|
-| `ADMIN` | Control total. Único que aprueba operaciones y resetea contraseñas. |
+| `ADMIN` | Control total. Único que aprueba operaciones y resetea contraseñas de usuarios del sistema. |
 | `SELLER` | Registra pre-ventas y pre-préstamos. |
 | `COLLECTOR` | Registra pre-cargas de cobro. |
 | `SELLER_COLLECTOR` | Ambos roles combinados. |
 | `CLIENT` | Solo portal público (JWT separado, audience `portal-cliente`). |
 
 ## Reglas de negocio críticas
+
+### Clientes
+- Editan clientes (`PUT /customers/:id`): `ADMIN`, `SELLER` y `SELLER_COLLECTOR`. El cobrador asignado (`assigned_collector_id`) solo lo cambia el Admin.
+- En `/customers`, el domicilio lo ven todos menos el `COLLECTOR` puro. Los campos ocultos por rol se definen una sola vez (`HIDDEN_FIELDS_BY_ROLE` en `customers.service`): no se devuelven ni se pueden escribir.
 
 ### Créditos
 - Todo crédito nace en `PENDING_APPROVAL`. Solo el Admin aprueba.
@@ -95,7 +99,9 @@ src/
 ### Comisiones
 - Solo ventas tipo SALE generan comisión: **total de la venta × `commission_rate`** (default 8%), donde total = enganche + suma de las cuotas generadas al aprobar (`original_amount`, el plan con interés). En contado el total es el precio. Se fija al aprobar: un cambio de plan posterior no la recalcula (#206). Las comisiones anteriores a #206 quedaron calculadas sobre `total_amount` (precio de contado) y no se recalcularon. La base queda guardada en `commissions.sale_amount` (migración 061; las anteriores con `total_amount`), y es lo que las pantallas muestran como "Venta".
 - Se registra en la misma transacción atómica que aprueba el crédito.
-- Ciclo semanal lunes-sábado. Liquidación el lunes por el Admin.
+- Las comisiones conservan su semana lunes-sábado. El Admin arma las liquidaciones con las comisiones que elija, cuando lo decida, con sueldo opcional.
+- Liquidaciones (#228): `PENDING` (armada, editable) → `PAID` o `CANCELLED` (baja lógica con motivo). `commissions.liquidation_id` dice qué comisiones incluye; las liquidaciones anteriores a la migración 063 no lo tienen. Un solo camino de pago (`payLiquidation`), con egreso de Caja General. Orden de bloqueo: liquidación → comisiones por id → Caja General. `POST /commissions/liquidate` queda solo como transición.
+- Sueldo (#228): uno por empleado y semana (lunes a domingo). El Admin elige la semana al armar, editar o pagar (`salary_week_start`, un lunes no futuro; por defecto la actual). Una liquidación pendiente la reserva y anularla la libera. La semana se calcula solo en `commissions/salaryWeek.js`, en hora de Argentina.
 - La falta de pago de un crédito (mora, castigo) **no afecta** las comisiones: la venta genera la comisión, se liquida y listo. El cliente no definió otra regla; si la pide, se implementa aparte (#149). `REVERSED` queda en el CHECK de `commissions.status` reservado y sin uso (el filtro de `GET /commissions` lo sigue aceptando por compatibilidad y devuelve vacío).
 
 ### Caja — Modelo Operativo V4
@@ -108,7 +114,7 @@ src/
 - **Aprobación = recepción del dinero.** No existe entidad de rendición ni `settled_at` — al aprobar una pre-carga, el dinero ya está en la empresa.
 - **Caja General (`cash_accounts`)** = tesorería consolidada. Recibe drops, paga sueldos/comisiones/proveedores. `current_balance` cacheado con CHECK `>= 0` en DB.
 - **Fondeo de la caja del día desde Caja General** (`POST /cash-sessions/:id/funding`, #128): baja Caja General (`SESSION_FUNDING` OUT, en efectivo o transferencia) y suma a la caja como ingreso con `source = 'GENERAL_CASH'`, en una transacción. No es capital nuevo, a diferencia de `opening_amount` y del ingreso manual (`source = 'MANUAL'`). Sin saldo en el medio → `409 INSUFFICIENT_CASH`/`INSUFFICIENT_TRANSFER`; idempotente por `client_request_id`.
-- **Sueldos, comisiones, proveedores → SOLO Caja General** (vía endpoint público de `cash-accounts/:id/movements` o liquidate auto). Nunca caja operativa.
+- **Sueldos, comisiones, proveedores → SOLO Caja General** (vía endpoint público de `cash-accounts/:id/movements` o pago de liquidaciones). Nunca caja operativa.
 - **Caja vieja dada de baja (#150):** el módulo `cashRegister`, las rutas `/api/cash-register` y las tablas `cash_registers` / `cash_movements` quedaron archivadas en el schema `archive` (migración 060; la app no las usa). La jornada de un cobro sale de `payments.cash_session_id` (o de `payments.legacy_register_date` si es anterior a las cajas, nunca de `approved_at`); el desglose por medio, de `payments.amount_cash` / `amount_transfer`.
 
 ### Configuración
@@ -118,7 +124,7 @@ src/
 ## Entidades principales
 **Núcleo:** `users`, `customers`, `credits`, `products`, `product_variants`, `product_units`,
 `credit_products`, `installments`, `payments`, `credit_down_payments`,
-`collection_sheets`, `collection_sheet_details`,
+`collection_sheets`, `collection_sheet_details`, `customer_portal_events`, `customer_dni_changes`,
 `commissions`, `commission_liquidations`, `salaries`,
 `interest_rates`, `product_rates`, `system_config`, `token_blacklist`.
 
@@ -135,7 +141,7 @@ src/
 ## Lo que NO hacer
 - No mezclar lógica de negocio en rutas o controladores.
 - No aprobar pagos sin el flujo de doble validación.
-- No permitir que roles distintos de Admin accedan a aprobaciones o recuperación de contraseñas.
+- No permitir que roles distintos de Admin accedan a aprobaciones o recuperación de contraseñas de usuarios del sistema. El portal del cliente (habilitar, deshabilitar, resetear contraseña, desbloquear) lo gestionan `ADMIN`, `SELLER`, `COLLECTOR` y `SELLER_COLLECTOR`; un `COLLECTOR` puro solo con sus clientes asignados (404 si no). Cada una de esas acciones queda en `customer_portal_events` con el usuario y la fecha (#227).
 - No exponer datos sensibles innecesariamente en respuestas de API.
 - No eliminar registros físicamente (siempre baja lógica: `status = 'INACTIVE'`/`'REJECTED'`; gastos: `status = 'CANCELLED'` con motivo, #172).
 - **No leer el proyecto completo al iniciar. Leer solo lo necesario.**
